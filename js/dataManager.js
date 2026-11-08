@@ -990,7 +990,7 @@ function extractSPARQLValue(val, solouri) {
 
 	// literales sin datatype
 	if (!val.datatype)
-		return { [config.nolang] : val.value };
+		return val.value;
 
 	// fecha
 	if (val.datatype === "http://www.w3.org/2001/XMLSchema#dateTime") {
@@ -1014,7 +1014,7 @@ function extractSPARQLValue(val, solouri) {
 
 	// string explícito
 	if (val.datatype === "http://www.w3.org/2001/XMLSchema#string")
-		return { [config.nolang] : val.value };
+		return val.value;
 
 	// datatype desconocido:
 	// intento convertir a número y, si no puedo, devuelvo el valor textual
