@@ -88,6 +88,7 @@ const config = {
        singletonArrays: "collapse",
        cache: {
          maxSize: 1024 * 1024 * 1024, // 1 GB
+         // maxEntrySize: 50 * 1024 * 1024, // largest cached entry (default: 1/20 of maxSize)
          ttl: 1000 * 60 * 60 * 24 * 3, // 3 days
 		 ttlAutopurge: true, // see lru-cache
 		 updateAgeOnGet: true // see lru-cache
