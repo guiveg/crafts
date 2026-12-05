@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Local configuration and runtime data (see data/config.example.js)
+data/config.js
+data/users.json
+
+# DuckDB databases and uploaded files of "files" endpoints
+duckdb/
+files/
+*.duckdb
+*.duckdb.wal
+
+# Working copies of API configurations
+repoAPIS_V3/
+
+# Local notes and previous versions
+crafts3_IFN4.txt
+pruebas_crafts3.txt
+js/duckdbManager_ficheros.js
+
+# OS files
+.DS_Store

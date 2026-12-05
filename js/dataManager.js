@@ -1,10 +1,19 @@
 const config = require('../data/config');
+const duckdbManager = require('./duckdbManager');
 const sparqlClient = require('./sparqlClient');
 const queryTemplates = require('../data/queryTemplates'); // para preparar las consultas
 const util = require('./util'); // para el hash de las consultas
 const logger = require('./logger'); // para el logging
 const mustache = require('mustache');
 const { LRUCache } = require('lru-cache');
+const { DuckDBInstance } = require("@duckdb/node-api");
+
+
+// nov-26: revisión muy importante
+// - inclusión de extractors con ficheros csv, json, parquet
+// - inclusión de transforms en props y types del modelo
+// - se reformulan los joins, reutilizando el modelo de transforms
+
 
 // oct-26: revisión muy importante
 // - nueva caché basada en lru-cache
@@ -17,11 +26,12 @@ const { LRUCache } = require('lru-cache');
 // - actualizaciones de las consultas no se cachean
 // - nuevas opciones de configuración por API (singletonArrays) y endpoint (resourcePage)
 
+
 // CACHÉ
 // inicializo la caché => global para todo CRAFTS
 const cache = new LRUCache({
 	maxSize: config.defaultOptions.cache.maxSize,
-	sizeCalculation: obj =>	obj.__building? 1 : Buffer.byteLength(JSON.stringify(obj), "utf8"),
+	sizeCalculation: obj =>	obj.__building? 1 : Buffer.byteLength(JSON.stringify(obj), "utf8"), 
 	ttl: config.defaultOptions.cache.ttl,
 	ttlAutopurge: config.defaultOptions.cache.ttlAutopurge,
 	updateAgeOnGet: config.defaultOptions.cache.updateAgeOnGet,
@@ -103,66 +113,6 @@ function cleanAPICache(apiId, onlyQT) {
 function deleteResourceCache(api, melid, iri) {
 	const key = `${api.config.apiId}|${melid}|${iri}`;
 	cache.delete(key);
-	
-	/* versión anterior: innecesario buscar anidamientos
-	borro exclusivamente el recurso, sin anidar
-	
-	const apiIndex = cacheModelIndex[api.config.apiId];
-	if (!apiIndex)
-		return;
-	// inicializo borrados caché
-	const borradosCache = Object.create(null); // iris por modelo
-	// lo hago recursivo
-	const visited = new Set();
-	const entries = [];
-	entries.push( { evmelid: melid, eviri: iri } );
-	while (entries.length > 0) {
-		// extraigo la última entrada
-		const { evmelid, eviri } = entries.pop();
-		// si ya está procesada, continuamos
-		const visitKey = `${evmelid}|${eviri}`;
-		if (visited.has(visitKey))
-			continue;
-		visited.add(visitKey);
-		// si no existe en el índice, continuamos
-		if (!apiIndex[evmelid]?.has(eviri))
-			continue;
-		// existe, lo incluyo para borrar
-		borradosCache[evmelid] ??= new Set();
-		borradosCache[evmelid].add(eviri);
-		// analizo si hay algo embebido en ese modelo
-		const evmel = api.modelById[evmelid];
-		const evmelext = getExtendedMel(api, evmel);
-		const candels = [];
-		for (const collection of [evmelext.props, evmelext.types, evmelext.joins]) {
-			for (const item of collection) {
-				if (item.targetId != null && item.embed)
-					candels.push(item);
-			}
-		}
-		if (candels.length === 0)
-			continue;
-		// recupero el objeto de la caché y extraigo las cosas embebidas
-		// voy a la caché sin hacer resourceSliding 
-		const evkey = `${api.config.apiId}|${evmelid}|${eviri}`;
-		const event = cache.get(evkey, { updateAgeOnGet: false });
-		// si no hay datos o recurso en construcción, seguimos
-		if (!event || event.__building)
-			continue;
-		// incluyo las entradas embebidas
-		for (const item of candels) {
-			const valores = event[item.label] ?? [];
-			for (const valor of valores)
-				entries.push( { evmelid: item.targetId, eviri: valor } );
-		}
-	}	
-    // borro las entradas marcadas para borrar
-    for (const mid in borradosCache) {
-    	for (const biri of borradosCache[mid]) {
-			const key = `${api.config.apiId}|${mid}|${biri}`;
-			cache.delete(key);
-    	}
-    }*/
 }
 
 
@@ -194,70 +144,6 @@ function deleteReferencesCache(api, objcache) {
 		for (const iri of iris)
 			borradosCache[melid].add(iri);
 	}
-	
-	/* versión anterior, demasiado agresiva la limpieza
-	
-	for (const melid in apiIndex) {
-		// primero miro si hay cacheada alguna referencia para melid
-		const riris = new Set([...objcache.refs].filter(riri => apiIndex[melid].has(riri)));
-		// hacemos lo mismo para los mods
-		const miris = new Set([...objcache.mods].filter(miri => apiIndex[melid].has(miri)));
-		// si no hay nada, al siguiente
-		if (riris.size === 0 && miris.size === 0)
-			continue;
-		// incluimos para borrar lo que haya
-		borradosCache[melid] = new Set();
-		for (const riri of riris)
-			borradosCache[melid].add(riri);
-		// si no hay mods, nos vamos
-		if (miris.size === 0)
-			continue;
-		// actualizamos los borrados con los miris
-		for (const miri of miris)
-			borradosCache[melid].add(miri);	
-		// esto es overkill, no lo veo
-		// ahora viene lo complicado, buscamos potenciales referencias a miris
-		for (const evmel of api.config.model) {
-			// miro primero si hay índice del modelo (si no, no seguimos)
-			const modelIndex = apiIndex[evmel.id];
-			if (!modelIndex)
-				continue;
-			// obtengo modelo extendido
-			const evmelext = getExtendedMel(api, evmel);
-			// elementos que pueden contener referencias a mel
-			const candels = [];
-			for (const collection of [evmelext.props, evmelext.types, evmelext.joins]) {
-				for (const item of collection) {
-					if (item.targetId === melid)
-						candels.push(item);
-				}
-			}
-			// si no hay elementos relevantes, paso al siguiente modelo
-			if (candels.length === 0)
-				continue;
-			// examino los recursos cacheados del modelo
-			for (const eviri of modelIndex) {
-				// ignoro recursos ya marcados para borrar
-				if (borradosCache[evmel.id]?.has(eviri))
-					continue;
-				// voy a la caché sin hacer resourceSliding 
-				const evkey = `${api.config.apiId}|${evmel.id}|${eviri}`;				
-				const event = cache.get(evkey, { updateAgeOnGet: false });
-				// si no hay datos o recurso en construcción, seguimos
-				if (!event || event.__building)
-					continue;
-				// compruebo si alguna propiedad apunta a una de las iris eliminadas
-				for (const item of candels) {
-					const valores = event[item.label] ?? [];
-					if (valores.some(valor => miris.has(valor))) {
-						borradosCache[evmel.id] ??= new Set();
-						borradosCache[evmel.id].add(eviri);
-						break;
-					}
-				}
-			}
-		}
-	}*/
 	
     // borro las referencias encontradas de la caché
     for (const melid in borradosCache) {
@@ -310,15 +196,18 @@ async function answerQuery(api, qtemp, aux, qinfo) {
 	// si no está en la caché, hay que hacer la consulta
 	if (!salida.data) {
 		// recupero los datos
-		salida.data = await sparqlClient.queryEndpoint(endpoint, qtemp.template, aux, qtemp.define, qinfo);
+		salida.data = endpoint.type === "sparql"
+			? await sparqlClient.queryEndpoint(endpoint, qtemp.template, aux, qtemp.define, qinfo)
+			: await duckdbManager.queryFile(qtemp, aux, qinfo);
 		// si no devuelve datos hay un problema
 		if (!salida.data)
 			return null;
 		// actualizo la caché
 		if (!qinfo.nocache) {
 			salida.cached = false;
-			const setOptions = api.config.options?.cache?.queryTTL == null ? 
-				{} : { ttl: api.config.options.cache.queryTTL };
+			const setOptions = api.config.options?.cache?.queryTTL == null 
+				? {}
+				: { ttl: api.config.options.cache.queryTTL };
 			cache.set(key, salida.data, setOptions);
 			// actualizo el índice
 			cacheQtempsIndex[api.config.apiId] ??= new Set();
@@ -362,14 +251,100 @@ async function createRepresentations(iris, mel, api, writeonlytoo) {
 		const ent = formatResource(iri, mel, api, writeonlytoo);
 		if (ent != null)
 			obj.push( ent );
-	}		
+	}
+	return obj;
+}
+function formatResource(iri, mel, api, writeonlytoo = false) {
+	// recupero recurso de la caché
+	const getOptions = api.config.options?.cache?.resourceSliding == null
+		? {}
+		: {	updateAgeOnGet:	api.config.options.cache.resourceSliding };
+	const cacheKey = `${api.config.apiId}|${mel.id}|${iri}`;
+	const ent = cache.get(cacheKey, getOptions);
+	if (!ent)
+		return null;
+		
+	// 2021-11-05 trabajo aquí con melext para manejar bien las herencias
+	const melext = getExtendedMel(api, mel);
+	
+	// ajuste de colapsar arrays singleton
+	const collapse = (api.config.options?.singletonArrays 
+		?? config.defaultOptions.singletonArrays) === "collapse";
+	const collapseIfNeeded = values =>
+		collapse && values.length === 1 ? values[0] : values;
+		
+	// inicializo objeto a devolver
+	const obj = { iri };
+
+	// helpers
+	const formatValues = (values, item) => {
+		if (!item?.embed)
+			return collapseIfNeeded([...values]);
+		const targetMel = api.modelById[item.targetId];
+		const formatted = values.map(value =>
+			formatResource(value, targetMel, api, writeonlytoo)
+			?? { iri: value }
+		);
+		return collapseIfNeeded(formatted);
+	};
+	const addValues = (label, values, item) => {
+		if (values?.length)
+			obj[label] = formatValues(values, item);
+	};
+
+	// itero sobre types, props y joins
+	for (const collection of [
+		melext.types ?? [],
+		melext.props ?? [],
+		melext.joins ?? []
+	]) {
+		for (const item of collection) {
+			if (writeonlytoo || !item.writeonly)
+				addValues(item.label, ent[item.label], item);
+		}
+	}
+
+	// extractors
+	for (const item of melext.extractors ?? []) {
+		// preparo mapa de targets
+		const targets = new Map((item.targets ?? []).map(target => [target.label, target]));
+		// caso del container (el complicado)
+		if (item.container && ent[item.container]?.length) {
+			const rows = ent[item.container].map(row => ({ ...row }));
+			for (const row of rows) {
+				for (const label of item.labels ?? []) {
+					const target = targets.get(label);
+					if (!target?.embed || row[label] == null)
+						continue;
+					const targetMel = api.modelById[target.targetId];
+					const embedded = formatResource(
+						row[label],
+						targetMel,
+						api,
+						writeonlytoo
+					);
+					if (embedded)
+						row[label] = embedded;
+				}
+			}
+			obj[item.container] = collapseIfNeeded(rows);
+		}
+		else {
+			for (const label of item.labels ?? [])
+				addValues(label, ent[label], targets.get(label));
+		}
+	}
+
 	return obj;
 }
 
+
+/* TODO: previo
 function formatResource(iri, mel, api, writeonlytoo) {
 	// recupero recurso de la caché
-	const getOptions = api.config.options?.cache?.resourceSliding == null ? 
-		{} : { updateAgeOnGet: api.config.options.cache.resourceSliding };
+	const getOptions = api.config.options?.cache?.resourceSliding == null 
+		? {}
+		: { updateAgeOnGet: api.config.options.cache.resourceSliding };
 	const key = `${api.config.apiId}|${mel.id}|${iri}`;
 	const ent = cache.get(key, getOptions);
 	if (!ent)
@@ -419,8 +394,69 @@ function formatResource(iri, mel, api, writeonlytoo) {
 		}
 	}
 	
+	// 2026-11: especial para extractors
+	// se podría incluir con cierta dificultad en lo anterior, pero de momento ad hoc
+	for (const item of melext.extractors) {
+		if (item.container && ent[item.container]?.length > 0) {
+			obj[item.container] = [...ent[item.container]];
+			// trato el embed en el container
+			for (const label of item.labels) {
+				let targel = null;
+				if (item.targets)
+					targel = item.targets.find( tel => tel.label === label );
+				if (targel == null || !targel.embed)
+					continue;
+				// hay que hacer el embedding fila a fila
+				const evmel = api.modelById[targel.targetId];
+				for (const row of obj[item.container]) {
+					if (row[label] == null)
+						continue;
+					// si existe el objeto, lo sustituyo
+					const evobj = formatResource(row[label], evmel, api, writeonlytoo);
+					if (evobj != null)
+						row[label] = evobj;
+				}
+			}
+			// tratamiento de singletonArrays según la API
+			// refinamiento: si el resultado es una lista con un objeto, quito la lista y me quedo con el objeto
+			if (collapse) {
+				if (obj[item.container].length === 1)
+					obj[item.container] = obj[item.container][0];
+			}
+		}
+		else {
+			for (const label of item.labels) {
+				if ( ent[label] && ent[label].length > 0 ) { // incluyo sólo si hay algo
+					let targel = null;
+					if (item.targets)
+						targel = item.targets.find( tel => tel.label === label );
+					// si no hay targetId y embed, me quedo simplemente con la lista
+					if (targel == null || !targel.embed)
+						obj[label] = [...ent[label]];
+					else {	// construyo la lista de elementos a incluir
+						obj[label] = [];
+						const evmel = api.modelById[targel.targetId];
+						for (const eviri of ent[label]) {
+							const evobj = formatResource(eviri, evmel, api, writeonlytoo);
+							if (evobj != null)
+								obj[label].push(evobj);
+							else // no existe el recurso destino, simplemente preparo un objeto con la iri
+								obj[label].push( { "iri": eviri} );
+						}			
+					}
+					// tratamiento de singletonArrays según la API
+					// refinamiento: si el resultado es una lista con un objeto, quito la lista y me quedo con el objeto
+					if (collapse) {
+						if (obj[label].length === 1)
+							obj[label] = obj[label][0];
+					}
+				}
+			}		
+		}
+	}
+	
 	return obj;
-}
+}*/
 
 
 // extracción resourcePage
@@ -460,7 +496,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo) {
 			cache.set(key, { iri, __building: true }, setOptions);
 			newents.add(iri);
 		}
-		else if (ent.__building)
+		else if (ent?.__building)
 			newents.add(iri);
 	}
 	
@@ -507,6 +543,9 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo) {
 	for (const ep in groups)
 		promesas.push( extractMultipleElements(iris, mel.id, groups[ep], api, qinfo) );
 	
+	// nov-26: extractors
+	for (const ext of melext.extractors)
+		promesas.push( processExtractors(iris, mel.id, ext, api, qinfo) );
 	
 	// espero a que terminen todas...
 	const resps = await Promise.all(promesas);
@@ -541,12 +580,85 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo) {
 		}
 	}
 	
-	// proceso los retargets si hay targetId y embed para cada tipo/prop/join
+	// cálculo de los retargets
+	// agrupo por modelo destino los recursos que será necesario extraer
+	const retargets = new Map();
+	const candels = [];
+	const addCandel = (el, container = null) => {
+		if (el.targetId == null || !el.embed)
+			return;
+		let target = retargets.get(el.targetId);
+		if (!target) {
+			target = {
+				mel: api.modelById[el.targetId],
+				iris: new Set()
+			};
+			retargets.set(el.targetId, target);
+		}
+		candels.push({
+			label: el.label,
+			container,
+			iris: target.iris
+		});
+	};
+
+	// types, props y joins
+	for (const collection of [types, props, melext.joins]) {
+		for (const el of collection)
+			addCandel(el);
+	}
+
+	// targets de los extractors
+	for (const ext of melext.extractors) {
+		for (const el of ext.targets ?? [])
+			addCandel(el, ext.container);
+	}
+
+	// recojo los retargets de las entidades existentes
+	for (const iri of iris) {
+		const ent = cache.get(keypref + iri, getOptions);
+		if (!ent || ent.__building)
+			continue;
+		// tenemos entidad, vamos sobre cada candel para incluir los retargets
+		for (const { label, container, iris: targetIris } of candels) {
+			if (container == null) {
+				for (const value of ent[label] ?? [])
+					targetIris.add(value);
+			}
+			else {
+				for (const row of ent[container] ?? []) {
+					if (row[label] != null)
+						targetIris.add(row[label]);
+				}
+			}
+		}
+	}
+
+	// pido ahora la extracción de retargets
+	const promesasRetargets = [];
+	for (const { mel, iris: targetIris } of retargets.values()) {
+		if (targetIris.size > 0) {
+			promesasRetargets.push(
+				extractResources(
+					[...targetIris],
+					mel,
+					api,
+					qinfo,
+					writeonlytoo
+				)
+			);
+		}
+	}
+	
+	
+	/* TODO previo
+	
+	// proceso los retargets si hay targetId y embed para cada tipo/prop
 	// (en principio sólo pueden ser IRIs por la restricción de type === "uri" con targetId)
 	// intento combinar los retargets si es posible
 	const remels = Object.create(null);
 	const retargets = Object.create(null);
-	const candels = []; // los types/props/joins a evaluar
+	const candels = []; // los types/props a evaluar
 	// extraigo los candels y remels
 	// y aprovecho para inicializar los retargets
 	for (const collection of [types, props, melext.joins]) {
@@ -559,15 +671,46 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo) {
 		}
 	}
 	
+	// nov-26: retargets de los transforms
+	for (const ext of melext.extractors) {
+		if (ext.targets == null)
+			continue;
+		for (const targel of ext.targets) {
+			if (!targel.embed)
+				continue;
+			// incluyo, con una modificación por el container de los webs
+			const candel = {
+				...targel,
+				container: ext.container			
+			};
+			candels.push(candel);
+			remels[candel.targetId] ??= api.modelById[candel.targetId];
+			retargets[candel.targetId] ??= [];
+		}
+	}
+	
 	// itero sobre cada entidad y luego sobre los candels
 	for (const iri of iris) {
 		const ent = cache.get(keypref + iri, getOptions);
 		if (!ent || ent.__building)
-			continue;
+			continue;		
 		// tenemos entidad, vamos sobre cada candel para incluir los retargets
 		for (const candel of candels) {
-			if (ent[candel.label]?.length > 0)
-				retargets[candel.targetId].push(...ent[candel.label]);
+			//if (ent[candel.label]?.length > 0)
+			//	retargets[candel.targetId].push(...ent[candel.label]);
+			// rehecho por el container
+			if (!candel.container) {
+				if (ent[candel.label]?.length > 0)
+					retargets[candel.targetId].push(...ent[candel.label]);			
+			}
+			else {
+				if (ent[candel.container]?.length > 0) {
+					for (const subel of ent[candel.container]) {
+						if (subel[candel.label] != null)
+							retargets[candel.targetId].push(subel[candel.label]);	
+					}
+				}
+			}
 		}
 	}
 	
@@ -578,7 +721,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo) {
 			const reiris = [ ...new Set(retargets[reid]) ];
 			promesasRetargets.push( extractResources(reiris, remels[reid], api, qinfo, writeonlytoo) );
 		}
-	}
+	}*/
 	
 	// espero a que terminen todas...
 	const respRetargets = await Promise.all(promesasRetargets);
@@ -606,9 +749,10 @@ async function extractSingleElement(iris, id, el, api, qinfo) {
 	
 	// obtengo los recursos sin info del elemento
 	const eviris = [];
-	for (const iri of new Set(iris)) { // convierto aquí a Set para quitar posibles duplicados
+	for (const iri of iris) {
 		const ent = cache.get(keypref + iri, getOptions);
-		if (ent[el.label] == null)
+		// me quedo con las entidades en construcción
+		if (ent?.__building)
 			eviris.push(iri);
 	}
 	
@@ -642,7 +786,10 @@ async function extractSingleElement(iris, id, el, api, qinfo) {
 	const iterar = el.limit == null && el.offset == null;
 
 	// solouri es para limitar los valores a extraer a uris
-	const solouri = el.targetId != null || el.proptype === "object";
+	//const solouri = el.targetId != null || el.proptype === "object";
+	// ya no me puedo fiar sólo de el.targetId != null 
+	// simplemente sólo admito uris si es un type o un object property
+	const solouri = el.proptype == null || el.proptype === "object";
 	
 	// hago peticiones con páginas de iris en secuencia
 	while (eviris.length > 0) {
@@ -682,6 +829,22 @@ async function extractSingleElement(iris, id, el, api, qinfo) {
 			aux.offset = (aux.offset ?? 0) + aux.limit;		
 		} while (iterar && datos.results.bindings.length === aux.limit);
 		
+		
+		// NUEVO: aplico los transforms
+		if (el.transforms != null) {
+			for (const iri of loteiris) {
+				if (!objaux[iri])
+					continue;
+				for (const transform of el.transforms) {
+					objaux[iri] = objaux[iri].map(value => 
+						transformValue(transform, value, {
+							[el.label]: value
+						})
+					);					
+				}
+			}
+		}
+		
 		// actualizo la caché tras recuperar todos los datos
 		for (const iri of loteiris) {
 			const ent = cache.get(keypref + iri, getOptions);
@@ -701,10 +864,10 @@ async function extractMultipleElements(iris, id, multiel, api, qinfo) {
 	
 	// obtengo lista de recursos sin info del elemento
 	const eviris = [];
-	for (const iri of new Set(iris)) { // convierto aquí a Set para quitar posibles duplicados
+	for (const iri of iris) {
 		const ent = cache.get(keypref + iri, getOptions);
 		// me quedo con las entidades en construcción
-		if (ent.__building)
+		if (ent?.__building)
 			eviris.push(iri);
 	}
 	
@@ -783,7 +946,10 @@ async function extractMultipleElements(iris, id, multiel, api, qinfo) {
 				if (!el)
 					continue;			
 				// compruebo si el valor debe ser una uri
-				const solouri = el.targetId != null || el.proptype === "object";
+				//const solouri = el.targetId != null || el.proptype === "object";
+				// ya no me puedo fiar sólo de el.targetId != null 
+				// simplemente sólo admito uris si es un type o un object property
+				const solouri = el.proptype == null || el.proptype === "object";
 				// uso una función para extraer el valor
 				const value = extractSPARQLValue(row.o, solouri);
 				if (value != null)
@@ -791,10 +957,29 @@ async function extractMultipleElements(iris, id, multiel, api, qinfo) {
 			}
 	
 			// incremento consultas
-			nc.numberOfQueries++;			
+			nc.numberOfQueries++;
 			// pongo el offset
 			aux.offset = (aux.offset ?? 0) + aux.limit;			
 		} while (datos.results.bindings.length === aux.limit);
+		
+		
+		// NUEVO: aplico los transforms
+		for (const el of allels) {
+			if (el.transforms != null) {
+				for (const iri of loteiris) {
+					if (!objaux[iri]?.[el.label])
+						continue;
+					for (const transform of el.transforms) {
+						objaux[iri][el.label] = objaux[iri][el.label].map(value => 
+							transformValue(transform, value, {
+								[el.label]: value
+							})
+						);					
+					}
+				}
+			}
+		}
+		
 		
 		// actualizo la caché
 		for (const iri of loteiris) {
@@ -808,6 +993,7 @@ async function extractMultipleElements(iris, id, multiel, api, qinfo) {
 	return nc;
 }
 
+
 async function extractJoin(iris, id, el, api, qinfo) {
 	const getOptions = api.config.options?.cache?.resourceSliding == null ? 
 		{} : { updateAgeOnGet: api.config.options.cache.resourceSliding };
@@ -815,66 +1001,53 @@ async function extractJoin(iris, id, el, api, qinfo) {
 	
 	// obtengo lista de recursos sin info del elemento
 	const eviris = [];
-	for (const iri of new Set(iris)) { // convierto aquí a Set para quitar posibles duplicados
+	for (const iri of iris) {
 		const ent = cache.get(keypref + iri, getOptions);
-		if (ent[el.label] == null)
+		// me quedo con las entidades en construcción
+		if (ent?.__building)
 			eviris.push(iri);
-	}	
-	
-	// soporte a bindings alternativos
-	const outvar = el.altVariable != null? el.altVariable : "o";
-	
-	// extraigo endpoint para las consultas
-	const endpoint = api.endpointsById[el.endpoint];
-	
-	// obtengo el tamaño de la página
-	const pagina = getResourcePage(endpoint);
-	
-	// cuento número de valores de sources
-	const numsourcevals = el.source === "iri" ? iris.length  // ("iri" es un caso especial)
-		: iris.reduce((sum, iri) => {
-				const cached = cache.get(keypref + iri, getOptions);
-				return sum + (cached?.[el.source]?.length || 0);
-			}, 0);
-	
-	// inicializo respuesta
-	const nc = {
-		numberOfQueries: 0,
-		allQueries: Math.ceil(numsourcevals / pagina) // no tengo en cuenta posibles repeticiones en numsourcevals
-	};
+	}
 	
 	// preparo las entradas
+	const { label: sourceLabel, container } = el.input.source;
 	const inputSet = new Set();
 	const iriInputsMap = new Map();
-	const inputRegex = el.inputRegex? new RegExp(el.inputRegex) : null;
 	for (const iri of eviris) {
 		// inicializo la iri en el mapa
 		iriInputsMap.set(iri, new Set());
-		// extraigo valores
+		
+		// extraigo sourcevals
 		const cached = cache.get(keypref + iri, getOptions);
-		const sourcevals = el.source === "iri"? [ iri ] // "iri" es un caso especial
-			: (cached?.[el.source] || []).map(val => {
-				if (val && typeof val === "object") {
-					const values = Object.values(val);
-					return values.length > 0 ? values[0] : null;
-				}
-				return val;
-			});
-		// preparo los inputs
+		const rawvals = sourceLabel === "iri"
+			? [iri] // "iri" es un caso especial
+			: container
+				? (cached?.[container] ?? []).flatMap(row => {
+					if (!Object.hasOwn(row, sourceLabel))
+						return [];
+					const val = row[sourceLabel];
+					return Array.isArray(val) ? val : [val];
+				})
+				: cached?.[sourceLabel] ?? [];
+		const sourcevals = rawvals.map(val => {
+			// si es un objeto, simplemente me quedo con el primer valor de sus miembros
+			if (val && typeof val === "object")
+				return Object.values(val)[0] ?? null;
+			return val;
+		})
+		.filter(value => value != null);
+		
+		// preparo los inputs, aplicando transformaciones si hace falta
 		for (const sv of sourcevals) {
 			let input = sv;
-			// aplico regex si existe
-			if (inputRegex) {
-    			const match = input.match(inputRegex);
-		    	if (!match)
-		    		continue;
-	    		input = match[el.inputRegexGroup ?? 1];
-	    		if (input == null)
-		    		continue;
+			// aplico los transforms, si hay
+			for (const transform of el.input.transforms ?? []) {
+				input = transformValue(transform, input, {
+						[sourceLabel]: input
+					});
 			}
-			// aplico la transformación si existe
-			if (el.inputTransform) 
-				input = mustache.render(el.inputTransform, { input });
+			// una transformación también podría producir null o undefined
+			if (input == null)
+				continue;
 			// guardo
 			inputSet.add(input);
 			iriInputsMap.get(iri).add(input);
@@ -887,17 +1060,36 @@ async function extractJoin(iris, id, el, api, qinfo) {
 	for (const input of inputs)
 		inputResults.set(input, new Set());
 	
+	// extraigo endpoint para las consultas
+	const endpoint = api.endpointsById[el.endpoint];
+	
+	// obtengo el tamaño de la página
+	const pagina = getResourcePage(endpoint);			
+	
+	// inicializo respuesta
+	const nc = {
+		numberOfQueries: 0,
+		allQueries: Math.ceil(inputs.length / pagina)
+	};
+	
+	// no tiene sentido hacer esto para endpoints "files"
+	// el extractor ya lo resuelve y de manera más completa
+	// así que lo hacemos sólo para el caso "sparql"
+	
+	// soporte a bindings alternativos
+	const outvar = el.altVariable != null? el.altVariable : "o";
+			
 	// obtengo las plantillas
 	const qtpred = queryTemplates.queryTemplates.find(qt => qt.id === "genPredicate");
 	const qtemp = queryTemplates.queryTemplates.find( qt => qt.id === "objects" );
-	
+
 	// inicializo el objeto auxiliar para la consulta
 	const aux = { 
 		limit: getLimit(endpoint),
 		...el, // si hay límite, lo pisará
 		predicate: mustache.render(qtpred.template, el)
 	};
-	
+
 	// inicializo también los tipos numéricos
 	const numericTypes = new Set([
 		"http://www.w3.org/2001/XMLSchema#decimal",
@@ -905,31 +1097,33 @@ async function extractJoin(iris, id, el, api, qinfo) {
 		"http://www.w3.org/2001/XMLSchema#double",
 		"http://www.w3.org/2001/XMLSchema#float"
 	]);
-	
+
 	// no itero si hay límite u offset
 	const iterar = el.limit == null && el.offset == null;
-	
+
 	// solouri es para limitar los valores a extraer a uris
-	const solouri = el.targetId != null || el.proptype === "object";
-	
+	// ya no me puedo fiar sólo de el.targetId != null
+	// simplemente sólo admito uris si es un type o un object property
+	const solouri = el.proptype == null || el.proptype === "object";
+
 	// hago peticiones con páginas de inputs en secuencia
 	while (inputs.length > 0) {
 		const loteinputs = inputs.splice(0, pagina);
-		
+	
 		// ajusto el offset por lote
 		aux.offset = el.offset;
 		// incluyo subjects para la consulta
 		aux.subjects = loteinputs;
-	
+
 		// iteramos mientras no hayamos llegado al límite
 		let datos;
 		do {
 			datos = await sparqlClient.queryEndpoint(endpoint, qtemp.template, aux, null, qinfo);
-		
+	
 			// incorporo los resultados a inputResults
 			for (const row of datos.results.bindings) {
 				let miinput = row.s.value;
-			
+		
 				// reconstruyo miinput según el tipo de dato
 				if (row.s.type === "uri")
 					miinput = "<" + miinput + ">";
@@ -937,16 +1131,16 @@ async function extractJoin(iris, id, el, api, qinfo) {
 					miinput = Number(miinput);
 				else
 					miinput = '"' + miinput + '"';
-			
+		
 				// sólo guardo si es una de las entradas
 				if (!inputResults.has(miinput))
 					continue;
-				
+			
 				const value = extractSPARQLValue(row[outvar], solouri);
 				if (value != null)
 					inputResults.get(miinput).add(value);
 			}
-		
+	
 			// incremento consultas
 			nc.numberOfQueries++;
 			// pongo el offset
@@ -954,7 +1148,7 @@ async function extractJoin(iris, id, el, api, qinfo) {
 		} while (iterar && datos.results.bindings.length === aux.limit);
 	}
 	
-	// guardo los resultados
+	// guardo los resultados y aplico los transforms de salida
 	for (const iri of eviris) {
 		const iriresults = new Set();
 		for (const input of iriInputsMap.get(iri)) {
@@ -963,14 +1157,24 @@ async function extractJoin(iris, id, el, api, qinfo) {
 					iriresults.add(result);
 			}
 		}
+		let results = [...iriresults];
+		// transforms de salida
+		for (const transform of el.transforms ?? []) {
+			results = results.map(value =>
+				transformValue(transform, value, {
+					[el.label]: value
+				})
+			);
+		}
 		// actualizo la caché
 		const ent = cache.get(keypref + iri, getOptions);
-		ent[el.label] = [...iriresults];
+		ent[el.label] = results;
 	}
 
 	// devuelvo objeto con las consultas hechas y las totales sin cacheo
 	return nc;
 }
+
 
 
 function extractSPARQLValue(val, solouri) {
@@ -1025,6 +1229,283 @@ function extractSPARQLValue(val, solouri) {
 }
 
 
+
+// nov-26: EXTRACTORS
+async function processExtractors(iris, id, ext, api, qinfo) {
+	const getOptions = api.config.options?.cache?.resourceSliding == null ? 
+		{} : { updateAgeOnGet: api.config.options.cache.resourceSliding };
+	const keypref = `${api.config.apiId}|${id}|`;
+	
+	// obtengo los recursos sin info
+	const eviris = [];
+	for (const iri of iris) {
+		const ent = cache.get(keypref + iri, getOptions);
+		// me quedo con las entidades en construcción
+		if (ent?.__building)
+			eviris.push(iri);
+	}
+	
+	// preparo expresión regular para las iris del recurso
+	const ire = new RegExp(ext.iriRegex);
+	const rnames = getNamedGroupNames(ire);
+	
+	//console.log(rnames);
+	
+	// inicializo un mapa para cada eviri	
+	const mapaux = new Map();
+	for (const iri of eviris) {
+		// compruebo si pasa iriRegex
+		const match = iri.match(ire);
+		if (!match)
+			continue;			
+		// preparo un objeto con los valores para rnames
+		const objvals = Object.fromEntries(rnames.map(name => [ name, match.groups?.[name] ]));
+		// guardo en el mapa		
+		mapaux.set(iri, objvals);
+	}
+	
+	// nada que hacer si no hay ningún resource
+	if (mapaux.size === 0)
+		return { numberOfQueries: 0, allQueries: 0 };
+	
+	// parámetros de entrada construidos con plantilla a partir de los regex
+	if (ext.inputPars) {
+		for (const inputPar of ext.inputPars) {
+			for (const [iri, objvals] of mapaux.entries())
+				objvals[inputPar.parameter] = mustache.render(inputPar.template, objvals);
+		}
+	}
+	
+	//console.log(mapaux);
+	
+	// preparo una plantilla de consulta para ficheros y un objeto de parámetros
+	const qtemp = {
+		selectTemplate: `SELECT DISTINCT {{inputVar}}.iri AS iri{{#output}}, 
+  {{#isDate}}strftime({{/isDate}}{{fileVar}}.{{column}}{{#isDate}}, '%Y-%m-%d'){{/isDate}} AS "{{variable}}"{{/output}}`,
+		whereTemplate: ` AS {{fileVar}}
+JOIN ( VALUES
+{{{values}}}
+)
+AS {{inputVar}}( {{#inputJoin}}{{#parameter}}{{.}}, {{/parameter}}{{/inputJoin}}iri )
+ON {{{joinCondition}}}`,
+		file: ext.file,
+		endpoint: ext.endpoint
+	};
+	const objpars = {
+		fileVar: "f",
+		inputVar: "i",
+		//filePath: `./files/${api.config.apiId}/${ext.endpoint}/${ext.file}`,
+		inputJoin: ext.inputJoin,
+		output: ext.output,
+		isDate: function() { return this.datatype === "xsd:date" },
+		values: [...mapaux].map(([iri, values]) => {
+			let cad = "(";
+			for (const join of ext.inputJoin) {
+				cad += values[join.parameter] == null? "NULL" : join.type === "string"? 				
+					`'${String(values[join.parameter]).replaceAll("'", "''")}'`
+					: values[join.parameter];
+				cad += ", ";
+			}
+			cad += `'${iri.replaceAll("'", "''")}')`;
+			return cad;		
+		}).join(",\n")
+	};
+	// añado al final joinCondition porque se basa en inputVar y fileVar de objpars
+	objpars.joinCondition = ext.inputJoin.map(join => 
+		`${objpars.fileVar}.${join.column} = ${objpars.inputVar}.${join.parameter}`)
+		.join("\n  AND ");
+	
+	// petición a duckdbManager
+	const rows = await duckdbManager.queryFile(qtemp, objpars, qinfo);
+	
+	// proceso cada fila
+	for (const row of rows) {
+		// sólo guardo si es una de las iris en cuestión
+		const iri = row.iri;
+		const objaux = mapaux.get(iri);
+		if (objaux == null)
+			continue;		
+		if (ext.container) {
+			// inicializo
+			if (!objaux[ext.container])
+				objaux[ext.container] = [];
+			// un objeto por fila
+			const rowobj = {};
+			for (const outel of ext.output) {
+				if (row[outel.variable] != null)
+					rowobj[outel.variable] = row[outel.variable];
+			}
+			// guardo
+			objaux[ext.container].push(rowobj);
+		}
+		else {
+			// incluyo los valores
+			for (const outel of ext.output) {
+				const value = row[outel.variable];
+				if (value == null)
+					continue;
+				if (!objaux[outel.variable])
+					objaux[outel.variable] = [];
+				objaux[outel.variable].push(value);
+			}
+		}
+	}
+	
+	// aplico las transformaciones
+	if (ext.transforms?.length) {
+		for (const iri of eviris) {
+			const ent = mapaux.get(iri);
+			if (!ent)
+				continue;
+			const controws = ext.container && Array.isArray(ent[ext.container])
+				? ent[ext.container]
+				: null;
+			for (const transform of ext.transforms) {
+				// si source pertenece a la entidad, se transforma ahí
+				// si no, se intenta transformar en cada fila del container
+				if (applyTransform(transform, ent))
+					continue;
+				if (!controws)
+					continue;
+				const entityContext = {
+					...ent
+				};
+				delete entityContext[ext.container];
+				for (const controw of controws)
+					applyTransform(transform, controw, entityContext);
+			}
+		}
+	}
+
+	// actualizo la caché tras recuperar todos los datos
+	for (const iri of eviris) {
+		const ent = cache.get(keypref + iri, getOptions);
+		const objaux = mapaux.get(iri);		
+		if (!ext.container) {
+			// incluyo los labels
+			// la conversión a array es por los parámetros de las expresiones regulares
+			for (const label of ext.labels) {
+				if (objaux[label] != null)
+					ent[label] = Array.isArray(objaux[label])? objaux[label] : [objaux[label]];
+			}
+		}
+		else if (ext.container && objaux[ext.container]) {
+			ent[ext.container] = [];
+			for (const rowobj of objaux[ext.container]) {
+				const rowout = {};			
+				for (const label of ext.labels) {
+					if (rowobj[label] != null)
+						rowout[label] = rowobj[label];
+					else if (objaux[label] != null)
+						rowout[label] = objaux[label];
+				}
+				if (Object.keys(rowout).length !== 0)
+					ent[ext.container].push(rowout);
+			}
+		}
+	}
+		
+	return { numberOfQueries: 1, allQueries: 1 };
+}
+function getNamedGroupNames(regex) {
+  const source = regex instanceof RegExp ? regex.source : String(regex);
+  const names = [];
+  let escaped = false;
+  let insideCharacterClass = false;
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (char === "[") {
+      insideCharacterClass = true;
+      continue;
+    }
+    if (char === "]") {
+      insideCharacterClass = false;
+      continue;
+    }
+    if (!insideCharacterClass && char === "(" && source.startsWith("?<", i + 1)) {
+      const nameStart = i + 3;
+      const nextChar = source[nameStart];
+      // Descarta lookbehind positivo (?<=...) y negativo (?<!...)
+      if (nextChar === "=" || nextChar === "!")
+        continue;
+      const nameEnd = source.indexOf(">", nameStart);
+      if (nameEnd !== -1) {
+        names.push(source.slice(nameStart, nameEnd));
+        i = nameEnd;
+      }
+    }
+  }
+  return names;
+}
+function applyTransform(transform, target, baseContext = {}) {
+	const { source, variable } = transform;
+	// source debe pertenecer al objeto transformado, no solo al contexto.
+	if (!Object.hasOwn(target, source))
+		return false;
+	const context = {
+		...baseContext,
+		...target
+	};
+	const sourceValue = target[source];
+	const result = Array.isArray(sourceValue)
+		? sourceValue.map(value =>
+			transformValue(transform, value, {
+				...context,
+				[source]: value
+			})
+		)
+		: transformValue(transform, sourceValue, context);
+	// la asignación se hace al final, por lo que source === variable es seguro.
+	target[variable] = result;
+	return true;
+}
+function transformValue(transform, value, context) {
+	if (value == null && transform.operation !== "mustache")
+		return value;
+	switch (transform.operation) {
+		case "mustache":
+			return mustache.render(transform.template, context);
+		case "regex":
+			return String(value).replace(
+				new RegExp(transform.pattern, transform.flags ?? ""),
+				transform.replacement
+			);
+		case "toNumber": {
+			if (typeof value === "string" && value.trim() === "")
+				return value;
+			const result = Number(value);
+			if (!Number.isFinite(result))
+				throw new Error(
+					`Cannot convert "${transform.source}" to number: ` +
+					JSON.stringify(value)
+				);
+			return result;
+		}
+		case "toString":
+			return String(value);
+		case "lowercase":
+			return String(value).toLowerCase();
+		case "uppercase":
+			return String(value).toUpperCase();
+		case "trim":
+			return String(value).trim();
+		default:
+			throw new Error(
+				`Unknown transform operation: ${transform.operation}`
+			);
+	}
+}
+
+
+
 // 2021-11-05 soporte a herencias
 // devuelvo un mel extendido a partir de las herencias
 function getExtendedMel(api, mel) {
@@ -1033,6 +1514,7 @@ function getExtendedMel(api, mel) {
         id: mel.id,
         props: [],
         types: [],
+        extractors: [],
         joins: []
     };
 
@@ -1049,6 +1531,7 @@ function getExtendedMel(api, mel) {
 
         melext.props.push(...(melev.props || []));
         melext.types.push(...(melev.types || []));
+        melext.extractors.push(...(melev.extractors || []));
         melext.joins.push(...(melev.joins || []));
 
         if (melev.extends == null)

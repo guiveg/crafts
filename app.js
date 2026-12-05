@@ -14,6 +14,7 @@ const cors = require('cors');
 // librerías propias
 const config = require('./data/config');
 const apiManager = require('./js/apiManager');
+const duckdbManager = require('./js/duckdbManager');
 const logger = require('./js/logger');
 const swaggerSpec = require('./js/swaggerSpec');
 const util = require('./js/util'); // para el hash
@@ -24,6 +25,9 @@ const app = new express();
 app.use(cors()); // habilito cors en todas las rutas
 app.set('trust proxy', true); // para registrar correctamente la IP del cliente
 
+// el servidor HTTP se asignará cuando se ejecute app.listen()
+let server;
+let shuttingDown = false;
 
 // inicializo rutas
 const getRoutes = { };
@@ -42,19 +46,19 @@ function initServer() {
 	getRoutes['/apis/:apiId/resource'] = apiManager.getResource;
 	getRoutes['/apis/:apiId/resources'] = apiManager.getResources;
 	getRoutes['/apis/:apiId/query'] = apiManager.answerQuery;
-	getRoutes['/apis/:apiId/dumps'] = apiManager.getListOfDumps;
-	getRoutes['/apis/:apiId/dumps/:dumpId'] = apiManager.getDump;	
+	getRoutes['/apis/:apiId/:endpoint/files'] = apiManager.listFiles;
+	getRoutes['/apis/:apiId/:endpoint/files/:alias'] = apiManager.getFile;
 
 	// POST routes
 	postRoutes['/users'] = apiManager.postUser; // para solicitar creación usuario
 	postRoutes['/apis/:apiId/tokens'] = apiManager.regenerateTokens; // para regenerar los tokens de acceso
-	postRoutes['/apis/:apiId/dumps'] = apiManager.createDump;
 	postRoutes['/apis/:apiId/cleanCache'] = apiManager.cleanCacheApi;	
 	
 	// PUT routes
 	putRoutes['/users/:login'] = apiManager.putUser;
 	putRoutes['/apis/:apiId'] = apiManager.putApi;
 	putRoutes['/apis/:apiId/resource'] = apiManager.putResource;
+	putRoutes['/apis/:apiId/:endpoint/files/:alias'] = apiManager.putFile;
 	
 	// PATCH routes
 	patchRoutes['/apis/:apiId/resource'] = apiManager.patchResource;
@@ -63,13 +67,19 @@ function initServer() {
 	deleteRoutes['/users/:login'] = apiManager.deleteUser;		
 	deleteRoutes['/apis/:apiId'] = apiManager.deleteApi;
 	deleteRoutes['/apis/:apiId/resource'] = apiManager.deleteResource;
-	deleteRoutes['/apis/:apiId/dumps/:dumpId'] = apiManager.deleteDump;
+	deleteRoutes['/apis/:apiId/:endpoint/files/:alias'] = apiManager.deleteFile;
 	
 	// parse application/x-www-form-urlencoded
 	app.use(bodyParser.urlencoded({ extended: true }));
 
 	// parse application/json
-	app.use(bodyParser.json({ limit: '50mb' })); // 2025/01/12 añadido el límite
+	app.use(bodyParser.json({ limit: '200mb' }));
+
+	// parse text/csv y parquet as a Buffer
+	app.use(bodyParser.raw({ type: [
+        "text/csv",
+        "application/vnd.apache.parquet"
+    ], limit: '200mb' })); // 2026-nov: incluido para los ficheros
 	
 	// 30-12-2020 documentación con swagger-jsdoc y swagger-ui-express (no hago logging de ésta)
 	const swaggerOptions = {  
@@ -182,15 +192,11 @@ function initServer() {
 				evdata.cat = 'resource';
 			else if (req.url.includes('/apis/') && req.url.includes('/query'))
 				evdata.cat = 'query';
-			else if (req.url.includes('/apis/') && req.url.includes('/dumps') && req.url.split('/').length == 5)
-				evdata.cat = 'dump';
-			else if (req.url.includes('/apis/') && req.url.includes('/dumps'))
-				evdata.cat = 'dumps';
 			else if (req.url.includes('/apis/') && req.url.split('/').length == 3)
 				evdata.cat = 'api';
 			else
 				return;
-			// extraigo id (para resources, queries y dumps)
+			// extraigo id (para resources y queries)
 			if (req.query.id != null)
 				evdata.id = req.query.id;
 			if (evdata.cat === 'resources' && req.query.iris != null)
@@ -218,6 +224,11 @@ function initServer() {
 			sendAnalytics(ida, evdata);
 		}
 	}));
+			
+	// 02-02-2021 sirvo la página de índice aquí para que no me la corte el validador
+	app.get('/', apiManager.getIndex);
+	// 09-02-2021 sirvo los recursos en el directorio 'html' (CRAFTSconfig101.html)
+	//app.use('/', express.static('html'));
 	
 	// 03-02-2021 sirvo los logs al root
 	app.use('/logs', function (req, res, next) {		
@@ -378,7 +389,7 @@ function sendAnalytics(clientId, params) {
 
 function startServer() {    
     //  Start the app on the specific interface (and port).
-	app.listen(config.port, function() {        	
+	server = app.listen(config.port, function() {        	
 		logger.info('CRAFTS server started on port ' + config.port);
     });
 }
@@ -394,8 +405,57 @@ async function start() {
 	startServer();
 }
 
+async function shutdown(signal) {
+	if (shuttingDown)
+		return;
+	shuttingDown = true;
+	logger.info(`${signal} received. Shutting down CRAFTS...`);
+	try {
+		/*
+		 * Primero dejamos de aceptar conexiones nuevas y esperamos
+		 * a que terminen las peticiones que ya están en curso.
+		 */
+		await closeServer();
+		/*
+		 * Cuando ya no hay peticiones utilizando DuckDB,
+		 * cerramos las instancias de los endpoints.
+		 */
+		await duckdbManager.closeAll();
+		logger.info("CRAFTS stopped");
+	} catch (error) {
+		logger.error(
+			"Error while shutting down CRAFTS",
+			error
+		);
+		process.exitCode = 1;
+	}
+}
+
+function closeServer() {
+	if (server == null)
+		return Promise.resolve();
+	return new Promise((resolve, reject) => {
+		server.close(error => {
+			if (error)
+				reject(error);
+			else
+				resolve();
+		});
+	});
+}
+
+process.once("SIGTERM", () => {
+	void shutdown("SIGTERM");
+});
+
+process.once("SIGINT", () => {
+	void shutdown("SIGINT");
+});
 
 /**
- *  main():  Main code.
+ * main(): Main code.
  */
-start();
+start().catch(error => {
+	logger.error("Could not start CRAFTS", error);
+	process.exitCode = 1;
+});
