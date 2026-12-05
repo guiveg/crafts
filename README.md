@@ -45,6 +45,9 @@ What's new in version 3
 * **Removed:** dumps (`/apis/{apiId}/dumps`) are no longer supported.
 * **Any registered user can publish APIs**, within per-user quotas (number of APIs, file storage, upload size, DuckDB memory, threads, query time and rows). Root can raise them with `PATCH /users/{login}/quotas`; root's own APIs have no quotas.
 * **Security hardening.** Query parameters are escaped for SPARQL and SQL, IRIs are strictly validated, file query templates may only run `SELECT` statements on a sandboxed DuckDB (no access to the server's files or network), and the APIs of non-root users cannot reach private or local network addresses (except for the hosts listed in `trustedHosts`). Internal errors are logged with a reference instead of being returned to clients.
+* **Credentials and logs.** Passwords are stored as scrypt hashes (existing plaintext passwords are migrated on start). Logs keep a short hash of API tokens instead of the tokens, and analytics use an anonymous identifier that changes every day.
+* **Limits.** Per-IP limits on registration, activation and failed authentications; at most 300 IRIs per call to `/resources`; file uploads are streamed to disk (up to 2 GB by default, within the owner's quota).
+* **Robustness and performance.** Resources are built per request and only complete ones are cached; pages of IRIs are requested in parallel under a concurrency limit shared by every API on the same SPARQL endpoint; idle DuckDB instances are closed; responses are compressed.
 
 Files endpoints are read-only beyond whole-file replacement: row-level updates are not supported yet.
 
@@ -72,6 +75,9 @@ The configuration file can be loaded from another path with the `CRAFTS_CONFIG` 
 * `rootLimits`: limits of the DuckDB instances of root's APIs.
 * `maxIriLength` and `defaultOptions.endpoints.timeoutMs` (timeout of SPARQL requests).
 
+* `trustProxy`: IP (or IPs) of the reverse proxy, if any (see Deployment).
+* `maxIrisPerRequest`, `maxUploadBytes`, `rateLimits`, `duckdbPool` and `validateResponses` (see `config.example.js`).
+
 To run the test suite (unit and integration tests, with a mock SPARQL endpoint):
 
 ```console
@@ -79,6 +85,37 @@ $ npm test
 ```
 
 Alternatively, you can just try a live version of CRAFTS on [https://crafts.gsic.uva.es](https://crafts.gsic.uva.es)
+
+
+Deployment
+==========
+CRAFTS can run behind a reverse proxy (nginx, Apache...), which terminates HTTPS and forwards the requests. In that case, set `trustProxy` in `data/config.js` to the IP of the proxy; otherwise every client is seen with the IP of the proxy, which also makes the per-IP limits apply to all clients at once. CRAFTS warns in the log if requests arrive with `X-Forwarded-For` and `trustProxy` is not set. If the proxy strips a path prefix, set it as `prepath` so that the URLs returned by CRAFTS are correct.
+
+A systemd service keeps CRAFTS running and stops it gracefully (it waits for ongoing requests and closes DuckDB):
+
+```ini
+[Unit]
+Description=CRAFTS: Configurable REST APIs For Triple Stores
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=crafts
+WorkingDirectory=/home/crafts/crafts
+ExecStart=/path/to/node26/bin/node /home/crafts/crafts/app.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+LimitNOFILE=65535
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`data/users.example.json` shows the format of the users file; it is created automatically with the root user (password `root` in `data/config.js`) if it does not exist.
 
 
 Upgrading from version 2
@@ -94,6 +131,8 @@ $ npm run migrate -- path/to/apis --write    # migrate, keeping .v2.bak copies
 ```
 
 * If your APIs are owned by users other than root and use triple stores on private addresses, add those hosts to `trustedHosts`.
+* Passwords in `data/users.json` are replaced by scrypt hashes on the first start; keep a copy of the file if you may need to go back to a previous version.
+* Set `trustProxy` if CRAFTS runs behind a reverse proxy.
 
 
 Training
