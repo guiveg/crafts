@@ -142,6 +142,46 @@ describe('límite de IRIs por llamada', () => {
 	});
 });
 
+describe('caché y extracción', () => {
+	test('con una caché diminuta los recursos se sirven igual (F7: antes, 500 al expulsar entradas en construcción)', async () => {
+		const small = await startCrafts({
+			users: { root: structuredClone(USERS.root) },
+			config: { defaultOptions: { ...require('../data/config.example.js').defaultOptions,
+				cache: { maxSize: 3, ttl: 60000, ttlAutopurge: true } } }
+		});
+		try {
+			const api = { apiId: 'mini', versionCode: 1, endpoints: [{ id: 's', type: 'sparql', sparqlURI: mock.url }],
+				model: [{ id: 'Thing', props: [
+					{ label: 'name', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/name' },
+					{ label: 'other', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/other' }] }],
+				queryTemplates: [] };
+			assert.equal((await request(small, 'PUT', '/apis/mini', { auth: ROOT, json: api })).status, 201);
+			const iris = Array.from({ length: 20 }, (_, i) => ['iris', `http://ex.org/t${i}`]);
+			const r = await request(small, 'GET', '/apis/mini/resources?' + qs([['id', 'Thing'], ...iris]), { auth: ROOT });
+			assert.equal(r.status, 200, JSON.stringify(r.data));
+			assert.equal(r.data.length, 20);
+		} finally {
+			await small.cleanup();
+		}
+	});
+	test('un valor que no es un número en toNumber se descarta sin tumbar la petición', async () => {
+		const csv = 'id,valor\n1,12.5\n2,abc\n';
+		assert.equal((await request(server, 'PUT', '/apis/p1/f/files/medidas', { auth: ROOT, body: csv, contentType: 'text/csv' })).status, 201);
+		const conf = (await request(server, 'GET', '/apis/p1', { auth: ROOT })).data;
+		conf.model.push({ id: 'Medida', notest: true, extractors: [{
+			iriRegex: '^http://ex\\.org/m/(?<id>\\d+)$', labels: ['valor'], endpoint: 'f', file: 'medidas',
+			inputJoin: [{ parameter: 'id', column: 'id', type: 'number' }],
+			output: [{ column: 'valor', variable: 'valor' }],
+			transforms: [{ operation: 'toNumber', source: 'valor', variable: 'valor' }]
+		}] });
+		const put = await request(server, 'PUT', '/apis/p1', { auth: ROOT, json: conf });
+		assert.equal(put.status, 200, JSON.stringify(put.data));
+		const r = await request(server, 'GET', '/apis/p1/resources?' + qs([['id', 'Medida'], ['iris', 'http://ex.org/m/1'], ['iris', 'http://ex.org/m/2']]), { auth: ROOT });
+		assert.equal(r.status, 200, JSON.stringify(r.data));
+		assert.deepEqual(r.data, [{ iri: 'http://ex.org/m/1', valor: 12.5 }, { iri: 'http://ex.org/m/2' }]);
+	});
+});
+
 // al final: bloquean la IP de las pruebas
 describe('límites por IP', () => {
 	test('el registro tiene un máximo de altas por IP', async () => {
@@ -162,3 +202,4 @@ describe('límites por IP', () => {
 		assert.match(r.data.message, /Too many failed authentications/);
 	});
 });
+
