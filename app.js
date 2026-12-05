@@ -10,6 +10,8 @@ const swaggerUi = require('swagger-ui-express');
 const openApiValidator = require('express-openapi-validator');
 const { v4: uuidv4 } = require('uuid');
 const cors = require('cors');
+const compression = require('compression');
+const onHeaders = require('on-headers');
 
 // librerías propias
 const config = require('./js/config');
@@ -19,22 +21,38 @@ const apiRegistry = require('./js/apiRegistry');
 const duckdbManager = require('./js/duckdbManager');
 const { loadSpec } = require('./js/openapi');
 const requestLog = require('./js/http/requestLog');
+const rateLimits = require('./js/http/rateLimits');
 const { HttpError, sendError } = require('./js/http/errors');
 
 // el servidor HTTP se asignará cuando se ejecute app.listen()
 let server;
 let shuttingDown = false;
 
+// PUT /apis/{apiId}/{endpoint}/files/{alias}
+function isFileUpload(req) {
+	return req.method === 'PUT' && /^\/apis\/[^/]+\/[^/]+\/files\/[^/]+\/?$/.test(req.path);
+}
+
+// autenticación Basic con límite de fallos por IP (lanza un HttpError 429 si la IP está bloqueada)
+async function basicLogin(req) {
+	rateLimits.checkNotBlocked(req.clientIp);
+	const login = await userStore.authenticateBasic(req.headers.authorization);
+	if (login == null)
+		rateLimits.recordFailure(req.clientIp);
+	return login;
+}
+
 function createApp() {
 	const app = express();
 	app.use(cors()); // habilito cors en todas las rutas
 	// dic-26: sólo me fío de X-Forwarded-For si viene del proxy inverso configurado (IP, lista o false)
 	app.set('trust proxy', config.trustProxy ?? false);
+	// dic-26 (fase 1): las respuestas JSON (sobre todo las de /query) comprimen muy bien
+	app.use(compression());
 
-	// cuerpos de las peticiones
-	app.use(bodyParser.urlencoded({ extended: true }));
-	app.use(bodyParser.json({ limit: '200mb' }));
-	app.use(bodyParser.raw({ type: ['text/csv', 'application/vnd.apache.parquet'], limit: '200mb' }));
+	// cuerpos de las peticiones; las subidas de ficheros no pasan por aquí (se reciben en flujo a disco)
+	app.use(bodyParser.urlencoded({ extended: true, limit: '1mb', type: req => !isFileUpload(req) && Boolean(req.is('application/x-www-form-urlencoded')) }));
+	app.use(bodyParser.json({ limit: '10mb', type: req => !isFileUpload(req) && Boolean(req.is(['application/json', 'application/json-patch+json', 'application/*+json'])) }));
 
 	// documentación (sin logging)
 	app.use('/docs/', swaggerUi.serve, swaggerUi.setup(loadSpec(), {
@@ -51,14 +69,42 @@ function createApp() {
 		fs.createReadStream('./index.html').pipe(res);
 	});
 
+	// límites por IP del registro y la activación de cuentas
+	app.post('/users', rateLimits.registration);
+	app.get('/users/:login/:actKey', rateLimits.activation);
+	// IPs bloqueadas por autenticaciones fallidas (antes del validador, que daría 500 con un 429)
+	app.use((req, res, next) => {
+		if (!/^basic\s/i.test(req.headers.authorization ?? ''))
+			return next();
+		try {
+			rateLimits.checkNotBlocked(req.clientIp);
+		} catch (error) {
+			return sendError(req, res, error);
+		}
+		next();
+	});
+	// una subida rechazada antes de leer todo el cuerpo cierra la conexión al responder
+	app.use((req, res, next) => {
+		if (isFileUpload(req))
+			onHeaders(res, () => {
+				if (res.statusCode >= 400 && !req.complete)
+					res.setHeader('Connection', 'close');
+			});
+		next();
+	});
+
 	// logs, sólo para root (misma autenticación que el resto de la API)
 	app.use('/logs', async (req, res, next) => {
-		const login = await userStore.authenticateBasic(req.headers.authorization);
-		if (login === 'root') {
-			req.login = login;
-			return next();
+		try {
+			const login = await basicLogin(req);
+			if (login === 'root') {
+				req.login = login;
+				return next();
+			}
+			next(new HttpError(login != null ? 403 : 401, login != null ? 'Forbidden' : 'Unauthorized'));
+		} catch (error) {
+			next(error);
 		}
-		next(new HttpError(login != null ? 403 : 401, login != null ? 'Forbidden' : 'Unauthorized'));
 	});
 	app.use('/logs', express.static('logs'));
 
@@ -71,12 +117,13 @@ function createApp() {
 			// parámetros de las plantillas en GET /apis/{apiId}/query
 			allowUnknownQueryParameters: true
 		},
-		validateResponses: true,
+		// dic-26 (fase 1): sólo fuera de producción salvo que se configure (cuesta en respuestas grandes)
+		validateResponses: config.validateResponses,
 		// sólo se comprueban las credenciales; los permisos, en las rutas
 		validateSecurity: {
 			handlers: {
 				BasicAuth: async req => {
-					const login = await userStore.authenticateBasic(req.headers.authorization);
+					const login = await basicLogin(req);
 					if (login == null)
 						return false;
 					req.login = login;

@@ -162,7 +162,7 @@ paths:
             type: string
             pattern: ^[a-z][a-z0-9_]{0,62}$
       requestBody:
-        description: CSV, JSON, or parquet representation of the file to be imported and materialized as a DuckDB table. The uploaded representation is not preserved after a successful import
+        description: CSV, JSON (a non-empty array of objects), or parquet representation of the file to be imported and materialized as a DuckDB table. The body is streamed to disk and checked against the upload limits and the quotas of the API owner; it is not preserved after a successful import
         required: true
         content:
           text/csv:
@@ -171,12 +171,8 @@ paths:
               format: binary
           application/json:
             schema:
-              type: array
-              minItems: 1
-              items:
-                type: object
-                minProperties: 1
-                additionalProperties: true
+              type: string
+              format: binary
           application/vnd.apache.parquet:
             schema:
               type: string
@@ -214,6 +210,12 @@ paths:
                 $ref: "#/components/schemas/ApiResponse"
         "404":
           description: API or endpoint not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "413":
+          description: The file exceeds the upload limit or the storage quota of the API owner
           content:
             application/json:
               schema:

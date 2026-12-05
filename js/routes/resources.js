@@ -44,9 +44,13 @@ router.get('/apis/:apiId/resources', access.requireReadToken, access.loadApi, ac
 			const nsprefplus = nspref + ':';
 			iris = iris.map(iri => iri.startsWith(nsprefplus) ? iri.replace(nsprefplus, ns) : iri);
 		}
-		if (!iris.every(iri => util.isValidIri(iri, config.maxIriLength)))
+		// dic-26 (fase 1): número máximo de IRIs distintas por llamada
+		const unique = [...new Set(iris)];
+		if (unique.length > config.maxIrisPerRequest)
+			throw new HttpError(400, `Invalid request: too many "iris" (${unique.length}, max. ${config.maxIrisPerRequest})`);
+		if (!unique.every(iri => util.isValidIri(iri, config.maxIriLength)))
 			throw new HttpError(400, 'Invalid request: some of the "iris" are not well-formatted. Invalid IRI');
-		const datos = await dataManager.getData({ api: res.locals.api, id: req.query.id, iris: [...new Set(iris)] }, qinfo(req));
+		const datos = await dataManager.getData({ api: res.locals.api, id: req.query.id, iris: unique }, qinfo(req));
 		noteStats(res, datos);
 		if (datos.data != null)
 			return res.json(datos.data);
