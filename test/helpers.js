@@ -64,6 +64,8 @@ async function startCrafts({ users, apis = {}, config = {}, repo = REPO } = {}) 
 		port,
 		authority: `localhost:${port}`,
 		smtpServer: { host: '127.0.0.1', port: 9, secure: false, auth: { user: 'x', pass: 'y' } },
+		// las pruebas validan también las respuestas contra la especificación OpenAPI
+		validateResponses: true,
 		...config
 	};
 	fs.writeFileSync(path.join(dir, 'config.js'), `module.exports = ${JSON.stringify(cfg, null, 2)};\n`);
