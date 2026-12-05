@@ -52,13 +52,13 @@ async function startMockSparql() {
 
 // Servidor CRAFTS en una carpeta temporal
 // users: contenido inicial de users.json; apis: { apiId: config } a dejar en apis/
-async function startCrafts({ users, apis = {}, config = {} } = {}) {
+async function startCrafts({ users, apis = {}, config = {}, repo = REPO } = {}) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crafts-test-'));
 	for (const sub of ['data', 'apis', 'logs'])
 		fs.mkdirSync(path.join(dir, sub));
-	fs.copyFileSync(path.join(REPO, 'index.html'), path.join(dir, 'index.html'));
+	fs.copyFileSync(path.join(repo, 'index.html'), path.join(dir, 'index.html'));
 	const port = await freePort();
-	const base = require(path.join(REPO, 'data', 'config.example.js'));
+	const base = require(path.join(repo, 'data', 'config.example.js'));
 	const cfg = {
 		...structuredClone(base),
 		port,
@@ -74,7 +74,7 @@ async function startCrafts({ users, apis = {}, config = {} } = {}) {
 
 	const instance = { dir, port, base: `http://localhost:${port}`, proc: null, output: '' };
 	instance.start = async () => {
-		instance.proc = spawn(process.execPath, [path.join(REPO, 'app.js')], {
+		instance.proc = spawn(process.execPath, [path.join(repo, 'app.js')], {
 			cwd: dir,
 			env: { ...process.env, CRAFTS_CONFIG: path.join(dir, 'config.js'), NODE_ENV: 'production' },
 			stdio: ['ignore', 'pipe', 'pipe']

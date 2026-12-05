@@ -7,7 +7,7 @@ const netGuard = require('./netGuard');
 const { RAW_MUSTACHE } = require('./util');
 const { version } = require('../package.json');
 
-// sept-26: pongo límites a la concurrencia por api-endpoint
+// sept-26: límites a la concurrencia (dic-26: por punto SPARQL)
 const limits = new Map();
 
 // extracción concurrencia
@@ -27,23 +27,43 @@ const RETRY_CODES = new Set([429, 502, 503, 504]);
 const MAX_REDIRECTS = 3;
 const USER_AGENT = `CRAFTS/${version} (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)`;
 
+// dic-26 (fase 1): un limitador por punto SPARQL (sparqlURI), compartido por todas las APIs y
+// endpoints que lo usan (antes uno por api:endpoint, así que varias APIs sobre el mismo Virtuoso
+// sumaban sus concurrencias). La concurrencia es la mayor de las configuradas por sus usuarios.
 function getLimiter(apiId, endpoint) {
-	const key = `${apiId}:${endpoint.id}`;
-	if (!limits.has(key)) {
-		const conc = getConc(endpoint);
-		logger.info(`Creating limiter for ${key} with concurrency ${conc}`);
-		const limit = pLimit(conc);
-		limit._conc = conc; // sólo para debug
-		limits.set(key, limit);
+	const uri = endpoint.sparqlURI;
+	let entry = limits.get(uri);
+	if (entry == null) {
+		entry = { limit: pLimit(1), users: new Map() };
+		limits.set(uri, entry);
 	}
-	return limits.get(key);
+	const user = `${apiId}:${endpoint.id}`;
+	if (!entry.users.has(user)) {
+		entry.users.set(user, getConc(endpoint));
+		updateConcurrency(uri, entry);
+	}
+	return entry.limit;
+}
+function updateConcurrency(uri, entry) {
+	const conc = Math.max(...entry.users.values());
+	if (entry.limit.concurrency !== conc) {
+		logger.info(`Limiter for ${uri}: concurrency ${conc}`);
+		entry.limit.concurrency = conc;
+	}
 }
 function removeLimiters(apiId) {
-	for (const key of limits.keys()) {
-		if (key.startsWith(`${apiId}:`)) {
-			logger.info(`Deleting limiter "${key}"`);
-			limits.delete(key);
+	for (const [uri, entry] of limits) {
+		for (const user of [...entry.users.keys()]) {
+			if (user.startsWith(`${apiId}:`))
+				entry.users.delete(user);
 		}
+		if (entry.users.size === 0) {
+			// sin usuarios: se elimina cuando no le queden consultas
+			if (entry.limit.activeCount === 0 && entry.limit.pendingCount === 0)
+				limits.delete(uri);
+		}
+		else
+			updateConcurrency(uri, entry);
 	}
 }
 
@@ -51,7 +71,7 @@ async function queryEndpoint(endpoint, querytemp, pars, define, qinfo) {
 	const limit = getLimiter(qinfo.apiId, endpoint);
 	logger.debug(
 		`[${qinfo.apiId}/${endpoint.id}] ` +
-		`${limit.activeCount}/${limit._conc} active, ` +
+		`${limit.activeCount}/${limit.concurrency} active, ` +
 		`${limit.pendingCount} queued`
 	);
 	return limit(async () => {
