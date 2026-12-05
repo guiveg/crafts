@@ -1,4 +1,4 @@
-const config = require('../data/config');
+const config = require('./config');
 const duckdbManager = require('./duckdbManager');
 const sparqlClient = require('./sparqlClient');
 const queryTemplates = require('../data/queryTemplates'); // para preparar las consultas
@@ -6,7 +6,6 @@ const util = require('./util'); // para el hash de las consultas
 const logger = require('./logger'); // para el logging
 const mustache = require('mustache');
 const { LRUCache } = require('lru-cache');
-const { DuckDBInstance } = require("@duckdb/node-api");
 
 
 // nov-26: revisión muy importante
@@ -196,9 +195,11 @@ async function answerQuery(api, qtemp, aux, qinfo) {
 	// si no está en la caché, hay que hacer la consulta
 	if (!salida.data) {
 		// recupero los datos
-		salida.data = endpoint.type === "sparql"
-			? await sparqlClient.queryEndpoint(endpoint, qtemp.template, aux, qtemp.define, qinfo)
-			: await duckdbManager.queryFile(qtemp, aux, qinfo);
+		// dic-26: todo lo que no es un endpoint de ficheros es SPARQL (los endpoints de
+		// actualización y las configuraciones v2 no tienen "type"; antes acababan en DuckDB)
+		salida.data = endpoint.type === "files"
+			? await duckdbManager.queryFile(qtemp, aux, qinfo)
+			: await sparqlClient.queryEndpoint(endpoint, qtemp.template, aux, qtemp.define, qinfo);
 		// si no devuelve datos hay un problema
 		if (!salida.data)
 			return null;
@@ -482,6 +483,8 @@ function getLimit(endpoint) {
 // (si no están en la caché de la API se piden al cliente SPARQL)
 // VARIANTE UNIONS
 async function extractResources(iris, mel, api, qinfo, writeonlytoo) {	
+	// dic-26: sólo IRIs válidas (las de los targets pueden venir de los datos o de transformaciones)
+	iris = iris.filter(iri => util.isValidIri(iri, config.maxIriLength));
 	// inicializo recursos en la caché
 	const getOptions = api.config.options?.cache?.resourceSliding == null ? 
 		{} : { updateAgeOnGet: api.config.options.cache.resourceSliding };
@@ -1048,6 +1051,13 @@ async function extractJoin(iris, id, el, api, qinfo) {
 			// una transformación también podría producir null o undefined
 			if (input == null)
 				continue;
+			// dic-26: la entrada va tal cual a la consulta SPARQL, así que tiene que ser
+			// un término seguro (<iri>, literal entre comillas o número)
+			if (!util.isSafeSparqlTerm(input, config.maxIriLength)) {
+				logger.warn({ reqId: qinfo.quuid, apiId: qinfo.apiId, join: el.label,
+					info: 'join input discarded: not a valid SPARQL term' });
+				continue;
+			}
 			// guardo
 			inputSet.add(input);
 			iriInputsMap.get(iri).add(input);
@@ -1272,51 +1282,60 @@ async function processExtractors(iris, id, ext, api, qinfo) {
 	if (ext.inputPars) {
 		for (const inputPar of ext.inputPars) {
 			for (const [iri, objvals] of mapaux.entries())
-				objvals[inputPar.parameter] = mustache.render(inputPar.template, objvals);
+				objvals[inputPar.parameter] = mustache.render(inputPar.template, objvals, {}, util.RAW_MUSTACHE);
 		}
 	}
 	
 	//console.log(mapaux);
 	
-	// preparo una plantilla de consulta para ficheros y un objeto de parámetros
-	const qtemp = {
-		selectTemplate: `SELECT DISTINCT {{inputVar}}.iri AS iri{{#output}}, 
-  {{#isDate}}strftime({{/isDate}}{{fileVar}}.{{column}}{{#isDate}}, '%Y-%m-%d'){{/isDate}} AS "{{variable}}"{{/output}}`,
-		whereTemplate: ` AS {{fileVar}}
-JOIN ( VALUES
-{{{values}}}
-)
-AS {{inputVar}}( {{#inputJoin}}{{#parameter}}{{.}}, {{/parameter}}{{/inputJoin}}iri )
-ON {{{joinCondition}}}`,
-		file: ext.file,
-		endpoint: ext.endpoint
-	};
-	const objpars = {
-		fileVar: "f",
-		inputVar: "i",
-		//filePath: `./files/${api.config.apiId}/${ext.endpoint}/${ext.file}`,
-		inputJoin: ext.inputJoin,
-		output: ext.output,
-		isDate: function() { return this.datatype === "xsd:date" },
-		values: [...mapaux].map(([iri, values]) => {
-			let cad = "(";
-			for (const join of ext.inputJoin) {
-				cad += values[join.parameter] == null? "NULL" : join.type === "string"? 				
-					`'${String(values[join.parameter]).replaceAll("'", "''")}'`
-					: values[join.parameter];
-				cad += ", ";
+	// dic-26: la consulta se construye aquí, sin Mustache: identificadores entre comillas
+	// y valores validados según su tipo (antes un grupo de la IRI de tipo number se pegaba
+	// sin comprobar, lo que permitía inyectar SQL desde la IRI pedida)
+	const q = util.quoteSqlIdentifier;
+	// las columnas pueden ser rutas a campos de estructuras o listas (p.ej. geometry.coordinates[1] en un GeoJSON)
+	const qpath = util.sqlColumnPath;
+	const outputCols = ext.output.map(out => {
+		const col = `f.${qpath(out.column)}`;
+		const expr = out.datatype === "xsd:date" ? `strftime(${col}, '%Y-%m-%d')` : col;
+		return `${expr} AS ${q(out.variable)}`;
+	});
+	const joinParams = ext.inputJoin.map(join => join.parameter);
+	const valueRows = [];
+	for (const [iri, values] of mapaux) {
+		const cells = [];
+		let valid = true;
+		for (const join of ext.inputJoin) {
+			const literal = toSqlLiteral(values[join.parameter], join.type);
+			if (literal === undefined) {
+				valid = false;
+				break;
 			}
-			cad += `'${iri.replaceAll("'", "''")}')`;
-			return cad;		
-		}).join(",\n")
-	};
-	// añado al final joinCondition porque se basa en inputVar y fileVar de objpars
-	objpars.joinCondition = ext.inputJoin.map(join => 
-		`${objpars.fileVar}.${join.column} = ${objpars.inputVar}.${join.parameter}`)
+			cells.push(literal);
+		}
+		if (!valid) {
+			// valor incompatible con el tipo declarado: el recurso se queda sin estos datos
+			mapaux.delete(iri);
+			continue;
+		}
+		cells.push(`'${util.escapeSqlString(iri)}'`);
+		valueRows.push(`(${cells.join(", ")})`);
+	}
+	if (valueRows.length === 0)
+		return { numberOfQueries: 0, allQueries: 0 };
+	const inputCols = [...joinParams.map(par => q(par)), q("iri")].join(", ");
+	const joinCondition = ext.inputJoin
+		.map(join => `f.${qpath(join.column)} = i.${q(join.parameter)}`)
 		.join("\n  AND ");
+	const sql = `SELECT DISTINCT i."iri" AS "iri"${outputCols.map(c => `,\n  ${c}`).join("")}
+FROM ${q(ext.file)} AS f
+JOIN ( VALUES
+${valueRows.join(",\n")}
+) AS i( ${inputCols} )
+ON ${joinCondition}`;
+	logger.debug({ reqId: qinfo.quuid, apiId: qinfo.apiId, endpoint: ext.endpoint, query: sql });
 	
 	// petición a duckdbManager
-	const rows = await duckdbManager.queryFile(qtemp, objpars, qinfo);
+	const rows = await duckdbManager.executeQuery(qinfo.apiId, ext.endpoint, sql, { alias: ext.file });
 	
 	// proceso cada fila
 	for (const row of rows) {
@@ -1380,7 +1399,10 @@ ON {{{joinCondition}}}`,
 	// actualizo la caché tras recuperar todos los datos
 	for (const iri of eviris) {
 		const ent = cache.get(keypref + iri, getOptions);
-		const objaux = mapaux.get(iri);		
+		const objaux = mapaux.get(iri);
+		// dic-26: IRIs que no encajan con este extractor (antes, TypeError si el lote era mixto)
+		if (!ent || !objaux)
+			continue;
 		if (!ext.container) {
 			// incluyo los labels
 			// la conversión a array es por los parámetros de las expresiones regulares
@@ -1445,6 +1467,18 @@ function getNamedGroupNames(regex) {
   }
   return names;
 }
+// dic-26: literal SQL de una entrada de extractor; undefined si el valor no encaja con el tipo
+function toSqlLiteral(value, type) {
+	if (value == null)
+		return "NULL";
+	if (type === "number") {
+		const text = String(value).trim();
+		if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text) || !Number.isFinite(Number(text)))
+			return undefined;
+		return String(Number(text));
+	}
+	return `'${util.escapeSqlString(value)}'`;
+}
 function applyTransform(transform, target, baseContext = {}) {
 	const { source, variable } = transform;
 	// source debe pertenecer al objeto transformado, no solo al contexto.
@@ -1472,7 +1506,7 @@ function transformValue(transform, value, context) {
 		return value;
 	switch (transform.operation) {
 		case "mustache":
-			return mustache.render(transform.template, context);
+			return mustache.render(transform.template, context, {}, util.RAW_MUSTACHE);
 		case "regex":
 			return String(value).replace(
 				new RegExp(transform.pattern, transform.flags ?? ""),

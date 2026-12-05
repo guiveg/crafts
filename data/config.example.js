@@ -22,6 +22,31 @@ const config = {
 	// lang
 	nolang: "nolang",
 	
+	// security (fase 0, dic-26)
+	// hosts (or host:port) that user APIs may use even if they resolve to private addresses
+	// e.g. ["scrapi.example.org", "203.0.113.10"]; APIs owned by root are never restricted
+	trustedHosts: [],
+	// maximum length of an IRI in requests and resource data
+	maxIriLength: 2048,
+	// default quotas of each user (root has none); root can change them per user
+	// with PATCH /users/{login}/quotas
+	defaultQuotas: {
+		maxApis: 3,
+		maxFilesBytes: 200 * 1024 * 1024, // 200 MB of files per user
+		maxUploadBytes: 50 * 1024 * 1024, // 50 MB per upload
+		duckdbMemoryMB: 256, // memory of each DuckDB instance (files endpoint)
+		duckdbThreads: 1,
+		queryTimeoutMs: 30 * 1000,
+		maxQueryRows: 100000
+	},
+	// limits of the DuckDB instances of root APIs (null = DuckDB default)
+	rootLimits: {
+		duckdbMemoryMB: null,
+		duckdbThreads: null,
+		queryTimeoutMs: 5 * 60 * 1000,
+		maxQueryRows: 1000000
+	},
+	
 	// root
 	root: 'changeme',
 	rootEmail: 'changeme@email.com',	
@@ -49,6 +74,7 @@ const config = {
        },
        endpoints: {
        	 queryPostThreshold: 4 * 1024, // 4 KB
+       	 timeoutMs: 60 * 1000, // maximum time to wait for a SPARQL endpoint
     	 maxConcurrentQueries: {
     	 	defaultValue: 4,
     	 	min: 1,

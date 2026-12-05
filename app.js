@@ -1,4 +1,4 @@
-#!/bin/env node
+#!/usr/bin/env node
 
 // CRAFTS App: Configurable RESTful APIs For Triple Stores
 
@@ -12,7 +12,7 @@ const { v4: uuidv4 } = require('uuid');
 const cors = require('cors');
 
 // librerías propias
-const config = require('./data/config');
+const config = require('./js/config');
 const apiManager = require('./js/apiManager');
 const duckdbManager = require('./js/duckdbManager');
 const logger = require('./js/logger');
@@ -62,6 +62,7 @@ function initServer() {
 	
 	// PATCH routes
 	patchRoutes['/apis/:apiId/resource'] = apiManager.patchResource;
+	patchRoutes['/users/:login/quotas'] = apiManager.patchUserQuotas; // dic-26: cuotas (sólo root)
 	
 	// DELETE routes
 	deleteRoutes['/users/:login'] = apiManager.deleteUser;		
@@ -200,7 +201,7 @@ function initServer() {
 			if (req.query.id != null)
 				evdata.id = req.query.id;
 			if (evdata.cat === 'resources' && req.query.iris != null)
-				evdata.num_resources = req.query.iris.length;
+				evdata.num_resources = Array.isArray(req.query.iris) ? req.query.iris.length : 1;
 			// método
 			evdata.method = req.method;
 			// resultado
@@ -232,33 +233,15 @@ function initServer() {
 	
 	// 03-02-2021 sirvo los logs al root
 	app.use('/logs', function (req, res, next) {		
-		// cojo login y password
-		const b64auth = (req.headers.authorization || '').split(' ')[1] || '';
-		const [login, password] = Buffer.from(b64auth, 'base64').toString().split(':');
-		// valido el usuario (aunque sólo permito acceso al root)
-		const user = apiManager.retrieveUser(login);
-		if (user != null) {
-			// con cuenta activada y con coincidencia de password
-			if (user.activationKey == null && user.password === password) {
-				// usuario válido, guardo el login en req
-				req.login = login;
-				// pero sólo permito acceso al root
-				const root = apiManager.retrieveUser('root');
-				if (login === 'root' && password === root.password) {
-					// acceso válido
-					req.login = login;
-					next();
-					return;
-				}
-				// acceso prohibido
-				let err = new Error('Forbidden');
-				err.status = 403;
-				throw err;
-			}
-		} 
-		// sin autorización
-		const err = new Error('Unauthorized');
-		err.status = 401;
+		// dic-26: misma autenticación que el resto de la API; sólo root
+		const login = apiManager.authenticateBasic(req.headers.authorization);
+		if (login === 'root') {
+			req.login = login;
+			next();
+			return;
+		}
+		const err = new Error(login != null ? 'Forbidden' : 'Unauthorized');
+		err.status = login != null ? 403 : 401;
 		throw err;
 	});
 	app.use('/logs', express.static('logs'));
@@ -280,20 +263,12 @@ function initServer() {
 				handlers: {
 					// 30-01-2021 nueva validación => sólo credenciales válidas, no si tiene permiso
 					BasicAuth: (req, scopes, schema) => {													
-						// cojo login y password
-						const b64auth = (req.headers.authorization || '').split(' ')[1] || '';
-						const [login, password] = Buffer.from(b64auth, 'base64').toString().split(':');
-						// valido el usuario
-						const user = apiManager.retrieveUser(login);
-						if (user != null) {
-							// con cuenta activada y con coincidencia de password
-							if (user.activationKey == null && user.password === password) {
-								// usuario válido, guardo el login en req
-								req.login = login;
-								return Promise.resolve(true);
-							}
-						}						
-						// si llega aquí, no hay coincidencia
+						// dic-26: autenticación común (contraseña obligatoria, usuarios sin prototipo)
+						const login = apiManager.authenticateBasic(req.headers.authorization);
+						if (login != null) {
+							req.login = login;
+							return Promise.resolve(true);
+						}
 						return Promise.resolve(false);
 					},
 					BearerAuth: async (req, scopes, schema) => {
@@ -339,8 +314,13 @@ function initServer() {
 		const objresp = {};			
 		// pongo código de error
 		objresp.status = err.status || 500; // error 500 si no viene incluido...
-		// pongo mensaje
-		objresp.message = err.name + ": " + err.message;
+		// pongo mensaje (dic-26: los errores internos no se muestran al cliente, van al log)
+		if (objresp.status >= 500) {
+			logger.error({ reqId: req.quuid, url: req.originalUrl, error: err.message, stack: err.stack });
+			objresp.message = "Internal Server Error" + (req.quuid ? ` (reference ${req.quuid})` : "");
+		}
+		else
+			objresp.message = err.name + ": " + err.message;
 		// pongo mensaje de error en la respuesta
 		res.errorMessage = objresp.message;
 		
@@ -373,6 +353,7 @@ function sendAnalytics(clientId, params) {
 
 	// mando los datos
 	fetch(url, {
+		signal: controller.signal,
 		method: 'POST',
 		headers: {
 			'Content-Type': 'application/json'
