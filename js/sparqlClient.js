@@ -1,8 +1,11 @@
-const config = require('../data/config');
+const config = require('./config');
 const pLimit = require('p-limit').default;
 const DigestClient = require('digest-fetch').default;
 const mustache = require('mustache');
 const logger = require('./logger'); // para el logging
+const netGuard = require('./netGuard');
+const { RAW_MUSTACHE } = require('./util');
+const { version } = require('../package.json');
 
 // sept-26: pongo límites a la concurrencia por api-endpoint
 const limits = new Map();
@@ -21,12 +24,13 @@ const MAX_RETRIES = 4;
 const INITIAL_DELAY = 1000; // 1 segundo
 const MAX_RETRY_DELAY = 8000; // 8 segundos
 const RETRY_CODES = new Set([429, 502, 503, 504]);
+const MAX_REDIRECTS = 3;
+const USER_AGENT = `CRAFTS/${version} (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)`;
 
 function getLimiter(apiId, endpoint) {
 	const key = `${apiId}:${endpoint.id}`;
 	if (!limits.has(key)) {
 		const conc = getConc(endpoint);
-		//const conc = endpoint.maxConcurrentQueries || DEFAULT_CONC;
 		logger.info(`Creating limiter for ${key} with concurrency ${conc}`);
 		const limit = pLimit(conc);
 		limit._conc = conc; // sólo para debug
@@ -51,7 +55,6 @@ async function queryEndpoint(endpoint, querytemp, pars, define, qinfo) {
 		`${limit.pendingCount} queued`
 	);
 	return limit(async () => {
-		//console.debug(`Sending query from API ${qinfo.apiId} to endpoint ${endpoint.id}`);
 		return sendQuery(endpoint, querytemp, pars, define, qinfo);
 	});
 }
@@ -61,65 +64,132 @@ function sleep(ms) {
 	return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// dic-26: Retry-After puede ser un número de segundos o una fecha HTTP
+function getRetryDelay(retryAfter, attempt) {
+	let delay = INITIAL_DELAY * Math.pow(2, attempt);
+	if (retryAfter) {
+		const seconds = Number(retryAfter);
+		const date = Date.parse(retryAfter);
+		if (Number.isFinite(seconds))
+			delay = seconds * 1000;
+		else if (!Number.isNaN(date))
+			delay = date - Date.now();
+	}
+	delay = Math.min(Math.max(delay, 0), MAX_RETRY_DELAY);
+	// jitter aleatorio (0-400 ms)
+	return delay + Math.floor(Math.random() * 400);
+}
+
+// dic-26: petición HTTP con timeout, guardia de red (endpoints de usuarios) y redirecciones comprobadas
+async function doFetch(endpoint, url, options) {
+	const guarded = endpoint._netGuard === true;
+	let currentUrl = url;
+	let currentOptions = { ...options };
+	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+		const fetchOptions = {
+			...currentOptions,
+			redirect: 'manual',
+			signal: AbortSignal.timeout(config.defaultOptions.endpoints.timeoutMs)
+		};
+		if (guarded) {
+			const { trusted } = netGuard.assertUrlAllowed(currentUrl);
+			if (!trusted)
+				fetchOptions.dispatcher = netGuard.guardedAgent;
+		}
+		let response;
+		if (endpoint.authInfo) {
+			const client = new DigestClient(endpoint.authInfo.user, endpoint.authInfo.password,
+				{ basic: endpoint.authInfo.type === "basic" });
+			response = await client.fetch(currentUrl, fetchOptions);
+		}
+		else
+			response = await fetch(currentUrl, fetchOptions);
+		// redirecciones
+		if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
+			const next = new URL(response.headers.get('location'), currentUrl).toString();
+			const keepsMethod = response.status === 307 || response.status === 308;
+			if (currentOptions.method === 'POST' && !keepsMethod) {
+				const error = new Error(`Endpoint "${endpoint.id}" redirected a POST request (HTTP ${response.status})`);
+				error.code = 502;
+				throw error;
+			}
+			await response.body?.cancel();
+			currentUrl = next;
+			continue;
+		}
+		return response;
+	}
+	const error = new Error(`Too many redirects from endpoint "${endpoint.id}"`);
+	error.code = 502;
+	throw error;
+}
+
 async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
 	// preparo consulta
-	// substitute parameters with mustache	
-	let	query = mustache.render(querytemp, pars);
+	// dic-26: sin escapado HTML; los parámetros llegan validados y escapados para SPARQL
+	let	query = mustache.render(querytemp, pars, {}, RAW_MUSTACHE);
 	// preparo los prefijos
 	query = includePrefixes(query);
 	// oct-26: si hay define en la plantilla, lo incluyo al principio de la consulta
 	if (define != null)
-		query = `${define}\n${query}`;	
+		query = `${define}\n${query}`;
 
 	// preparo URL de la consulta
 	const pdata = {};
 	if (endpoint.graphURI)
 		pdata["default-graph-uri"] = endpoint.graphURI;
 	pdata.query = query;
-	
-	// 2021-10-29 rehecho para adecuarse a Wikidata
+
 	// preparo opciones de la consulta (método HTTP y cabeceras Accept y User-Agent)
-	let options = {};	
+	const options = {};
 	// oct-26: si la consulta supera un threshold, hago petición POST
 	options.method = Buffer.byteLength(query, "utf8") > config.defaultOptions.endpoints.queryPostThreshold
     	? "POST"
 	    : (endpoint.httpMethod || "GET");
 	options.headers = {
 		"Accept": 'application/sparql-results+json',
-		"User-Agent": 'CRAFTS/2.0 (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)'
+		"User-Agent": USER_AGENT
 	};
-	
-	// 2024/01/12 revisado para hacer bien peticiones POST
-	let url = endpoint.sparqlURI; // Base URL for the SPARQL endpoint
+
+	let url = endpoint.sparqlURI;
 	if (options.method === "POST") {
-		options.headers['Content-Type'] = 'application/x-www-form-urlencoded'; // Required for URL-encoded POST bodies
-		options.body = new URLSearchParams(pdata).toString(); // Send the payload as the POST body
-	} 
-	else // For GET requests, append the query parameters to the URL
+		options.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+		options.body = new URLSearchParams(pdata).toString();
+	}
+	else
 		url += '?' + new URLSearchParams(pdata).toString();
 
 	// bucle de reintentos
 	for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-		//console.debug(`[${qinfo.apiId}/${endpoint.id}] attempt #${attempt} - Query:\n${query}`);
-				
 		const start = Date.now();
-	
 		let response;
-		// preparo autorización si hace falta
-		if (endpoint.authInfo) {
-			const authops = {
-				basic: endpoint.authInfo.type === "basic"
-			};
-			const client = new DigestClient(endpoint.authInfo.user, endpoint.authInfo.password, authops);		
-			response = await client.fetch(url, options); // fetch con autorización
+		try {
+			response = await doFetch(endpoint, url, options);
+		} catch (err) {
+			// guardia de red, timeout o error de conexión: no se reintenta
+			logger.warn({
+				reqId: qinfo.quuid,
+				apiId: qinfo.apiId,
+				endpoint: endpoint.id,
+				query,
+				error: err.message,
+				info: 'query failed before getting a response'
+			});
+			if (err instanceof netGuard.BlockedDestinationError || err.cause instanceof netGuard.BlockedDestinationError) {
+				const error = new Error(`Endpoint "${endpoint.id}" is not allowed: ${(err.cause ?? err).message}`);
+				error.code = 403;
+				throw error;
+			}
+			const timeout = err.name === 'TimeoutError' || err.cause?.name === 'TimeoutError';
+			const error = new Error(timeout
+				? `Endpoint "${endpoint.id}" did not answer in time`
+				: `Endpoint "${endpoint.id}" could not be reached`);
+			error.code = timeout ? 504 : 502;
+			throw error;
 		}
-		else // sin autorización
-			response = await fetch(url, options); // fetch sin autorización
-			
-		// mido tiempo de la respuesta
 		const elapsed = Date.now() - start;
 
-		if (response.ok) { // if HTTP-status is 200-299
+		if (response.ok) {
 			logger.debug({
 				reqId: qinfo.quuid,
 				apiId: qinfo.apiId,
@@ -129,8 +199,6 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
 				elapsed,
 				result: 'success'
 			});
-			
-			// detección consulta lenta
 			if (elapsed > 5000) {
 				logger.warn({
 					reqId: qinfo.quuid,
@@ -141,30 +209,16 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
 					info: 'slow query'
 				});
 			}
-			
-			// get the response body and return it
 			const json = await response.json();
-			// incluyo la consulta
 			json.query = query;
-
 			return json;
 		}
 
 		// Reintento sólo para RETRY_CODES
 		if (RETRY_CODES.has(response.status) && attempt < MAX_RETRIES) {
-			let delay;
 			const retryAfter = response.headers.get('retry-after');
-			if (retryAfter) {
-				delay = parseInt(retryAfter, 10) * 1000;
-				delay = Math.min(delay, MAX_RETRY_DELAY);
-			} 
-			else
-				delay = INITIAL_DELAY * Math.pow(2, attempt);
-			// jitter aleatorio (0-400 ms)
-			delay += Math.floor(Math.random() * 400);
-			
-			//console.warn(`[${qinfo.apiId}/${endpoint.id}] Retrying after HTTP ${response.status} retry-after ${retryAfter}. Delay: ${delay}ms`);
-
+			const delay = getRetryDelay(retryAfter, attempt);
+			await response.body?.cancel();
 			logger.warn({
 				reqId: qinfo.quuid,
 				apiId: qinfo.apiId,
@@ -174,16 +228,23 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
 				delay,
 				info: `Retrying after HTTP ${response.status}`
 			});
-
 			await sleep(delay);
 			continue;
 		}
 
-		// cualquier otro error
-		const error = new Error(
-			`HTTP error of API "${qinfo.apiId}" endpoint "${endpoint.id}" - code: ${response.status} - query:\n${query}`
-		);
+		// cualquier otro error (la consulta va al log, no al mensaje que llega al cliente)
+		await response.body?.cancel();
+		logger.warn({
+			reqId: qinfo.quuid,
+			apiId: qinfo.apiId,
+			endpoint: endpoint.id,
+			status: response.status,
+			query,
+			info: 'HTTP error from endpoint'
+		});
+		const error = new Error(`HTTP error from endpoint "${endpoint.id}" of API "${qinfo.apiId}" (code ${response.status})`);
 		error.code = response.status;
+		error.upstream = true; // error del servidor remoto, no de CRAFTS
 		throw error;
 	}
 
@@ -235,57 +296,51 @@ const KNOWN_PREFIXES = {
 	'http://www.w3.org/2004/02/skos/core#': 'skos'
 };
 
-function isPrefixableIri(iri) {
-	return !/[&,()'!]/.test(iri)
-		&& iri.indexOf(':') === iri.lastIndexOf(':');
-}
+// dic-26: sólo se abrevian IRIs cuyo nombre local sea un PN_LOCAL sencillo y válido
+// (antes se generaban cosas como n0:page?id=3 o n0:v1.) y nunca dentro de literales
+const SAFE_LOCAL_NAME = /^[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$/;
+const IRIREF = /<[^<>"{}|^`\\\u0000- ]+>/g;
+const STRING_LITERALS = /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n\r]|\\.)*"|'(?:[^'\\\n\r]|\\.)*')/;
 
 function includePrefixes(query) {
 	const namespaces = new Map();
-	const processedIris = new Set();
-	
-	const iris = query.match(/<[^<>]+>/g);
-
-	if (!iris)
-		return query;
-
+	const replacements = new Map();
 	let prefixes = '';
 	let nsIndex = 0;
 
-	for (const iri of iris) {
-		if (!isPrefixableIri(iri))
-			continue;
-		if (processedIris.has(iri))
-			continue;
-		processedIris.add(iri);
-		const splitIndex = Math.max(
-			iri.lastIndexOf('/'),
-			iri.lastIndexOf('#')
-		);
-		if (splitIndex <= 8)
-			continue;
-		const namespace = iri.substring(1, splitIndex + 1);
-		let prefix = namespaces.get(namespace);
-		if (!prefix) {
-			if (KNOWN_PREFIXES[namespace])
-				prefix = KNOWN_PREFIXES[namespace];
-			else
-				prefix = `n${nsIndex++}`;
-			namespaces.set(namespace, prefix);
-			prefixes += `PREFIX ${prefix}: <${namespace}>\n`;
+	// trozos fuera de literales (posiciones pares tras el split con grupo de captura)
+	const parts = query.split(STRING_LITERALS);
+	for (let i = 0; i < parts.length; i += 2) {
+		for (const iri of parts[i].match(IRIREF) ?? []) {
+			if (replacements.has(iri))
+				continue;
+			const inner = iri.slice(1, -1);
+			const splitIndex = Math.max(inner.lastIndexOf('/'), inner.lastIndexOf('#'));
+			if (splitIndex <= 7)
+				continue;
+			const namespace = inner.substring(0, splitIndex + 1);
+			const localName = inner.substring(splitIndex + 1);
+			if (!SAFE_LOCAL_NAME.test(localName) || !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(namespace))
+				continue;
+			let prefix = namespaces.get(namespace);
+			if (!prefix) {
+				prefix = KNOWN_PREFIXES[namespace] ?? `n${nsIndex++}`;
+				namespaces.set(namespace, prefix);
+				prefixes += `PREFIX ${prefix}: <${namespace}>\n`;
+			}
+			replacements.set(iri, `${prefix}:${localName}`);
 		}
-		const localName = iri.substring(
-			splitIndex + 1,
-			iri.length - 1
-		);
-		const replacement = `${prefix}:${localName}`;
-		query = query.split(iri).join(replacement);
 	}
-	return prefixes + query;
+	if (replacements.size === 0)
+		return query;
+	for (let i = 0; i < parts.length; i += 2)
+		parts[i] = parts[i].replace(IRIREF, iri => replacements.get(iri) ?? iri);
+	return prefixes + parts.join('');
 }
 
 
 module.exports = {
 	queryEndpoint,
-	removeLimiters
+	removeLimiters,
+	includePrefixes
 }
