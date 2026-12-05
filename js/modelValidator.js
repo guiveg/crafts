@@ -1,5 +1,9 @@
 const dataManager = require('./dataManager');
 const mustache = require('mustache');
+const safeRegex = require('safe-regex2');
+const config = require('./config');
+const util = require('./util');
+const logger = require('./logger');
 
 const testiri = 'http://prueba.es';
 const testiri2 = 'http://prueba2.es';
@@ -35,7 +39,8 @@ async function validateApi(api, qinfo) {
 				continue;
 			
 			// e incluyo promesa "test"
-			promesas.push( dataManager.testEndpoint(apiconfig.endpoints[i], "test", qinfo) );
+			// dic-26: con el endpoint de ejecución, que lleva la guardia de red (antes, el de la configuración)
+			promesas.push( dataManager.testEndpoint(api.endpointsById[apiconfig.endpoints[i].id], "test", qinfo) );
 			// si hay sparqlUpdate preparo configuración y hago peticiones de inserción y borrado de datos de prueba
 			if (apiconfig.endpoints[i].sparqlUpdate != null) {
 				// cojo endpoint de sparql update normalizado
@@ -55,7 +60,7 @@ async function validateApi(api, qinfo) {
 		// espero a que terminen todas las promesas
 		await Promise.all(promesas);
 	} catch(err) {
-		console.error(err.stack); // TODO
+		logger.warn({ apiId: qinfo.apiId, error: err.message, info: 'endpoint test failed' });
 		throw new Error('Some endpoint is not working: ' + err.message);
 	}	
 	
@@ -79,7 +84,7 @@ async function validateApi(api, qinfo) {
 			do {
 				// compruebo si hay ciclo (funcionará incluso si hay un extends sobre sí mismo)
 				if (melextids.includes(melaux.id)) // ciclo, aviso en el throw
-					throw new Error('Cycle in the model! Check extends from element "${mel.id}"');
+					throw new Error(`Cycle in the model! Check extends from element "${mel.id}"`);
 				// no hay ciclo, incluimos en el array
 				melextids.push( melaux.id );
 				// si hay extends comprobamos existencia
@@ -96,8 +101,9 @@ async function validateApi(api, qinfo) {
 		// obtengo melext a partir de las herencias
 		const melext = dataManager.getExtendedMel(api, mel);
 		
-		
-		// TODO: pendiente de validar los extractors
+		// dic-26: validación de extractores y de las expresiones regulares (fase 0)
+		validateExtractors(api, mel, i);
+		validateRegexes(mel, i);
 		
 		
 		// combino todos los sublabels (2021-11-05 lo hago con melext)
@@ -265,12 +271,21 @@ async function validateApi(api, qinfo) {
 		const ep = api.endpointsById[qt.endpoint];
 		if (ep == null)
 			throw new Error(`Wrong endpoint in queryTemplates[${i}].endpoint`);
+		// dic-26: el tipo de plantilla tiene que corresponder con el del endpoint
+		if ((ep.type === "files") !== (qt.file != null))
+			throw new Error(`Wrong endpoint in queryTemplates[${i}] (${qt.id}): ` +
+				(ep.type === "files" ? 'SPARQL templates cannot use a "files" endpoint' : 'file templates require a "files" endpoint'));
 		
-		
-		// TODO: pendiente de validar las de tipo files		
-		// si es de tipo files, no hay test
-		if (ep.type === "files")
+		// si es de tipo files, no hay test (el fichero puede subirse después)
+		if (ep.type === "files") {
+			try {
+				// alias del fichero
+				require('./duckdbManager').validateAlias(qt.file);
+			} catch (err) {
+				throw new Error(`Wrong "file" in queryTemplates[${i}] (${qt.id}): ${err.message}`);
+			}
 			continue;
+		}
 		
 		
 		// sept-26: nuevo, por si no quiero comprobar alguna plantilla
@@ -378,7 +393,14 @@ function checkCycles(api, mel) {
         // sólo sigo si no lo evalué antes
         if (!evaluados.has(evel)) {
             // obtengo targets de evelext y los incluyo en pendientes
-            for (const prop of evelext.props) {
+            // dic-26: todos los embebidos (props, types, joins y targets de extractores), no sólo props
+            const embedded = [
+                ...evelext.props,
+                ...evelext.types,
+                ...evelext.joins,
+                ...evelext.extractors.flatMap(ext => ext.targets ?? [])
+            ];
+            for (const prop of embedded) {
                 if (prop.embed && prop.targetId != null) {
                     const tmel = api.modelById[prop.targetId];
                     if (tmel) {
@@ -408,11 +430,8 @@ function validateResource(iri, objr, mel, api, source) {
         throw new Error(`Resource data has NO iri at ${source}`);
     if (objr.iri !== iri) 
         throw new Error(`Resource data has a wrong iri at ${source}`);
-    try {
-        new URL(iri);
-    } catch (error) {
-        throw new Error(`The "iri" is not well-formatted. ${error.message}`);
-    }
+    if (!util.isValidIri(iri, config.maxIriLength))
+        throw new Error(`The "iri" is not well-formatted at ${source}`);
 
     // 2021-11-05 trabajo aquí con melext para manejar bien las herencias
     const melext = dataManager.getExtendedMel(api, mel);
@@ -493,11 +512,9 @@ function validateResource(iri, objr, mel, api, source) {
                 	// para types y object properties sólo puede ser una IRI
                 	// (ya que no hay objetos embebidos ni altResult)
                 	if (item.proptype == null || item.proptype === "object") {
-						try {
-							new URL(valor);
-						} catch (err) {
+						if (!util.isValidIri(valor, config.maxIriLength)) {
 							throw new Error(
-								`Bad format of resource data at ${source}.${item.label}[${j}]: ${err.message}`
+								`Bad format of resource data at ${source}.${item.label}[${j}]: invalid IRI`
 							);
 						}
 						continue;
@@ -523,11 +540,9 @@ function validateResource(iri, objr, mel, api, source) {
                 
                 // el valor sólo puede ser una IRI o un objeto embebido
                 if (typeof valor !== "object" || valor === null) {
-                    try {
-                        new URL(valor);
-                    } catch (err) {
+                    if (!util.isValidIri(valor, config.maxIriLength)) {
                         throw new Error(
-                            `Bad format of resource data at ${source}.${item.label}[${j}]: ${err.message}`
+                            `Bad format of resource data at ${source}.${item.label}[${j}]: invalid IRI`
                         );
                     }
                     continue;
@@ -680,11 +695,8 @@ function validatePatch(patch, mel, api) {
 				else { // type o object prop
 					// cada valor sólo puede ser una IRI o un objeto si está embebido
 					if (typeof valor !== 'object') {
-						try {
-							new URL(valor);
-						} catch(err) {
-							throw new Error('Bad format of value[' + j + '] at patch[' + i +']: ' + err.message);
-						}	
+						if (!util.isValidIri(valor, config.maxIriLength))
+							throw new Error('Bad format of value[' + j + '] at patch[' + i +']: invalid IRI');
 					}
 					else { // es un objeto, compruebo que esté bien
 						// 2021-mar permito embeber un recurso en una actualización
@@ -708,89 +720,144 @@ function validatePatch(patch, mel, api) {
 
 
 // VALIDACIÓN DE LAS CONSULTAS PARAMETRIZADAS
-function validateQuery(qtemp, objpars) {
+// dic-26 (fase 0): los valores se convierten a su tipo y se escapan para el destino de la plantilla
+// - "sparql": las cadenas se escapan como literal SPARQL y no admiten "<", ">" ni caracteres de control
+//   (así no pueden cerrar una IRI ni abrir otra); las IRIs se validan de forma estricta
+// - "files": las cadenas se escapan como literal SQL (comillas simples duplicadas)
+// Mustache ya no escapa HTML, así que una plantilla recibe el valor real, p.ej. "L'Hospitalet & Co"
+const SPARQL_STRING_FORBIDDEN = /[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+function convertParameterValue(valor, tipo, target) {
+	switch (tipo) {
+		case "iri":
+			if (!util.isValidIri(valor, config.maxIriLength))
+				throw new Error("Invalid IRI");
+			return valor;
+		case "string":
+			if (typeof valor !== "string")
+				throw new Error("Invalid type");
+			if (target === "files")
+				return util.escapeSqlString(valor);
+			if (SPARQL_STRING_FORBIDDEN.test(valor))
+				throw new Error("Forbidden characters");
+			return util.escapeSparqlString(valor);
+		case "integer": {
+			const n = Number(valor);
+			if (typeof valor === "string" && valor.trim() === "" || !Number.isSafeInteger(n))
+				throw new Error("Invalid type");
+			return n;
+		}
+		case "number": {
+			const n = Number(valor);
+			if (typeof valor === "string" && valor.trim() === "" || !Number.isFinite(n))
+				throw new Error("Invalid type");
+			return n;
+		}
+		case "boolean": {
+			const b = String(valor).trim().toLowerCase();
+			if (b !== "true" && b !== "false")
+				throw new Error("Invalid type");
+			return b === "true";
+		}
+		default:
+			throw new Error("Unknown type");
+	}
+}
+function validateQuery(qtemp, objpars, target = "sparql") {
 	// analizo cada parámetro de la plantilla
 	for (const par of qtemp.parameters) {
 		// si existe el parámetro en la petición...
 		if (objpars[par.label] != null) {
-			// 2021-10-27 incluyo soporte a arrays
-			let tipo = par.type;
-			// ajuste tipo para arrays
-			if (par.type.endsWith('[]')) 
-				tipo = par.type.substring(0, par.type.length -2);
-			else { // si es un array lanzo error
-				if (Array.isArray(objpars[par.label])) {
-					throw new Error('The value of parameter "' + par.label + 
-						'" is not of type "' + par.type + '"');	
-				}
-			}
-			
-			// convierto en array para comprobación de parámetros genérica
-			let valores = objpars[par.label];
-			if (!Array.isArray(valores)) // convierto en array
-				valores = [objpars[par.label]];
-		
-			// compruebo si el parámetro es del tipo adecuado (y convierto a número si hace falta)
-			try {
-				for (let j=0; j<valores.length; j++) {
-					// extraigo valor
-					let valor = valores[j];
-					// analizo según el tipo
-					switch(tipo) {
-						case "iri":
-							// lanza una excepción si la URL no es válida: https://developer.mozilla.org/en-US/docs/Web/API/URL/URL
-							new URL(valor); 
-							break;
-						case "string":
-							if (typeof valor !== "string")
-								throw new Error("Invalid type");
-							break;
-						case "integer":
-							// convertimos a número y comprobamos que es un entero
-							valor = Number(valor);
-							//console.log( "Valor: " + valor + " - es entero: " + Number.isInteger(valor));
-							if ( !Number.isInteger(valor) )
-								throw new Error("Invalid type");
-							// fue bien, actualizo objpars[par.label] si no es un array
-							if (!Array.isArray(objpars[par.label]))
-								objpars[par.label] = valor;								
-							break;
-						case "number":
-							// convertimos a número y comprobamos que la conversión fue bien
-							valor = Number(valor);
-							//console.log( "Valor: " + valor + " - no es un número: " + isNaN(valor));
-							if ( isNaN(valor) )	
-								throw new Error("Invalid type");							
-							// fue bien, actualizo objpars[par.label] si no es un array
-							if (!Array.isArray(objpars[par.label]))
-								objpars[par.label] = valor;
-							break;
-						case "boolean":
-							// parseo de la cadena
-							valor = JSON.parse(valor.toLowerCase());
-							//console.log( "Valor: " + req.query[par.label] + " - parseado: " + valor);
-							// comprobación de booleano
-							if (valor !== true && valor !== false)
-								throw new Error("Invalid type");														
-							// fue bien, actualizo objpars[par.label] si no es un array
-							if (!Array.isArray(objpars[par.label]))
-								objpars[par.label] = valor;
-							break;
-						default:
-							throw new Error("Unknown type");
-							break;
-					}
-				}				
-			} catch(error) {
-				// tipo de parámetro incorrecto
+			const esArray = par.type.endsWith('[]');
+			const tipo = esArray ? par.type.slice(0, -2) : par.type;
+			if (!esArray && Array.isArray(objpars[par.label])) {
 				throw new Error('The value of parameter "' + par.label + 
-					'" is not of type "' + par.type + '"');
+					'" is not of type "' + par.type + '"');	
+			}
+			try {
+				if (esArray) {
+					const valores = Array.isArray(objpars[par.label]) ? objpars[par.label] : [objpars[par.label]];
+					objpars[par.label] = valores.map(valor => convertParameterValue(valor, tipo, target));
+				}
+				else
+					objpars[par.label] = convertParameterValue(objpars[par.label], tipo, target);
+			} catch(error) {
+				throw new Error('The value of parameter "' + par.label + 
+					'" is not a valid "' + par.type + '"' +
+					(error.message === "Forbidden characters" ? ' (the characters "<", ">" and control characters are not allowed)' : ''));
 			}
 		} else if (par.optional == null || !par.optional) {
 			// petición incorrecta, parámetro requerido
 			throw new Error('The query template "' + qtemp.id + 
 				'" requires query parameter "' + par.label + '"');
 		}			
+	}
+}
+
+
+// dic-26: VALIDACIÓN DE EXTRACTORES (fase 0)
+function validateExtractors(api, mel, i) {
+	for (const [k, ext] of (mel.extractors ?? []).entries()) {
+		const where = `model[${i}].extractors[${k}] (${mel.id})`;
+		const ep = api.endpointsById[ext.endpoint];
+		if (ep == null || ep.type !== "files")
+			throw new Error(`Wrong "endpoint" in ${where}: it must be a "files" endpoint`);
+		try {
+			require('./duckdbManager').validateAlias(ext.file);
+		} catch (err) {
+			throw new Error(`Wrong "file" in ${where}: ${err.message}`);
+		}
+		let regex;
+		try {
+			regex = new RegExp(ext.iriRegex);
+		} catch (err) {
+			throw new Error(`Wrong "iriRegex" in ${where}: ${err.message}`);
+		}
+		// los parámetros de inputJoin tienen que salir de la regex o de inputPars
+		const available = new Set([
+			...Object.keys(new RegExp(`${regex.source}|`).exec('')?.groups ?? {}),
+			...(ext.inputPars ?? []).map(par => par.parameter)
+		]);
+		for (const join of ext.inputJoin ?? []) {
+			if (!available.has(join.parameter))
+				throw new Error(`Wrong "inputJoin" in ${where}: parameter "${join.parameter}" is neither a named group of "iriRegex" nor an "inputPars" parameter`);
+		}
+		for (const target of ext.targets ?? []) {
+			if (api.modelById[target.targetId] == null)
+				throw new Error(`Wrong "targets" in ${where}: "${target.targetId}" does not exist in the model`);
+		}
+	}
+}
+
+// dic-26: EXPRESIONES REGULARES (fase 0)
+// se ejecutan con IRIs y valores que manda cualquier cliente, así que se rechazan las que
+// pueden tardar un tiempo exponencial (retroceso catastrófico)
+function checkRegex(pattern, flags, where) {
+	try {
+		new RegExp(pattern, flags ?? "");
+	} catch (err) {
+		throw new Error(`Wrong regular expression in ${where}: ${err.message}`);
+	}
+	if (!safeRegex(pattern))
+		throw new Error(`Unsafe regular expression in ${where}: it may take exponential time on some inputs (nested or overlapping repetitions)`);
+}
+function validateRegexes(mel, i) {
+	const checkTransforms = (transforms, where) => {
+		for (const [t, tr] of (transforms ?? []).entries()) {
+			if (tr.operation === "regex")
+				checkRegex(tr.pattern, tr.flags, `${where}.transforms[${t}]`);
+		}
+	};
+	for (const collection of ["types", "props", "joins"]) {
+		for (const [k, item] of (mel[collection] ?? []).entries()) {
+			const where = `model[${i}].${collection}[${k}] (${mel.id}.${item.label})`;
+			checkTransforms(item.transforms, where);
+			checkTransforms(item.input?.transforms, `${where}.input`);
+		}
+	}
+	for (const [k, ext] of (mel.extractors ?? []).entries()) {
+		const where = `model[${i}].extractors[${k}] (${mel.id})`;
+		checkRegex(ext.iriRegex, "", `${where}.iriRegex`);
+		checkTransforms(ext.transforms, where);
 	}
 }
 

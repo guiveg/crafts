@@ -43,6 +43,8 @@ What's new in version 3
 * **Parametrized SQL queries.** Query templates over a files endpoint are written in SQL (DuckDB dialect) with Mustache parameters, just like SPARQL query templates.
 * **Graceful shutdown.** On `SIGTERM`/`SIGINT` the server stops accepting requests, waits for ongoing ones and closes the DuckDB instances.
 * **Removed:** dumps (`/apis/{apiId}/dumps`) are no longer supported.
+* **Any registered user can publish APIs**, within per-user quotas (number of APIs, file storage, upload size, DuckDB memory, threads, query time and rows). Root can raise them with `PATCH /users/{login}/quotas`; root's own APIs have no quotas.
+* **Security hardening.** Query parameters are escaped for SPARQL and SQL, IRIs are strictly validated, file query templates may only run `SELECT` statements on a sandboxed DuckDB (no access to the server's files or network), and the APIs of non-root users cannot reach private or local network addresses (except for the hosts listed in `trustedHosts`). Internal errors are logged with a reference instead of being returned to clients.
 
 Files endpoints are read-only beyond whole-file replacement: row-level updates are not supported yet.
 
@@ -64,6 +66,18 @@ $ node app.js
 
 DuckDB databases are stored in the `duckdb/` directory, which is created automatically.
 
+The configuration file can be loaded from another path with the `CRAFTS_CONFIG` environment variable. Besides the usual parameters, version 3 adds:
+* `trustedHosts`: hosts (or `host:port`) that the APIs of non-root users may use even if they resolve to private addresses, e.g. your own triple store.
+* `defaultQuotas`: quotas of each user, which root can change per user.
+* `rootLimits`: limits of the DuckDB instances of root's APIs.
+* `maxIriLength` and `defaultOptions.endpoints.timeoutMs` (timeout of SPARQL requests).
+
+To run the test suite (unit and integration tests, with a mock SPARQL endpoint):
+
+```console
+$ npm test
+```
+
 Alternatively, you can just try a live version of CRAFTS on [https://crafts.gsic.uva.es](https://crafts.gsic.uva.es)
 
 
@@ -71,7 +85,15 @@ Upgrading from version 2
 ==========
 * `data/config.js` is no longer tracked by git. Before pulling version 3, back up your `data/config.js`; afterwards, compare it with `data/config.example.js`.
 * The `dumpsPath` and `listDumpFileEnding` configuration parameters are no longer used, and the `dumps/` directory can be removed.
-* Run `npm install` to get the new DuckDB dependency.
+* Run `npm install` to get the new dependencies.
+* API configurations of version 2 are migrated automatically when the server loads them (endpoints get `type: "sparql"`; joins move to the new `input`/`transforms` format). The previous file is kept as `apis/{apiId}.json.v2.bak`. To check or migrate a folder of configurations beforehand:
+
+```console
+$ npm run migrate -- path/to/apis            # report only
+$ npm run migrate -- path/to/apis --write    # migrate, keeping .v2.bak copies
+```
+
+* If your APIs are owned by users other than root and use triple stores on private addresses, add those hosts to `trustedHosts`.
 
 
 Training

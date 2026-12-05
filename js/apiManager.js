@@ -2,7 +2,7 @@ const fs = require('fs'); // para servir el fichero del índice
 const { v4: uuidv4 } = require('uuid');
 const nodemailer = require("nodemailer");
 
-const config = require('../data/config'); // para las URLs y locations
+const config = require('./config'); // para las URLs y locations
 const logger = require('./logger'); // para el logging
 const modelValidator = require('./modelValidator'); // para validar las configuraciones de las APIs
 const dataManager = require('./dataManager'); // para los datos
@@ -10,12 +10,14 @@ const duckdbManager = require('./duckdbManager'); // para inicializar los ficher
 const resourceUpdater = require('./resourceUpdater'); // para actualizar los recursos
 const sparqlClient = require('./sparqlClient'); // para eliminar los limiters (en caso de mod de API)
 const util = require('./util'); // para ficheros
+const configMigrator = require('./configMigrator'); // dic-26: migración de configuraciones antiguas
 
 const dirApiPath = './' + config.apisPath + '/';
 const dirUsersPath = './' + config.dataPath + '/';
 const usersFilePath = dirUsersPath + config.usersFile;
 
-// objeto con todas las APIs (accesibles por clave)
+// objeto con todos los usuarios (accesibles por clave)
+// dic-26: siempre sin prototipo (antes, al cargar el fichero, "toString" pasaba por usuario)
 var users = Object.create(null);
 
 // objeto con todas las APIs (accesibles por clave)
@@ -95,7 +97,36 @@ const apis = Object.create(null);
  *               writeToken:
  *                 type: string
  *             required: [created, readToken, writeToken]
- *       required: [login, password, email, created, apis]
+ *         quotas:
+ *           $ref: '#/components/schemas/Quotas'
+ *       required: [login, email, created, apis]
+ *
+ *     Quotas:
+ *       type: object
+ *       additionalProperties: false
+ *       description: Per-user limits (root has none). Missing values take the server defaults
+ *       properties:
+ *         maxApis:
+ *           type: integer
+ *           minimum: 0
+ *         maxFilesBytes:
+ *           type: integer
+ *           minimum: 0
+ *         maxUploadBytes:
+ *           type: integer
+ *           minimum: 0
+ *         duckdbMemoryMB:
+ *           type: integer
+ *           minimum: 16
+ *         duckdbThreads:
+ *           type: integer
+ *           minimum: 1
+ *         queryTimeoutMs:
+ *           type: integer
+ *           minimum: 100
+ *         maxQueryRows:
+ *           type: integer
+ *           minimum: 1
  * 
  *     ApiSummary:
  *       type: object
@@ -114,6 +145,7 @@ const apis = Object.create(null);
  *       properties:
  *         apiId:
  *           type: string
+ *           pattern: '^[A-Za-z0-9_-]{1,64}$'
  *         versionCode:
  *           type: integer
  *         options:
@@ -148,6 +180,7 @@ const apis = Object.create(null);
  *                 properties:
  *                   id:
  *                     type: string
+ *                     pattern: '^[A-Za-z0-9_-]{1,64}$'
  *                   type:
  *                     type: string
  *                     enum: [sparql]
@@ -212,6 +245,7 @@ const apis = Object.create(null);
  *                 properties:
  *                   id:
  *                     type: string
+ *                     pattern: '^[A-Za-z0-9_-]{1,64}$'
  *                   type:
  *                     type: string
  *                     enum: [files]
@@ -647,6 +681,8 @@ const apis = Object.create(null);
  *           format: uri
  *         file:
  *           $ref: '#/components/schemas/FileResponse'
+ *         quotas:
+ *           $ref: '#/components/schemas/Quotas'
  *       required: [status, message]
  *
  *     FileResponse:
@@ -695,7 +731,7 @@ async function init() {
 	if (existe) {
 		logger.info('There is a users file');
 		try {
-			users = await util.loadFile(usersFilePath);
+			users = util.toNullProto(await util.loadFile(usersFilePath));
 			logger.info('Users loaded');			
 			// una vez cargado el fichero de usuarios, inicializo las APIS
 			for (let login in users) {
@@ -703,16 +739,27 @@ async function init() {
 				for (let apiId in user.apis) {
 					// si falla la inicialización de una API hacemos logging del error y vamos con la siguiente
 					try {
+						if (!util.isSafeId(apiId))
+							throw new Error("Invalid API identifier");
 						const path = dirApiPath + apiId + ".json";
 						let confExiste = await util.checkFile(path);
 						if (confExiste) {
 							// cargo api del fichero
-							const apiConfig = await util.loadFile(path);
+							let apiConfig = await util.loadFile(path);
 							// analizo si la api cargada es correcta
 							if (apiConfig.apiId != null && apiConfig.apiId === apiId) {			
+								// dic-26: migración de configuraciones antiguas (v2) al esquema actual
+								const migration = configMigrator.migrate(apiConfig);
+								if (migration.changed) {
+									await util.saveFile(`${path}.v${migration.fromVersion}.bak`, apiConfig);
+									await util.saveFile(path, migration.config);
+									logger.warn({ apiId, notes: migration.notes,
+										info: `API configuration migrated from v${migration.fromVersion}; previous version kept as backup` });
+									apiConfig = migration.config;
+								}
 								// 2021-07-11 dejo de validar el modelo al iniciar, se supone que se hizo bien en su momento
 								// nov-2026: rehago el procedimiento
-								const api = createAPI(apiConfig);
+								const api = createAPI(apiConfig, false, login);
 								await deployAPI(api);								
 								/* TODO previo
 								// configuración validada => creo la API y guardo
@@ -742,7 +789,7 @@ async function init() {
 				password: config.root,
 				email: config.rootEmail,
 				created: new Date().toISOString(),
-				apis: {}
+				apis: Object.create(null)
 			};			
 			// guardo fichero usuarios
 			await util.saveFile(usersFilePath, users);
@@ -758,7 +805,7 @@ async function init() {
 
 // FUNCIONES DE GESTIÓN DE APIS (pongo API al final porque son internas)
 // CREACIÓN DE UNA API CONFIGURADA (producción o test)
-function createAPI(config, test) {
+function createAPI(config, test, owner) {
 	// copia profunda de la configuración
 	const apiConfig = structuredClone(config);
 	if (test) {
@@ -770,8 +817,11 @@ function createAPI(config, test) {
 	}
  	// inicializo la api con la configuración (inmutable)
 	const api = {
-		config: Object.freeze(apiConfig)
+		config: Object.freeze(apiConfig),
+		owner
 	};	
+	// dic-26: las APIs que no son de root pasan por la guardia de red (S7)
+	const netGuard = owner !== 'root';
 	// inicializo modelById
 	api.modelById = Object.create(null);
 	for (const el of api.config.model)
@@ -783,13 +833,19 @@ function createAPI(config, test) {
 	// inicializo endpointsById
 	api.endpointsById = Object.create(null);
 	for (const ep of api.config.endpoints) {
-		api.endpointsById[ep.id] = ep;
+		// dic-26: copia de ejecución; _netGuard no es enumerable, así que no cambia los hashes de caché
+		const runtimeEp = { ...ep };
+		Object.defineProperty(runtimeEp, '_netGuard', { value: netGuard && ep.type !== 'files' });
+		api.endpointsById[ep.id] = runtimeEp;
 		// oct-26: si hay sparqlUpdate, incluyo endpoint de actualización normalizado
 		if (ep.sparqlUpdate) {
+			// dic-26: con type "sparql" (antes no lo tenía y la actualización acababa en DuckDB)
 			const epu = {
 				...ep.sparqlUpdate,
-				id: ep.id + "_update"
+				id: ep.id + "_update",
+				type: "sparql"
 			}
+			Object.defineProperty(epu, '_netGuard', { value: netGuard });
 			// replico info del endpoint contenedor si no estuviera incluida
 			epu.sparqlURI ??= ep.sparqlURI;
 			epu.graphURI ??= ep.graphURI;
@@ -799,19 +855,14 @@ function createAPI(config, test) {
 			api.endpointsById[epu.id] = epu;
 		}
 		
-		/*
-		// TODO: probando...
-		if (test == null && ep.type === "files") {
-			console.log(`Creando la BD ${apiConfig.apiId}:${ep.id}...`);
-			await duckdbManager.initializeEndpoint(apiConfig.apiId, ep.id);
-		}*/
-		
 	}	
 	return api;
 }
 // GUARDADO DE UNA API
 async function saveApiConfig(apiconf, owner) {
 	const apiId = apiconf.apiId;
+	if (!util.isSafeId(apiId))
+		throw new Error(`Invalid API identifier`);
 	
 	// actualizamos las apis del owner 
 	if (users[owner] == null)
@@ -860,9 +911,10 @@ async function deployAPI(api) {
 	
 	//console.log(changes);
 	
-	// inicializamos los endpoints nuevos de tipo files
+	// inicializamos los endpoints nuevos de tipo files (con los límites de su propietario)
+	const limits = getDuckdbLimits(api.owner);
 	for (const epid of changes.added)
-		await duckdbManager.initializeEndpoint(apiId, epid);
+		await duckdbManager.initializeEndpoint(apiId, epid, limits);
 	// borramos los endpoints eliminados de tipo files
 	for (const epid of changes.removed)
 		await duckdbManager.removeEndpoint(apiId, epid);
@@ -877,6 +929,8 @@ async function deleteAPI(api, owner) {
 	
 	// borramos el fichero de la API
 	try {
+		if (!util.isSafeId(apiId))
+			throw new Error(`Invalid API identifier`);
 		const path = dirApiPath + apiId + ".json";
 		await util.deleteFile(path);
 	} catch(err) {
@@ -937,7 +991,70 @@ async function getIndex(req, res, next) {
 
 // FUNCIONES DE USUARIOS
 function retrieveUser(login) {
-	return users[login];
+	return typeof login === 'string' && Object.hasOwn(users, login) ? users[login] : undefined;
+}
+// dic-26: autenticación Basic común (validador OpenAPI y /logs)
+// la contraseña puede contener ":" y es obligatoria; comparación en tiempo constante
+function authenticateBasic(authorization) {
+	const [scheme, encoded] = String(authorization ?? '').split(' ');
+	if (!/^basic$/i.test(scheme ?? '') || !encoded)
+		return null;
+	const decoded = Buffer.from(encoded, 'base64').toString();
+	const sep = decoded.indexOf(':');
+	if (sep <= 0)
+		return null;
+	const login = decoded.slice(0, sep);
+	const password = decoded.slice(sep + 1);
+	const user = retrieveUser(login);
+	if (user == null || user.activationKey != null || typeof user.password !== 'string' || password.length === 0)
+		return null;
+	return util.safeEqual(user.password, password) ? login : null;
+}
+// dic-26: cuotas por usuario (fase 0); root no tiene
+function getUserQuotas(login) {
+	if (login === 'root')
+		return null;
+	return { ...config.defaultQuotas, ...(retrieveUser(login)?.quotas ?? {}) };
+}
+function getDuckdbLimits(login) {
+	const source = login === 'root' ? config.rootLimits : getUserQuotas(login);
+	return {
+		duckdbMemoryMB: source.duckdbMemoryMB,
+		duckdbThreads: source.duckdbThreads,
+		queryTimeoutMs: source.queryTimeoutMs,
+		maxQueryRows: source.maxQueryRows
+	};
+}
+// usuario sin contraseña para las respuestas
+function publicUser(user) {
+	const { password, ...rest } = user;
+	return rest;
+}
+// dic-26: respuesta de error común; los 5xx no muestran detalles internos (van al log)
+function errorStatus(error) {
+	if (error instanceof duckdbManager.FileQueryError)
+		return error.status;
+	if (error?.upstream)
+		return error.code === 429 ? 429 : 502;
+	if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 600)
+		return error.status;
+	if ([403, 429, 502, 504].includes(error?.code))
+		return error.code;
+	return 500;
+}
+function sendFailure(req, res, error, prefix) {
+	const status = errorStatus(error);
+	const objresp = { status };
+	if (error?.code != null && typeof error.code === 'string')
+		objresp.code = error.code;
+	if (status >= 500 && status !== 502 && status !== 504) {
+		logger.error({ reqId: req.quuid, apiId: req.params?.apiId, error: error?.message, stack: error?.stack });
+		objresp.message = `${prefix}: internal error (reference ${req.quuid})`;
+	}
+	else
+		objresp.message = `${prefix}: ${error.message}`;
+	res.errorMessage = objresp.message;
+	return res.status(status).json(objresp);
 }
 function retrieveApiOwner(apiId) {
 	for (let login in users) {
@@ -974,6 +1091,12 @@ function validarTokenApi(token, apiId, escritura) {
   *       - user
   *     operationId: getUsers
   *     responses: 
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: The list of users
   *         content:
@@ -999,8 +1122,11 @@ async function getUsers(req, res, next) {
 			message
 		});
 	}
-	// devuelvo los usuarios
-	return res.json(users);
+	// devuelvo los usuarios (dic-26: sin contraseñas)
+	const salida = {};
+	for (const login in users)
+		salida[login] = publicUser(users[login]);
+	return res.json(salida);
 }
 
 /** 
@@ -1019,6 +1145,12 @@ async function getUsers(req, res, next) {
   *           schema: 
   *             $ref: '#/components/schemas/User'
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '201': 
   *         description: User created
   *         content:
@@ -1037,7 +1169,7 @@ async function postUser(req, res, next) {
 	const userInfo = req.body;
 	
 	// compruebo si ya existe el login 
-	if (users[userInfo.login] != null) {
+	if (retrieveUser(userInfo.login) != null) {
 		const message = 'Login already exists';
 		res.errorMessage = message;
 		return res.status(400).json({
@@ -1051,7 +1183,10 @@ async function postUser(req, res, next) {
 		if (userInfo.login.length < 4)
 			throw new Error("Login too short (min. 4 characters)");
 		if (userInfo.login.length > 12)
-			throw new Error("Login too long (max. 4 characters)");
+			throw new Error("Login too long (max. 12 characters)");
+		// dic-26: sólo letras, números, punto, guion y guion bajo
+		if (!/^[A-Za-z0-9_.-]+$/.test(userInfo.login))
+			throw new Error("Invalid login: use only letters, digits, '.', '-' and '_'");
 		if (userInfo.password.length < 6)
 			throw new Error("Password too short (min. 6 characters)");	
 	} catch(err) {
@@ -1064,7 +1199,7 @@ async function postUser(req, res, next) {
 	
 	// completo datos de usuario
 	userInfo.created = new Date().toISOString();
-	userInfo.apis = {};
+	userInfo.apis = Object.create(null);
 	userInfo.activationKey = uuidv4(); // pendiente activación por email
 				
 	// preparo la ruta y url para incluir en objresp
@@ -1138,6 +1273,12 @@ async function postUser(req, res, next) {
   *         schema:
   *           type: string
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: User activated
   *         content:
@@ -1205,7 +1346,6 @@ async function activateUser(req, res, next) {
 			objresp.status = 500;
 			objresp.message = 'User activation error: ' + err.message;
 			res.errorMessage = objresp.message;
-			res.status(objresp.status).send(objresp);
 		}
 	}
 	
@@ -1231,6 +1371,12 @@ async function activateUser(req, res, next) {
   *         schema:
   *           type: string
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: The user
   *         content:
@@ -1267,7 +1413,7 @@ async function getUser(req, res, next) {
 		objresp.message = 'User not found';
 		res.errorMessage = objresp.message;
 	} else // existe, devuelvo los datos del usuario
-		return res.status(200).json(users[login]);
+		return res.status(200).json(publicUser(users[login]));
 	return res.status(objresp.status).json(objresp);
 }
 
@@ -1296,6 +1442,12 @@ async function getUser(req, res, next) {
   *           schema: 
   *             $ref: '#/components/schemas/User'
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: User updated
   *         content:
@@ -1408,6 +1560,12 @@ async function putUser(req, res, next) {
   *         schema:
   *           type: string
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: User deleted
   *         content:
@@ -1454,8 +1612,13 @@ async function deleteUser(req, res, next) {
 	// petición válida
 	try {
 		// borro las APIs una a una
-		for (let apiId in users[login].apis)
-			await deleteAPI(apis[apiId], login);
+		// dic-26: una API que no llegó a cargarse sólo se quita del usuario (antes, TypeError)
+		for (let apiId in users[login].apis) {
+			if (apis[apiId] != null)
+				await deleteAPI(apis[apiId], login);
+			else
+				delete users[login].apis[apiId];
+		}
 		// borro el usuario
 		delete users[login];
 		// guardo fichero de usuarios
@@ -1476,6 +1639,103 @@ async function deleteUser(req, res, next) {
 
 
 
+// dic-26: CUOTAS DE UN USUARIO (sólo root)
+/** 
+  * @swagger 
+  * /users/{login}/quotas: 
+  *   patch: 
+  *     summary: Change the quotas of a CRAFTS user (requires root access). Missing values keep their current value
+  *     security:
+  *       - BasicAuth: []
+  *     tags: 
+  *       - user
+  *     operationId: patchUserQuotas
+  *     parameters:
+  *       - name: login
+  *         in: path
+  *         required: true
+  *         schema:
+  *           type: string
+  *     requestBody:
+  *       required: true
+  *       content:
+  *         application/json:
+  *           schema: 
+  *             $ref: '#/components/schemas/Quotas'
+  *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
+  *       '200': 
+  *         description: Quotas updated; the response includes the effective quotas
+  *         content:
+  *           application/json:
+  *             schema: 
+  *               $ref: '#/components/schemas/ApiResponse'
+  *       '403': 
+  *         description: Forbidden
+  *         content:
+  *           application/json:
+  *             schema: 
+  *               $ref: '#/components/schemas/ApiResponse'
+  *       '404': 
+  *         description: User not found
+  *         content:
+  *           application/json:
+  *             schema: 
+  *               $ref: '#/components/schemas/ApiResponse'
+  */ 
+async function patchUserQuotas(req, res, next) {
+	const login = req.params.login;
+	if (req.login !== 'root' || login === 'root') {
+		const message = 'Forbidden';
+		res.errorMessage = message;
+		return res.status(403).json({ status: 403, message });
+	}
+	const user = retrieveUser(login);
+	if (user == null) {
+		const message = 'User not found';
+		res.errorMessage = message;
+		return res.status(404).json({ status: 404, message });
+	}
+	user.quotas = { ...(user.quotas ?? {}), ...req.body };
+	try {
+		await util.saveFile(usersFilePath, users);
+		// las nuevas cuotas de DuckDB se aplican reabriendo los endpoints de ficheros del usuario
+		const limits = getDuckdbLimits(login);
+		for (const apiId in user.apis) {
+			for (const ep of apis[apiId]?.config.endpoints ?? []) {
+				if (ep.type === 'files')
+					await duckdbManager.reconfigureEndpoint(apiId, ep.id, limits);
+			}
+		}
+	} catch (error) {
+		return sendFailure(req, res, error, 'Quotas update error');
+	}
+	logger.info(`Quotas of user "${login}" have been updated`);
+	return res.status(200).json({ status: 200, message: 'Quotas updated', quotas: getUserQuotas(login) });
+}
+// espacio ocupado por los ficheros de un usuario (sin contar el fichero que se va a reemplazar)
+async function getOwnerUsedBytes(owner, replacing) {
+	let total = 0;
+	for (const apiId in users[owner]?.apis ?? {}) {
+		for (const ep of apis[apiId]?.config.endpoints ?? []) {
+			if (ep.type !== 'files')
+				continue;
+			for (const file of await duckdbManager.listFiles(apiId, ep.id)) {
+				if (replacing && apiId === replacing.apiId && ep.id === replacing.endpoint && file.alias === replacing.alias)
+					continue;
+				total += Number(file.uploadedSize);
+			}
+		}
+	}
+	return total;
+}
+
+
 // FUNCIONES PARA DEVOLVER EL LISTADO DE APIS Y CADA API (su configuración)
 
 /** 
@@ -1489,6 +1749,12 @@ async function deleteUser(req, res, next) {
   *       - api
   *     operationId: listApis
   *     responses: 
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: A list of API summaries
   *         content:
@@ -1546,8 +1812,15 @@ function getApis(req, res, next) {
   *         in: path
   *         required: true
   *         schema:
-  *           type: string 
+  *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: A configuration of an API
   *         content:
@@ -1634,6 +1907,7 @@ async function getApi(req, res, next) {
   *         required: true
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *     requestBody:
   *       description: The API configuration to create or update
   *       required: true
@@ -1642,6 +1916,12 @@ async function getApi(req, res, next) {
   *           schema: 
   *             $ref: '#/components/schemas/Api'
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: API updated
   *         content:
@@ -1675,6 +1955,12 @@ async function putApi(req, res, next) {
 	
 	// obtengo owner de la API (si no existe lo asigno a req.login)
 	const owner = retrieveApiOwner(apiId) ?? req.login;
+	// dic-26: identificador seguro (también lo comprueba el esquema OpenAPI)
+	if (!util.isSafeId(apiId)) {
+		const message = 'Invalid API identifier';
+		res.errorMessage = message;
+		return res.status(400).json({ status: 400, message });
+	}
 	
 	// compruebo si tiene permiso para seguir
 	if (req.login !== 'root' && owner !== req.login) {
@@ -1697,14 +1983,22 @@ async function putApi(req, res, next) {
 		});
 	}
 	
+	// dic-26: cuota de APIs del usuario (sólo al crear una API nueva)
+	const quotas = getUserQuotas(owner);
+	if (quotas != null && apis[apiId] == null) {
+		const ownApis = Object.keys(users[owner]?.apis ?? {}).length;
+		if (ownApis >= quotas.maxApis) {
+			const message = `Quota exceeded: user "${owner}" can publish at most ${quotas.maxApis} APIs`;
+			res.errorMessage = message;
+			return res.status(403).json({ status: 403, message });
+		}
+	}
 	// creamos una api de test a partir de la configuración y la validamos a ver si es correcta
-	const apitest = createAPI(apiconf, true);
+	const apitest = createAPI(apiconf, true, owner);
 	try {
 		await modelValidator.validateApi(apitest, {quuid: req.quuid, apiId: apitest.config.apiId});		
 	} catch(err) {
 	
-		console.error(err.stack); // TODO
-		
 		const message = `Invalid API configuration: ${err.message}`;
 		res.errorMessage = message;
 		return res.status(400).json({
@@ -1714,7 +2008,7 @@ async function putApi(req, res, next) {
 	}
 	
 	// creamos la api definitiva
-	const api = createAPI(apiconf);
+	const api = createAPI(apiconf, false, owner);
 	
 	// guardamos la config de la api en fichero
 	try {
@@ -1771,7 +2065,14 @@ async function putApi(req, res, next) {
   *         required: true
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: API tokens regenerated
   *         content:
@@ -1848,8 +2149,15 @@ async function regenerateTokens(req, res, next) {
   *         in: path
   *         required: true
   *         schema:
-  *           type: string  
+  *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: Cache of the API cleaned
   *         content:
@@ -1929,8 +2237,15 @@ async function cleanCacheApi(req, res, next) {
   *         in: path
   *         required: true
   *         schema:
-  *           type: string  
+  *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: API deleted
   *         content:
@@ -2011,13 +2326,21 @@ async function deleteApi(req, res, next) {
   *         description: Identifier of the configured API
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *       - name: endpoint
   *         in: path
   *         required: true
   *         description: Identifier of the files endpoint
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: A list of file descriptions
   *         content:
@@ -2053,6 +2376,11 @@ async function listFiles(req, res, next) {
 			res.errorMessage = message;
 			return res.status(401).json({ status: 401,message });
 		}
+	} else if (req.login !== 'root' && retrieveApiOwner(apiId) !== req.login) {
+		// dic-26: como en getFile, ni es root ni es el dueño de la API
+		const message = 'Forbidden';
+		res.errorMessage = message;
+		return res.status(403).json({ status: 403, message });
 	}
 	
 	// compruebo que la api exista
@@ -2081,7 +2409,7 @@ async function listFiles(req, res, next) {
 		const result = await duckdbManager.listFiles(apiId, endpoint);
 		return res.status(200).json(result);
 	} catch (error) {		
-		next(error);
+		return sendFailure(req, res, error, 'File listing error');
 	}
 }
 
@@ -2104,12 +2432,14 @@ async function listFiles(req, res, next) {
   *         description: Identifier of the configured API
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *       - name: endpoint
   *         in: path
   *         required: true
   *         description: Identifier of the files endpoint
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *       - name: alias
   *         in: path
   *         required: true
@@ -2125,6 +2455,12 @@ async function listFiles(req, res, next) {
   *           type: string
   *           enum: [csv, json, parquet]
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: File content
   *         content:
@@ -2242,14 +2578,14 @@ async function getFile(req, res, next) {
                 if (error) {
                     cleanup();
                     if (!res.headersSent)
-                        next(error);
+                        sendFailure(req, res, error, 'File download error');
                 }
             }
         );
 	} catch (error) {
 		if (file != null)
-            await ignoreError(file.cleanup);
-		return next(error);
+            await file.cleanup().catch(() => undefined);
+		return sendFailure(req, res, error, 'File download error');
 	}
 }
 
@@ -2273,12 +2609,14 @@ async function getFile(req, res, next) {
   *         description: Identifier of the configured API
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *       - name: endpoint
   *         in: path
   *         required: true
   *         description: Identifier of the files endpoint
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *       - name: alias
   *         in: path
   *         required: true
@@ -2307,6 +2645,12 @@ async function getFile(req, res, next) {
   *             type: string
   *             format: binary  
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: File replaced successfully
   *         content:
@@ -2409,7 +2753,7 @@ async function putFile(req, res, next) {
 	    case "application/vnd.apache.parquet":
 			if (!Buffer.isBuffer(req.body)) {		
 				const format = mediaType === "text/csv"? "CSV" : "Parquet";	
-				const message = "The ${format} body could not be read";
+				const message = `The ${format} body could not be read`;
 				res.errorMessage = message;
 				return res.status(400).json({
 					status: 400,
@@ -2438,6 +2782,25 @@ async function putFile(req, res, next) {
 			});
 	}
 	
+	// dic-26: cuotas de ficheros del propietario (tamaño de la subida y espacio total)
+	const fileQuotas = getUserQuotas(retrieveApiOwner(apiId));
+	if (fileQuotas != null) {
+		if (representation.length > fileQuotas.maxUploadBytes) {
+			const message = `Quota exceeded: uploads are limited to ${fileQuotas.maxUploadBytes} bytes`;
+			res.errorMessage = message;
+			return res.status(413).json({ status: 413, message });
+		}
+		try {
+			const used = await getOwnerUsedBytes(retrieveApiOwner(apiId), { apiId, endpoint, alias });
+			if (used + representation.length > fileQuotas.maxFilesBytes) {
+				const message = `Quota exceeded: the files of this user would take ${used + representation.length} bytes (limit ${fileQuotas.maxFilesBytes})`;
+				res.errorMessage = message;
+				return res.status(413).json({ status: 413, message });
+			}
+		} catch (error) {
+			return sendFailure(req, res, error, 'File upload error');
+		}
+	}
 	// en este punto hago la petición al duckdbManager
 	try {
 		const result = await duckdbManager.putFile(apiId, endpoint,	alias, representation, mediaType);
@@ -2445,8 +2808,8 @@ async function putFile(req, res, next) {
 			status: result.created ? 201 : 200,
 			message: result.created ? "File created" : "File replaced",
 			file: result.file,
-			location: req.url,
-			url: config.scheme + '://' + config.authority + req.url
+			location: `${config.prepath}/${config.apisPath}/${apiId}/${endpoint}/files/${alias}`,
+			url: `${config.scheme}://${config.authority}${config.prepath}/${config.apisPath}/${apiId}/${endpoint}/files/${alias}`
 		};
 		// fue bien, borro la caché
 		dataManager.cleanAPICache(apiId);
@@ -2463,7 +2826,7 @@ async function putFile(req, res, next) {
 				message: error.message
 			});
 		}
-		next(error);
+		return sendFailure(req, res, error, 'File upload error');
 	}
 }
 function isFileableJson(value) {
@@ -2500,12 +2863,14 @@ function isNonEmptyJsonObject(value) {
   *         description: Identifier of the configured API
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *       - name: endpoint
   *         in: path
   *         required: true
   *         description: Identifier of the files endpoint
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *       - name: alias
   *         in: path
   *         required: true
@@ -2514,6 +2879,12 @@ function isNonEmptyJsonObject(value) {
   *           type: string
   *           pattern: '^[a-z][a-z0-9_]{0,62}$'
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: File deleted
   *         content:
@@ -2605,7 +2976,7 @@ async function deleteFile(req, res, next) {
 			message: "File deleted"
 		});
 	} catch (error) {
-		return next(error);
+		return sendFailure(req, res, error, 'File deletion error');
 	}
 }
 
@@ -2629,6 +3000,7 @@ async function deleteFile(req, res, next) {
   *         required: true
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *         description: The id of the API
   *       - name: id
   *         in: query
@@ -2645,6 +3017,12 @@ async function deleteFile(req, res, next) {
   *         allowReserved: true # para que no se queje el validador
   *         description: The IRI of the resource
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: The data about a resource
   *         content:
@@ -2714,8 +3092,9 @@ async function getResource(req, res, next) {
 	if (mel != null) {
 		// compruebo que la iri esté bien formada
 		try {
-			// lanza una excepción si iri no está bien formada: https://developer.mozilla.org/en-US/docs/Web/API/URL/URL
-			new URL(iri); 
+			// dic-26: validación estricta (new URL aceptaba ">", llaves y espacios)
+			if (!util.isValidIri(iri, config.maxIriLength))
+				throw new Error('Invalid IRI');
 		} catch(error) {
 			objresp.status = 400;
 			objresp.message = 'Invalid request: the "iri" is not well-formatted. ' + error.message;
@@ -2741,21 +3120,7 @@ async function getResource(req, res, next) {
 			if (datos.data != null && datos.data.length == 1) 
 				return res.json(datos.data[0]);
 		} catch(error) {
-			console.error(error.stack); // TODO!!!!
-			
-			if (error instanceof duckdbManager.FileQueryError) {
-				res.errorMessage = error.message;
-				return res.status(error.status).json({
-					status: error.status,
-					code: error.code,
-					message: error.message
-				});
-			}
-			// compruebo si es error 429, en otro caso habrá que asumir que el error es del servidor
-			objresp.status = error.code == 429? 429 : 500;
-			objresp.message = 'Extraction error: ' + error.message;
-			res.errorMessage = objresp.message;
-			res.status(objresp.status).send(objresp);			
+			sendFailure(req, res, error, 'Extraction error');			
 			return;
 		}
 	} else {
@@ -2793,6 +3158,7 @@ async function getResource(req, res, next) {
   *         required: true
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *         description: The id of the API
   *       - name: id
   *         in: query
@@ -2824,6 +3190,12 @@ async function getResource(req, res, next) {
   *           type: string
   *         description: The label of the prefix (can be used to abbreviate `iris`)
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: The data about the set of resources
   *         content:
@@ -2908,8 +3280,9 @@ async function getResources(req, res, next) {
 		// compruebo que las iris estén bien formadas
 		try {
 			for (const iri of iris) {
-				// lanza una excepción si iri no está bien formada: https://developer.mozilla.org/en-US/docs/Web/API/URL/URL
-				new URL(iri);
+				// dic-26: validación estricta
+				if (!util.isValidIri(iri, config.maxIriLength))
+					throw new Error('Invalid IRI');
 			}
 		} catch(error) {
 			objresp.status = 400;
@@ -2936,21 +3309,7 @@ async function getResources(req, res, next) {
 			if (datos.data != null) 
 				return res.json( datos.data );
 		} catch(error) {
-			console.error(error.stack); // TODO!!!!
-		
-			if (error instanceof duckdbManager.FileQueryError) {
-				res.errorMessage = error.message;
-				return res.status(error.status).json({
-					status: error.status,
-					code: error.code,
-					message: error.message
-				});
-			}
-			// compruebo si es error 429, en otro caso habrá que asumir que el error es del servidor
-			objresp.status = error.code == 429? 429 : 500;
-			objresp.message = 'Extraction error: ' + error.message;
-			res.errorMessage = objresp.message;
-			res.status(objresp.status).send(objresp);
+			sendFailure(req, res, error, 'Extraction error');
 			return;
 		}
 	} else {
@@ -2989,6 +3348,7 @@ async function getResources(req, res, next) {
   *         required: true
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *         description: The id of the API
   *       - name: id
   *         in: query
@@ -3013,6 +3373,12 @@ async function getResources(req, res, next) {
   *             type: object
   *             description: The object schema is defined in the corresponding model element of the API
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: Resource replaced
   *         content:
@@ -3148,10 +3514,7 @@ async function putResource(req, res, next) {
 		} catch(err) {
 			//console.error(err.stack);
 			// compruebo si es error 429, en otro caso habrá que asumir que el error es del servidor
-			objresp.status = err.code == 429? 429 : 500;
-			objresp.message = 'Resource create or replace error: ' + err.message;
-			res.errorMessage = objresp.message;
-			res.status(objresp.status).send(objresp);
+			sendFailure(req, res, err, 'Resource create or replace error');
 			return;
 		}
 	} else {
@@ -3190,6 +3553,7 @@ async function putResource(req, res, next) {
   *         required: true
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *         description: The id of the API
   *       - name: id
   *         in: query
@@ -3227,6 +3591,12 @@ async function putResource(req, res, next) {
   *               required: [op, path]
   *             description: JSON Patch notation is used (RFC 6902). Supported operations are "add", "remove", "replace"
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: Resource updated
   *         content:
@@ -3308,8 +3678,9 @@ async function patchResource(req, res, next) {
 	if (mel != null) {
 		// compruebo que la iri esté bien formada
 		try {
-			// lanza una excepción si iri no está bien formada: https://developer.mozilla.org/en-US/docs/Web/API/URL/URL
-			new URL(iri); 
+			// dic-26: validación estricta (new URL aceptaba ">", llaves y espacios)
+			if (!util.isValidIri(iri, config.maxIriLength))
+				throw new Error('Invalid IRI');
 		} catch(error) {
 			objresp.status = 400;
 			objresp.message = 'Invalid request: the "iri" is not well-formatted. ' + error.message;
@@ -3354,10 +3725,7 @@ async function patchResource(req, res, next) {
 			return;
 		} catch(err) {
 			// compruebo si es error 429, en otro caso habrá que asumir que el error es del servidor
-			objresp.status = err.code == 429? 429 : 500;
-			objresp.message = 'Resource update error: ' + err.message;
-			res.errorMessage = objresp.message;
-			res.status(objresp.status).send(objresp);
+			sendFailure(req, res, err, 'Resource update error');
 			return;
 		}
 	} else {
@@ -3397,6 +3765,7 @@ async function patchResource(req, res, next) {
   *         required: true
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *         description: The id of the API
   *       - name: id
   *         in: query
@@ -3413,6 +3782,12 @@ async function patchResource(req, res, next) {
   *         allowReserved: true # para que no se queje el validador
   *         description: The IRI of the resource
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: Resource deleted
   *         content:
@@ -3494,8 +3869,9 @@ async function deleteResource(req, res, next) {
 	if (mel != null) {
 		// compruebo que la iri esté bien formada
 		try {
-			// lanza una excepción si iri no está bien formada: https://developer.mozilla.org/en-US/docs/Web/API/URL/URL
-			new URL(iri); 
+			// dic-26: validación estricta (new URL aceptaba ">", llaves y espacios)
+			if (!util.isValidIri(iri, config.maxIriLength))
+				throw new Error('Invalid IRI');
 		} catch(error) {
 			objresp.status = 400;
 			objresp.message = 'Invalid request: the "iri" is not well-formatted. ' + error.message;
@@ -3521,10 +3897,7 @@ async function deleteResource(req, res, next) {
 			return;			
 		} catch(err) {
 			// compruebo si es error 429, en otro caso habrá que asumir que el error es del servidor
-			objresp.status = err.code == 429? 429 : 500;
-			objresp.message = 'Resource delete error: ' + err.message;
-			res.errorMessage = objresp.message;
-			res.status(objresp.status).send(objresp);
+			sendFailure(req, res, err, 'Resource delete error');
 			return;
 		}
 	} else {
@@ -3568,6 +3941,7 @@ async function deleteResource(req, res, next) {
   *         required: true
   *         schema:
   *           type: string
+  *           pattern: '^[A-Za-z0-9_-]{1,64}$'
   *         description: The id of the API
   *       - name: id
   *         in: query
@@ -3576,6 +3950,12 @@ async function deleteResource(req, res, next) {
   *           type: string
   *         description: The id of a query template element defined in the API
   *     responses:
+  *       default:
+  *         description: Error (any other status code)
+  *         content:
+  *           application/json:
+  *             schema:
+  *               $ref: '#/components/schemas/ApiResponse'
   *       '200': 
   *         description: The answer to the submitted parametrized query
   *         content:
@@ -3664,7 +4044,9 @@ async function answerQuery(req, res, next) {
 		}
 		// valido parámetros de la consulta (y hago conversiones de parámetros si hace falta)
 		try {
-			modelValidator.validateQuery(qtemp, aux);
+			// dic-26: conversión y escapado según el tipo de endpoint de la plantilla
+			const target = apis[apiId].endpointsById[qtemp.endpoint]?.type === 'files' ? 'files' : 'sparql';
+			modelValidator.validateQuery(qtemp, aux, target);
 		} catch(err) {
 			objresp.status = 400;
 			objresp.message = 'Invalid request: ' + err.message;
@@ -3694,21 +4076,7 @@ async function answerQuery(req, res, next) {
 				res.status(objresp.status).send(objresp);
 			}
 		} catch(error) {		
-			if (error instanceof duckdbManager.FileQueryError) {
-				res.errorMessage = error.message;
-				return res.status(error.status).json({
-					status: error.status,
-					code: error.code,
-					message: error.message
-				});
-			}
-			// compruebo si es error 429, en otro caso habrá que asumir que el error es del servidor
-			objresp.status = error.code == 429? 429 : 500;
-			objresp.message = 'Query error: ' + error.message;
-			res.errorMessage = objresp.message;
-			res.status(objresp.status).send(objresp);
-			//console.error(error.stack);			
-			return;
+			return sendFailure(req, res, error, 'Query error');
 		}
 	} else {
 		// qtemp no encontrado => id incorrecto
@@ -3731,6 +4099,8 @@ async function answerQuery(req, res, next) {
 
 module.exports = {
 	init,
+	authenticateBasic,
+	patchUserQuotas,
 	
 	getIndex,
 	

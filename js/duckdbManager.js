@@ -2,9 +2,11 @@ const logger = require('./logger'); // para el logging
 const mustache = require('mustache');
 const path = require("node:path");
 const fs = require("node:fs/promises");
+const fsSync = require("node:fs");
 const crypto = require("node:crypto");
 const os = require("node:os");
-const { DuckDBInstance } = require("@duckdb/node-api");
+const { DuckDBInstance, DuckDBTypeId, StatementType } = require("@duckdb/node-api");
+const { RAW_MUSTACHE, quoteSqlIdentifier } = require('./util');
 
 
 const endpointPromises = new Map();
@@ -14,10 +16,16 @@ const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 // GESTIÓN DE RUTAS
 const DUCKDB_ROOT_DIRECTORY = path.resolve("duckdb");
-const SAFE_PATH_COMPONENT_PATTERN = /^[A-Za-z0-9._-]+$/;
+// dic-26: única carpeta del sistema de ficheros a la que DuckDB puede acceder (subidas y descargas)
+// se resuelve con realpath porque DuckDB compara rutas reales (p.ej. /var -> /private/var en macOS)
+const SANDBOX_DIRECTORY = (() => {
+	const dir = path.join(os.tmpdir(), "crafts-duckdb");
+	fsSync.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	return fsSync.realpathSync(dir);
+})();
+const SAFE_PATH_COMPONENT_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 function validatePathComponent(value, name) {
-    if (typeof value !== "string" || !SAFE_PATH_COMPONENT_PATTERN.test(value) ||
-        value === "." || value === "..")
+    if (typeof value !== "string" || !SAFE_PATH_COMPONENT_PATTERN.test(value))
 	        throw new TypeError(`Invalid ${name}`);
     return value;
 }
@@ -47,15 +55,25 @@ function validateAlias(alias) {
     return alias;
 }
 
+// LÍMITES POR DEFECTO DE UNA INSTANCIA
+const DEFAULT_LIMITS = Object.freeze({
+	duckdbMemoryMB: null,
+	duckdbThreads: null,
+	queryTimeoutMs: 30 * 1000,
+	maxQueryRows: 100000
+});
+
+
 // INICIALIZACIÓN ENDPOINT
-async function initializeEndpoint(apiId, endpoint) {
+// limits: { duckdbMemoryMB, duckdbThreads, queryTimeoutMs, maxQueryRows }
+async function initializeEndpoint(apiId, endpoint, limits) {
 	const endpointKey = getEndpointKey(apiId, endpoint);
 	let endpointPromise = endpointPromises.get(endpointKey);
 	if (!endpointPromise) {
-		endpointPromise = createEndpointContext(apiId, endpoint)
+		endpointPromise = createEndpointContext(apiId, endpoint, { ...DEFAULT_LIMITS, ...(limits ?? {}) })
 			.catch(error => {
 				// Permite reintentar si la inicialización falla.
-				if (endpointPromises.get(endpointKey) === endpointPromise) 
+				if (endpointPromises.get(endpointKey) === endpointPromise)
 					endpointPromises.delete(endpointKey);
 				throw error;
 			});
@@ -64,15 +82,16 @@ async function initializeEndpoint(apiId, endpoint) {
 	await endpointPromise;
 	logger.info(`File endpoint "${endpointKey}" initialized`);
 }
-async function createEndpointContext(apiId, endpoint) {
+async function createEndpointContext(apiId, endpoint, limits) {
 	// obtengo paths
 	const apiDirectory = getApiDirectory(apiId);
 	const databasePath = getDatabasePath(apiId, endpoint);
 	// creo los directorios
 	await fs.mkdir(apiDirectory, { recursive: true });
-	// creo la BD y abro una conexión inicial
+	// creo la BD y la configuro
 	const instance = await DuckDBInstance.create(databasePath);
 	try {
+		await configureInstance(instance, databasePath, limits);
 		await initializeDatabase(instance);
 	} catch (error) {
 		instance.closeSync?.();
@@ -84,19 +103,39 @@ async function createEndpointContext(apiId, endpoint) {
 		endpoint,
 		databasePath,
 		instance,
+		limits,
 		closing: false,
 		mutationPromise: Promise.resolve() // cola de mutaciones para la concurrencia
 	};
 }
-async function getEndpointContext(apiId, endpoint) {
-	const endpointKey = getEndpointKey(apiId, endpoint);
-	const endpointPromise = endpointPromises.get(endpointKey);
-	if (endpointPromise == null)
-		throw new Error(`DuckDB endpoint "${apiId}:${endpoint}" has not been initialized`);
-	const context = await endpointPromise;
-    if (context.closing)
-        throw new Error(`DuckDB endpoint "${endpointKey}" is being closed`);
-	return context;
+// dic-26: aislamiento de la instancia (fase 0, S1)
+// las plantillas SQL las escribe quien publica la API, así que DuckDB no puede leer ni escribir
+// fuera de su base de datos y de la carpeta de intercambio, ni salir a la red, ni cargar extensiones;
+// al final se bloquea la configuración para que una consulta no pueda deshacerlo
+async function configureInstance(instance, databasePath, limits) {
+	const connection = await instance.connect();
+	const settings = [
+		"SET GLOBAL TimeZone = 'UTC'",
+		`SET temp_directory = ${quoteStringLiteral(`${databasePath}.tmp`)}`,
+		"SET autoinstall_known_extensions = false",
+		"SET autoload_known_extensions = false",
+		"SET allow_community_extensions = false"
+	];
+	if (limits.duckdbMemoryMB != null)
+		settings.push(`SET memory_limit = '${Number(limits.duckdbMemoryMB)}MB'`);
+	if (limits.duckdbThreads != null)
+		settings.push(`SET threads = ${Number(limits.duckdbThreads)}`);
+	settings.push(
+		`SET allowed_directories = [${quoteStringLiteral(SANDBOX_DIRECTORY + path.sep)}]`,
+		"SET enable_external_access = false",
+		"SET lock_configuration = true"
+	);
+	try {
+		for (const statement of settings)
+			await connection.run(statement);
+	} finally {
+		connection.closeSync();
+	}
 }
 async function initializeDatabase(instance) {
 	const connection = await instance.connect();
@@ -112,43 +151,70 @@ async function initializeDatabase(instance) {
 				updated_at TIMESTAMP NOT NULL DEFAULT current_timestamp
 			)
 		`);
+		// dic-26: limpieza de tablas temporales de subidas interrumpidas
+		const reader = await connection.runAndReadAll(`
+			SELECT table_name FROM duckdb_tables()
+			WHERE table_name LIKE '\\_upload\\_%' ESCAPE '\\'
+		`);
+		for (const { table_name } of reader.getRowObjectsJS())
+			await connection.run(`DROP TABLE IF EXISTS ${quoteIdentifier(table_name)}`);
 	} finally {
 		connection.closeSync();
 	}
+}
+async function getEndpointContext(apiId, endpoint) {
+	const endpointKey = getEndpointKey(apiId, endpoint);
+	const endpointPromise = endpointPromises.get(endpointKey);
+	if (endpointPromise == null)
+		throw new Error(`DuckDB endpoint "${apiId}:${endpoint}" has not been initialized`);
+	const context = await endpointPromise;
+    if (context.closing)
+        throw new Error(`DuckDB endpoint "${endpointKey}" is being closed`);
+	return context;
+}
+
+
+// CIERRE DE UN ENDPOINT (sin borrar la BD)
+async function closeEndpoint(apiId, endpoint) {
+    const endpointKey = getEndpointKey(apiId, endpoint);
+    const endpointPromise = endpointPromises.get(endpointKey);
+    if (endpointPromise == null)
+        return false;
+    let context;
+    try {
+        context = await endpointPromise;
+    } catch {
+        endpointPromises.delete(endpointKey);
+        return false;
+    }
+    context.closing = true;
+    await context.mutationPromise;
+    context.instance.closeSync?.();
+    endpointPromises.delete(endpointKey);
+    return true;
+}
+
+// dic-26: reapertura con nuevos límites (cuotas cambiadas por root)
+async function reconfigureEndpoint(apiId, endpoint, limits) {
+	await closeEndpoint(apiId, endpoint);
+	await initializeEndpoint(apiId, endpoint, limits);
 }
 
 
 // BORRADO ENDPOINT
 async function removeEndpoint(apiId, endpoint) {
-    const endpointKey = getEndpointKey(apiId, endpoint);
-    const endpointPromise = endpointPromises.get(endpointKey);
-
-    if (endpointPromise == null) {
-        const databasePath = getDatabasePath(apiId, endpoint);
-        await removeDatabaseFiles(databasePath);
-        return false;
-    }
-
-    const context = await endpointPromise;
-    context.closing = true;
-    await context.mutationPromise;
-
-    context.instance.closeSync?.();
-    endpointPromises.delete(endpointKey);
-
-    await removeDatabaseFiles(context.databasePath);
-
-    logger.info(`File endpoint "${endpointKey}" removed`);
-    return true;
+    const databasePath = getDatabasePath(apiId, endpoint);
+    const closed = await closeEndpoint(apiId, endpoint);
+    await removeDatabaseFiles(databasePath);
+    if (closed)
+        logger.info(`File endpoint "${getEndpointKey(apiId, endpoint)}" removed`);
+    return closed;
 }
 async function removeDatabaseFiles(databasePath) {
     await Promise.all([
-        fs.rm(databasePath, {
-            force: true
-        }),
-        fs.rm(`${databasePath}.wal`, {
-            force: true
-        })
+        fs.rm(databasePath, { force: true }),
+        fs.rm(`${databasePath}.wal`, { force: true }),
+        fs.rm(`${databasePath}.tmp`, { recursive: true, force: true })
     ]);
 }
 
@@ -163,11 +229,11 @@ async function deleteAPI(apiId, endpoints) {
             errors.push(error);
         }
     }
-    
+
     // no borramos el directorio si alguna instancia no se pudo borrar
     if (errors.length > 0)
         throw new AggregateError(errors, `Could not close every endpoint of API "${apiId}"`);
-        
+
     const apiDirectory = getApiDirectory(apiId);
     await fs.rm(apiDirectory, {
         recursive: true,
@@ -224,53 +290,21 @@ async function putFile(apiId, endpoint, alias, representation, mediaType) {
 		throw new InvalidFileContentError("The file representation cannot be empty");
 
 	const format = getFormatByMediaType(mediaType);
-	switch (format.name) {
-		case "csv":
-			return enqueueMutation(context,
-				() => putTabularFile(context, alias, representation,
-					{
-						mediaType: format.mediaType,
-              			extension: format.extension,
-						readExpression: filePath => `
-							read_csv(
-								${quoteStringLiteral(filePath)},
-								header = true,
-								auto_detect = true
-							)`
-					}
-				)
-			);
-		case "json":
-			return enqueueMutation(context, 
-				() => putTabularFile(context, alias, representation,
-					{
-						mediaType: format.mediaType,
-              			extension: format.extension,
-						readExpression: filePath => `
-							read_json(
-								${quoteStringLiteral(filePath)},
-								format = 'auto',
-								records = 'auto'
-							)`
-					}
-				)
-			);
-		case "parquet":
-			return enqueueMutation(context, 
-				() => putTabularFile(context, alias, representation,
-					{
-						mediaType: format.mediaType,
-              			extension: format.extension,
-						readExpression: filePath => `
-							read_parquet(
-								${quoteStringLiteral(filePath)}
-							)`
-					}
-				)
-			);
-		default:
-			throw new TypeError(`Unsupported media type in duckdbManager: "${mediaType}"`);
-	}
+	const readExpressions = {
+		csv: filePath => `read_csv(${quoteStringLiteral(filePath)}, header = true, auto_detect = true)`,
+		json: filePath => `read_json(${quoteStringLiteral(filePath)}, format = 'auto', records = 'auto')`,
+		parquet: filePath => `read_parquet(${quoteStringLiteral(filePath)})`
+	};
+	const readExpression = readExpressions[format.name];
+	if (readExpression == null)
+		throw new TypeError(`Unsupported media type in duckdbManager: "${mediaType}"`);
+	return enqueueMutation(context,
+		() => putTabularFile(context, alias, representation, {
+			mediaType: format.mediaType,
+			extension: format.extension,
+			readExpression
+		})
+	);
 }
 class InvalidFileContentError extends Error {
 	constructor(message, options) {
@@ -281,7 +315,7 @@ class InvalidFileContentError extends Error {
 function enqueueMutation(context, operation) {
 	if (context.closing) {
         return Promise.reject(
-            new Error(`DuckDB endpoint "${getEndpointKey(context.apiId, context.endpoint)}" is being closed`            )
+            new Error(`DuckDB endpoint "${getEndpointKey(context.apiId, context.endpoint)}" is being closed`)
         );
     }
 	const result = context.mutationPromise.then(operation);
@@ -293,21 +327,21 @@ async function putTabularFile(context, alias, representation,
 	const connection = await context.instance.connect();
 	const uploadId = crypto.randomUUID();
 	const temporaryTable = `_upload_${uploadId.replaceAll("-", "")}`;
-	
-	// necesario un fichero temporal para crear la tabla
+
+	// necesario un fichero temporal para crear la tabla (dentro de la carpeta permitida)
     let temporaryDirectory;
     let transactionStarted = false;
-    
+
 	try {
-		temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "crafts-duckdb-"));
+		temporaryDirectory = await fs.mkdtemp(path.join(SANDBOX_DIRECTORY, "upload-"));
         const temporaryPath = path.join(temporaryDirectory, `upload.${extension}`);
-        await fs.writeFile(temporaryPath, representation);	
-	
+        await fs.writeFile(temporaryPath, representation);
+
 		// si el fichero existe, conserva su identidad
 		const existingFile = await findFileMetadata(connection, alias);
 		const created = existingFile == null;
 		const fileId = existingFile?.fileId ?? crypto.randomUUID();
-		
+
 		// la tabla temporal valida el fichero sin afectar a la anterior
 		try {
 			await connection.run(`
@@ -316,12 +350,12 @@ async function putTabularFile(context, alias, representation,
 				FROM ${readExpression(temporaryPath)}
 			`);
 		} catch (error) {
-			throw new InvalidFileContentError(`The body could not be imported as ${mediaType}`, 
+			throw new InvalidFileContentError(`The body could not be imported as ${mediaType}`,
 				{ cause: error });
 		}
-		
+
 		const rowCount = await countTableRows(connection, temporaryTable);
-		
+
 		await connection.run("BEGIN TRANSACTION");
 		transactionStarted = true;
 		// sustituye la tabla anterior, si existe
@@ -353,10 +387,10 @@ async function putTabularFile(context, alias, representation,
 				DROP TABLE IF EXISTS
 				${quoteIdentifier(temporaryTable)}
 			`)
-		);		
+		);
 		throw error;
 	} finally {
-		connection.closeSync();		
+		connection.closeSync();
         if (temporaryDirectory != null) {
             await ignoreError(() =>
                 fs.rm(temporaryDirectory, {
@@ -375,7 +409,7 @@ async function ignoreError(operation) {
 	}
 }
 function quoteIdentifier(identifier) {
-	return `"${String(identifier).replaceAll('"', '""')}"`;
+	return quoteSqlIdentifier(identifier);
 }
 function quoteStringLiteral(value) {
 	return `'${String(value).replaceAll("'", "''")}'`;
@@ -404,12 +438,12 @@ async function countTableRows(connection, alias) {
 		FROM ${quoteIdentifier(alias)}
 	`);
 	const [row] = reader.getRowObjects();
-	//return normalizeInteger(row.row_count);
-	return row.row_count; // bigint, mientras no salga fuera...
+	return row.row_count; // bigint
 }
-async function upsertEndpointFile(connection, 
+async function upsertEndpointFile(connection,
 	{ fileId, alias, mediaType, uploadedSize, rowCount }) {
 	// file_id se preserva de manera deliberada en reemplazos
+	// dic-26: la sesión está en UTC, así que now() ya no se devuelve desplazado
 	const statement = await connection.prepare(`
 		INSERT INTO endpoint_files (
 			file_id,
@@ -512,6 +546,12 @@ async function listFiles(apiId, endpoint) {
 	}
 }
 
+// dic-26: espacio ocupado por los ficheros de un endpoint (para las cuotas)
+async function getUsedBytes(apiId, endpoint) {
+	const files = await listFiles(apiId, endpoint);
+	return files.reduce((sum, file) => sum + Number(file.uploadedSize), 0);
+}
+
 // RECUPERAR FICHERO
 async function getFile(apiId, endpoint, alias, outputFormatName) {
     validateAlias(alias);
@@ -522,19 +562,19 @@ async function getFile(apiId, endpoint, alias, outputFormatName) {
     );
 }
 async function exportFile(context, alias, outputFormatName) {
-    const connection = await context.instance.connect();    
+    const connection = await context.instance.connect();
     let exportDirectory;
     try {
         const metadata = await findFileMetadata(connection, alias);
         if (metadata == null)
             return null;
-            
+
         // si no hay tipo explícito, el original
         const format = outputFormatName == null
             ? getFormatByMediaType(metadata.mediaType)
             : getFormatByName(outputFormatName);
-        
-        exportDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "crafts-export-"));
+
+        exportDirectory = await fs.mkdtemp(path.join(SANDBOX_DIRECTORY, "export-"));
         const fileName = `${alias}.${format.extension}`;
         const filePath = path.join(exportDirectory, `export.${format.extension}`);
         await exportTable(
@@ -580,49 +620,21 @@ function createCleanup(directory) {
     };
 }
 async function exportTable(connection, alias, format, filePath) {
-    switch (format.name) {
-        case "csv":
-            await connection.run(`
-                COPY (
-                    SELECT *
-                    FROM ${quoteIdentifier(alias)}
-                )
-                TO ${quoteStringLiteral(filePath)}
-                (
-                    FORMAT CSV,
-                    HEADER
-                )
-            `);
-            return;
-        case "json":
-            await connection.run(`
-                COPY (
-                    SELECT *
-                    FROM ${quoteIdentifier(alias)}
-                )
-                TO ${quoteStringLiteral(filePath)}
-                (
-                    FORMAT JSON,
-                    ARRAY true
-                )
-            `);
-            return;
-        case "parquet":
-            await connection.run(`
-                COPY (
-                    SELECT *
-                    FROM ${quoteIdentifier(alias)}
-                )
-                TO ${quoteStringLiteral(filePath)}
-                (
-                    FORMAT PARQUET,
-                    COMPRESSION ZSTD
-                )
-            `);
-            return;
-        default:
-            throw new TypeError(`Unsupported output format: "${format?.name}"`);
-    }
+    const options = {
+        csv: "FORMAT CSV, HEADER",
+        json: "FORMAT JSON, ARRAY true",
+        parquet: "FORMAT PARQUET, COMPRESSION ZSTD"
+    }[format.name];
+    if (options == null)
+        throw new TypeError(`Unsupported output format: "${format?.name}"`);
+    await connection.run(`
+        COPY (
+            SELECT *
+            FROM ${quoteIdentifier(alias)}
+        )
+        TO ${quoteStringLiteral(filePath)}
+        (${options})
+    `);
 }
 
 
@@ -630,7 +642,7 @@ async function exportTable(connection, alias, format, filePath) {
 async function deleteFile(apiId, endpoint, alias) {
 	validateAlias(alias);
 	const context = await getEndpointContext(apiId, endpoint);
-	// encolo la petición	
+	// encolo la petición
 	return enqueueMutation(context, async () => {
 		const connection = await context.instance.connect();
 		let transactionStarted = false;
@@ -639,13 +651,13 @@ async function deleteFile(apiId, endpoint, alias) {
 			const metadata = await findFileMetadata(connection, alias);
 			if (metadata == null)
 				return null;
-				
+
 			await connection.run('BEGIN TRANSACTION');
 			transactionStarted = true;
-			
+
 			// 1) borro la tabla del fichero
 			await connection.run(`DROP TABLE ${quoteIdentifier(metadata.alias)}`);
-			
+
 			// 2) borro la entrada en el catálogo
 			await connection.run(`
 				DELETE FROM endpoint_files
@@ -653,10 +665,10 @@ async function deleteFile(apiId, endpoint, alias) {
 			`, {
 				fileId: metadata.fileId
 			});
-			
+
 			await connection.run('COMMIT');
-				
-			return metadata;	
+
+			return metadata;
 		} catch (error) {
 			if (transactionStarted) {
 				try {
@@ -683,117 +695,126 @@ class FileQueryError extends Error {
 		this.code = code;
 	}
 }
+// dic-26: los mensajes al cliente no incluyen el SQL; el error completo va al log
+const CLIENT_ERROR_TYPES = new Set(["PARSER", "BINDER", "CATALOG", "CONVERSION", "INVALID_INPUT", "OUT_OF_RANGE"]);
 function translateQueryError(error, alias) {
-
-	console.log(error); // TODO
-
+	if (error instanceof FileQueryError)
+		return error;
 	const message = String(error?.message ?? "");
 	const errorType = typeof error?.errorType === "string"
 		? error.errorType.toUpperCase()
-		: "";
-	// El alias está muy restringido, por lo que puede insertarse
-	// directamente en esta expresión regular.
-	const missingTablePattern = new RegExp(
-		`Table with name\\s+"?${alias}"?\\s+does not exist`,
-		"i"
-	);
-	if ((errorType === "CATALOG" || message.startsWith("Catalog Error:")) &&
-		missingTablePattern.test(message)) {
-		return new FileQueryError(
-			404,
-			"FILE_NOT_FOUND",
-			`File "${alias}" does not exist`,
-			{ cause: error }
-		);
+		: (message.match(/^([A-Za-z ]+) Error:/)?.[1] ?? "").toUpperCase().replaceAll(" ", "_");
+	const firstLine = message.split("\n")[0].trim();
+
+	if (errorType === "INTERRUPT")
+		return new FileQueryError(504, "QUERY_TIMEOUT", "The query took too long and was cancelled", { cause: error });
+	// El alias está muy restringido, por lo que puede insertarse directamente en esta expresión regular.
+	if (alias != null && errorType === "CATALOG" &&
+		new RegExp(`Table with name\\s+"?${alias}"?\\s+does not exist`, "i").test(message)) {
+		return new FileQueryError(404, "FILE_NOT_FOUND", `File "${alias}" does not exist`, { cause: error });
 	}
-	if (errorType === "BINDER" || message.startsWith("Binder Error:")) {
-		const match = message.match(
-			/Referenced column\s+"([^"]+)"\s+not found/i
-		) ??
-		message.match(
-			/Table\s+"[^"]+"\s+does not have a column named\s+"([^"]+)"/i
-		);
-		const column = match?.[1];
-		return new FileQueryError(
-			400,
-			"INVALID_QUERY",
-			column
-				? `Unknown column "${column}"`
-				: "The query is not compatible with the dataset schema",
-			{ cause: error }
-		);
-	}
-	if (errorType === "CONVERSION" || message.startsWith("Conversion Error:")) {
-		return new FileQueryError(
-			400,
-			"INVALID_QUERY",
-			"A query value is incompatible with the expected data type",
-			{ cause: error }
-		);
-	}
-	// Catalog genérico, Parser, I/O, memoria, errores internos, etc.
-	return error;
+	if (errorType === "PERMISSION")
+		return new FileQueryError(403, "NOT_ALLOWED", "The query tries to access resources outside its endpoint", { cause: error });
+	if (CLIENT_ERROR_TYPES.has(errorType))
+		return new FileQueryError(400, "INVALID_QUERY", firstLine, { cause: error });
+	logger.error({ info: "DuckDB query error", alias, error: message });
+	return new FileQueryError(500, "QUERY_FAILED", "The query on the files endpoint failed", { cause: error });
 }
 
 
-// soporte a ficheros con DuckDB
-async function executeQuery(apiId, endpoint, sql, alias) {
+// dic-26: ejecución de una consulta con límites (fase 0)
+// - sólo se admite una sentencia SELECT
+// - como mucho maxQueryRows filas (si hay más, error) y queryTimeoutMs de tiempo
+// - los valores se devuelven convertidos a tipos JSON
+async function executeQuery(apiId, endpoint, sql, { params, alias } = {}) {
 	const context = await getEndpointContext(apiId, endpoint);
+	const { queryTimeoutMs, maxQueryRows } = context.limits;
 	const connection = await context.instance.connect();
+	let timer;
+	let prepared;
 	try {
-		const reader = await connection.runAndReadAll(sql);
-		const rows = reader.getRowObjects();
-		normalizeDuckDBRows(rows);
-		return rows;
-	} catch (error) {
-		throw translateQueryError(error, alias);
+		timer = setTimeout(() => connection.interrupt(), queryTimeoutMs);
+		try {
+			prepared = await connection.prepare(sql);
+		} catch (error) {
+			throw translateQueryError(error, alias);
+		}
+		if (prepared.statementType !== StatementType.SELECT)
+			throw new FileQueryError(400, "INVALID_QUERY", "Only SELECT queries are allowed on files endpoints");
+		if (params != null)
+			prepared.bind(params);
+		let reader;
+		try {
+			reader = await prepared.runAndReadUntil(maxQueryRows + 1);
+		} catch (error) {
+			throw translateQueryError(error, alias);
+		}
+		if (reader.currentRowCount > maxQueryRows)
+			throw new FileQueryError(400, "TOO_MANY_ROWS",
+				`The query returns more than ${maxQueryRows} rows; add a LIMIT or narrow the query`);
+		return convertRows(reader);
 	} finally {
+		clearTimeout(timer);
+		prepared?.destroySync?.();
 		connection.closeSync();
 	}
 }
-function normalizeDuckDBRows(rows) {
+
+// dic-26: conversión de valores DuckDB a JSON según el tipo de columna (antes, una fecha salía como {"days":N})
+function convertRows(reader) {
+	const columnTypes = reader.columnTypes();
+	const names = reader.columnNames();
+	const rows = reader.getRowObjectsJS();
 	for (const row of rows) {
-		for (const key of Object.keys(row))
-			row[key] = normalizeDuckDBValue(row[key]);
+		for (let i = 0; i < names.length; i++)
+			row[names[i]] = convertValue(row[names[i]], columnTypes[i]?.typeId);
 	}
+	return rows;
 }
-function normalizeDuckDBValue(value) {
-	// BigInt no puede serializarse directamente como JSON.
-	if (typeof value === "bigint") {
-		return value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT
-			? Number(value)
-			: value.toString();
+function convertValue(value, typeId) {
+	if (value == null)
+		return null;
+	if (value instanceof Date) {
+		if (Number.isNaN(value.getTime()))
+			return null;
+		// DATE: sólo la fecha; TIMESTAMP y compañía: ISO 8601 en UTC
+		return typeId === DuckDBTypeId.DATE ? value.toISOString().slice(0, 10) : value.toISOString();
+	}
+	if (typeof value === "bigint")
+		return value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT ? Number(value) : value.toString();
+	if (Array.isArray(value))
+		return value.map(item => convertValue(item));
+	if (value instanceof Uint8Array)
+		return Buffer.from(value).toString("base64");
+	if (typeof value === "object") {
+		const out = {};
+		for (const [k, v] of Object.entries(value))
+			out[k] = convertValue(v);
+		return out;
 	}
 	return value;
 }
 
 // consulta parametrizada por fichero
+// dic-26: los parámetros llegan validados y escapados para SQL; Mustache no escapa (antes escapaba HTML)
 async function queryFile(qtemp, aux, qinfo) {
 	validateAlias(qtemp.file);
-	
-	//console.log(qtemp);
-	//console.log(aux);
-	//console.log(qinfo);
-	
-	// preparo consulta
-	let query = mustache.render(qtemp.selectTemplate, aux);
-	//query += `\nFROM './files/${qinfo.apiId}/${qtemp.endpoint}/${qtemp.file}'\n`;
-	query += `\nFROM ${quoteIdentifier(qtemp.file)}\n`;
-	query += mustache.render(qtemp.whereTemplate, aux);
-	
-	console.log(query); // TODO
-	
-	// ejecuto la consulta
-	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, qtemp.file);
 
-	//console.log(rows);
-	
+	// preparo consulta
+	let query = mustache.render(qtemp.selectTemplate, aux, {}, RAW_MUSTACHE);
+	query += `\nFROM ${quoteIdentifier(qtemp.file)}\n`;
+	query += mustache.render(qtemp.whereTemplate, aux, {}, RAW_MUSTACHE);
+
+	logger.debug({ reqId: qinfo.quuid, apiId: qinfo.apiId, endpoint: qtemp.endpoint, query });
+
+	// ejecuto la consulta
+	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, { alias: qtemp.file });
+
 	// si no hay variables, simplemente devuelvo las filas
 	if (!qtemp.variables)
 		return rows;
-	
+
 	// en otro caso, hay que formatear como bindings
-	// inicializo objeto a responder	
 	const out = {
 	   head: {
 		   link: [ ],
@@ -806,7 +827,6 @@ async function queryFile(qtemp, aux, qinfo) {
 		},
 		query
 	};
-	// formateo cada binding
 	for (const row of rows) {
 		const binding = {};
 		for (const v of qtemp.variables) {
@@ -815,7 +835,7 @@ async function queryFile(qtemp, aux, qinfo) {
 				binding[v.label] = formattedValue;
 		}
 		out.results.bindings.push(binding);
-	}		
+	}
 	return out;
 }
 const XSD = "http://www.w3.org/2001/XMLSchema#";
@@ -838,7 +858,7 @@ function formatBinding(value, type) {
 				return null;
 			}
 		case "string":
-			return literal("string", value);
+			return literal("string", typeof value === "object" ? JSON.stringify(value) : value);
 		case "integer":
 			return formatInteger(value);
 		case "number":
@@ -933,13 +953,17 @@ async function closeAll() {
 
 module.exports = {
 	initializeEndpoint,
+	reconfigureEndpoint,
 	removeEndpoint,
 	deleteAPI,
 	putFile,
 	listFiles,
+	getUsedBytes,
 	getFile,
 	deleteFile,
 	queryFile,
+	executeQuery,
+	validateAlias,
 	InvalidFileContentError,
 	FileQueryError,
 	closeAll
