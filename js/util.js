@@ -197,6 +197,24 @@ function safeEqual(a, b) {
 	return crypto.timingSafeEqual(ha, hb) && a.length === b.length;
 }
 
+// dic-26 (fase 1): hash corto para identificar un token en los logs sin guardarlo
+function shortHash(value) {
+	return crypto.createHash('sha256').update(String(value)).digest('hex').substring(0, 12);
+}
+
+// identificador anónimo que cambia cada día: HMAC con una clave aleatoria en memoria que se renueva a diario
+// (a diferencia de un MD5 de la IP, no se puede revertir probando todas las IPs)
+let anonKey = null;
+let anonDay = null;
+function anonId(value) {
+	const day = new Date().toISOString().substring(0, 10);
+	if (day !== anonDay) {
+		anonKey = crypto.randomBytes(32);
+		anonDay = day;
+	}
+	return crypto.createHmac('sha256', anonKey).update(String(value)).digest('hex').substring(0, 32);
+}
+
 // Mustache sin escapado HTML: los valores ya llegan validados y escapados para su contexto
 const RAW_MUSTACHE = Object.freeze({ escape: value => String(value) });
 
@@ -219,5 +237,7 @@ module.exports = {
 	sqlColumnPath,
 	toNullProto,
 	safeEqual,
+	shortHash,
+	anonId,
 	RAW_MUSTACHE
 }

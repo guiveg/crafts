@@ -45,10 +45,6 @@ async function putResource(iri, objr, mel, api, qinfo) {
 	// obtengo las triplas para insertar en los endpoints que soporten SPARQL Update
 	const eit = getEndpointTriples(true, iri, objr, mel, api, objcache);
 	
-	// console.log("Triplas borrar:");
-	// console.log(edt);
-	// console.log("Triplas insertar:");
-	// console.log(eit);	
 	
 	// inicializo objeto a devolver
 	const resp = {
@@ -212,24 +208,9 @@ async function patchResource(iri, patch, mel, api, qinfo) {
 		}
 	}	
 
-	/* for (const req of requests) {
-		for (const epid in req.edt) {
-			if (req.edt[epid].length > 0) { 
-				console.log(`Triplas borrar endpoint "${epid}":`);
-				console.log(req.edt[epid]);
-			}
-		}
-		for (const epid in req.eit) {
-			if (req.eit[epid].length > 0) { 
-				console.log(`Triplas insertar endpoint "${epid}":`);
-				console.log(req.eit[epid]);
-			}
-		}
-	}*/
 	
 	// resuelvo las inserciones / modificaciones en el orden pedido
 	for (let i=0; i<requests.length; i++) {
-		//console.log("PATCH #"+i);
 		const request = requests[i];
 		// hago los delete correspondientes
 		for (const epid in request.edt) {
@@ -301,11 +282,9 @@ function applyPatch(iri, objr, pe, mel, api, objcache) {
 	const subel = melext.types.find(el => el.label === key) ??
 		melext.props.find(el => el.label === key);
 	
-	//console.log("\nDatos básicos path:\n - path: " + pe.path + "\n - op: " + pe.op);
 		
 	// si no existe el miembro en el objeto...
 	if (objr[key] == null) {
-		//console.log("Operación sobre miembro inexistente en " + key); //
 	
 		if (pe.op !== 'add'|| ind != null) {
 			// error en la petición
@@ -321,7 +300,6 @@ function applyPatch(iri, objr, pe, mel, api, objcache) {
 	} else { // existe el miembro		
 		// si el path no es un array...
 		if (ind == null) {
-			// console.log("Operación sobre miembro " + key);
 		
 			// obtengo las triplas de borrado (común)		
 			getSubelementEndpointTriples(resp.edt, false, iri, objr, subel, api, objcache);
@@ -335,7 +313,6 @@ function applyPatch(iri, objr, pe, mel, api, objcache) {
 				getSubelementEndpointTriples(resp.eit, true, iri, objr, subel, api, objcache);
 			}
 		} else { // el path es un array => operación sobre un elemento de una colección
-			// console.log("Operación sobre elemento de array en " + key + "[" + ind + "]");		
 			
 			// convierto en array si es necesario
 			if (!Array.isArray(objr[key]))

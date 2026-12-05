@@ -24,20 +24,15 @@
     "p-limit": "^7.3.3",
     "response-time": "^2.3.4",
     "safe-regex2": "^5.1.2",
-    "swagger-jsdoc": "^6.3.0",
     "swagger-ui-express": "^5.0.1",
     "undici": "^8.14.1",
     "uuid": "^14.0.2",
     "winston": "^3.19.0",
-    "winston-daily-rotate-file": "^5.0.0"
+    "winston-daily-rotate-file": "^5.0.0",
+    "yaml": "^2.9.1"
   },
   "allowScripts": {
     "@scarf/scarf@1.4.0": true
-  },
-  "overrides": {
-    "swagger-jsdoc": {
-      "glob": "^14.0.7"
-    }
   },
   "engines": {
     "node": ">=26"

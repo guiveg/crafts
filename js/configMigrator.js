@@ -2,7 +2,7 @@
 // - endpoints sin "type": pasan a "sparql"
 // - joins con el formato v2 (source, inputRegex, inputRegexGroup, inputTransform):
 //   pasan a "input" con "source" y "transforms"
-// Se usa al cargar las APIs (apiManager.init) y desde scripts/migrate-apis.js
+// Se usa al cargar las APIs (apiRegistry.loadAll) y desde scripts/migrate-apis.js
 
 function migrateJoin(join, notes, where) {
 	if (join.input != null)

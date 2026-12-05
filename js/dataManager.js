@@ -71,7 +71,6 @@ function cleanAPICache(apiId, onlyQT) {
 		return;
 	if (!cacheModelIndex[apiId] && !cacheQtempsIndex[apiId])
 	    return;
-	//console.log(`Cleaning cache for API ${apiId}`);
 	const start = Date.now();
 	let ne = 0;
 	let nq = 0;
@@ -340,124 +339,6 @@ function formatResource(iri, mel, api, writeonlytoo = false) {
 }
 
 
-/* TODO: previo
-function formatResource(iri, mel, api, writeonlytoo) {
-	// recupero recurso de la caché
-	const getOptions = api.config.options?.cache?.resourceSliding == null 
-		? {}
-		: { updateAgeOnGet: api.config.options.cache.resourceSliding };
-	const key = `${api.config.apiId}|${mel.id}|${iri}`;
-	const ent = cache.get(key, getOptions);
-	if (!ent)
-		return null;
-
-	// preparo objeto a devolver
-	const obj = { iri: iri };	
-	
-	// 2021-11-05 trabajo aquí con melext para manejar bien las herencias
-	const melext = getExtendedMel(api, mel);
-	
-	// ajuste de colapsar arrays singleton
-	const singletonArrays =	api.config.options?.singletonArrays ?? config.defaultOptions.singletonArrays;
-	const collapse = singletonArrays === "collapse";
-	
-	// itero sobre todos los elementos sin distinción
-	for (const collection of [melext.types, melext.props, melext.joins]) {
-		for (const item of collection) {
-			// incluyo según writeonlytoo (global) o por elemento
-			if (writeonlytoo || !item.writeonly) {
-				//console.log(` -> reading value for key "${item.label}"`);
-				// siempre existirá ent[item.label] salvo en un caso muy raro:
-				// propiedad writeonly no recuperada que se pide formatear luego
-				if ( ent[item.label] && ent[item.label].length > 0 ) { // incluyo sólo si hay algo
-					// si no hay targetId y embed, me quedo simplemente con la lista
-					if (item.targetId == null || !item.embed)
-						obj[item.label] = [...ent[item.label]];
-					else {	// construyo la lista de elementos a incluir
-						obj[item.label] = [];
-						const evmel = api.modelById[item.targetId];
-						for (const eviri of ent[item.label]) {
-							const evobj = formatResource(eviri, evmel, api, writeonlytoo);
-							if (evobj != null)
-								obj[item.label].push(evobj);
-							else // no existe el recurso destino, simplemente preparo un objeto con la iri
-								obj[item.label].push( { "iri": eviri} );
-						}			
-					}
-					// tratamiento de singletonArrays según la API
-					// refinamiento: si el resultado es una lista con un objeto, quito la lista y me quedo con el objeto
-					if (collapse) {
-						if (obj[item.label].length === 1)
-							obj[item.label] = obj[item.label][0];
-					}
-				}
-			}
-		}
-	}
-	
-	// 2026-11: especial para extractors
-	// se podría incluir con cierta dificultad en lo anterior, pero de momento ad hoc
-	for (const item of melext.extractors) {
-		if (item.container && ent[item.container]?.length > 0) {
-			obj[item.container] = [...ent[item.container]];
-			// trato el embed en el container
-			for (const label of item.labels) {
-				let targel = null;
-				if (item.targets)
-					targel = item.targets.find( tel => tel.label === label );
-				if (targel == null || !targel.embed)
-					continue;
-				// hay que hacer el embedding fila a fila
-				const evmel = api.modelById[targel.targetId];
-				for (const row of obj[item.container]) {
-					if (row[label] == null)
-						continue;
-					// si existe el objeto, lo sustituyo
-					const evobj = formatResource(row[label], evmel, api, writeonlytoo);
-					if (evobj != null)
-						row[label] = evobj;
-				}
-			}
-			// tratamiento de singletonArrays según la API
-			// refinamiento: si el resultado es una lista con un objeto, quito la lista y me quedo con el objeto
-			if (collapse) {
-				if (obj[item.container].length === 1)
-					obj[item.container] = obj[item.container][0];
-			}
-		}
-		else {
-			for (const label of item.labels) {
-				if ( ent[label] && ent[label].length > 0 ) { // incluyo sólo si hay algo
-					let targel = null;
-					if (item.targets)
-						targel = item.targets.find( tel => tel.label === label );
-					// si no hay targetId y embed, me quedo simplemente con la lista
-					if (targel == null || !targel.embed)
-						obj[label] = [...ent[label]];
-					else {	// construyo la lista de elementos a incluir
-						obj[label] = [];
-						const evmel = api.modelById[targel.targetId];
-						for (const eviri of ent[label]) {
-							const evobj = formatResource(eviri, evmel, api, writeonlytoo);
-							if (evobj != null)
-								obj[label].push(evobj);
-							else // no existe el recurso destino, simplemente preparo un objeto con la iri
-								obj[label].push( { "iri": eviri} );
-						}			
-					}
-					// tratamiento de singletonArrays según la API
-					// refinamiento: si el resultado es una lista con un objeto, quito la lista y me quedo con el objeto
-					if (collapse) {
-						if (obj[label].length === 1)
-							obj[label] = obj[label][0];
-					}
-				}
-			}		
-		}
-	}
-	
-	return obj;
-}*/
 
 
 // extracción resourcePage
@@ -654,77 +535,6 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo) {
 	}
 	
 	
-	/* TODO previo
-	
-	// proceso los retargets si hay targetId y embed para cada tipo/prop
-	// (en principio sólo pueden ser IRIs por la restricción de type === "uri" con targetId)
-	// intento combinar los retargets si es posible
-	const remels = Object.create(null);
-	const retargets = Object.create(null);
-	const candels = []; // los types/props a evaluar
-	// extraigo los candels y remels
-	// y aprovecho para inicializar los retargets
-	for (const collection of [types, props, melext.joins]) {
-		for (const candel of collection) {
-			if (candel.targetId != null && candel.embed) {
-				candels.push(candel);
-				remels[candel.targetId] ??= api.modelById[candel.targetId];
-				retargets[candel.targetId] ??= [];
-			}
-		}
-	}
-	
-	// nov-26: retargets de los transforms
-	for (const ext of melext.extractors) {
-		if (ext.targets == null)
-			continue;
-		for (const targel of ext.targets) {
-			if (!targel.embed)
-				continue;
-			// incluyo, con una modificación por el container de los webs
-			const candel = {
-				...targel,
-				container: ext.container			
-			};
-			candels.push(candel);
-			remels[candel.targetId] ??= api.modelById[candel.targetId];
-			retargets[candel.targetId] ??= [];
-		}
-	}
-	
-	// itero sobre cada entidad y luego sobre los candels
-	for (const iri of iris) {
-		const ent = cache.get(keypref + iri, getOptions);
-		if (!ent || ent.__building)
-			continue;		
-		// tenemos entidad, vamos sobre cada candel para incluir los retargets
-		for (const candel of candels) {
-			//if (ent[candel.label]?.length > 0)
-			//	retargets[candel.targetId].push(...ent[candel.label]);
-			// rehecho por el container
-			if (!candel.container) {
-				if (ent[candel.label]?.length > 0)
-					retargets[candel.targetId].push(...ent[candel.label]);			
-			}
-			else {
-				if (ent[candel.container]?.length > 0) {
-					for (const subel of ent[candel.container]) {
-						if (subel[candel.label] != null)
-							retargets[candel.targetId].push(subel[candel.label]);	
-					}
-				}
-			}
-		}
-	}
-	
-	// pido ahora la extracción de retargets
-	const promesasRetargets = [];
-	for (const reid in retargets) {
-		if (retargets[reid].length > 0) {
-			const reiris = [ ...new Set(retargets[reid]) ];
-			promesasRetargets.push( extractResources(reiris, remels[reid], api, qinfo, writeonlytoo) );
-		}
-	}*/
 	
 	// espero a que terminen todas...
 	const respRetargets = await Promise.all(promesasRetargets);
@@ -1259,7 +1069,6 @@ async function processExtractors(iris, id, ext, api, qinfo) {
 	const ire = new RegExp(ext.iriRegex);
 	const rnames = getNamedGroupNames(ire);
 	
-	//console.log(rnames);
 	
 	// inicializo un mapa para cada eviri	
 	const mapaux = new Map();
@@ -1286,7 +1095,6 @@ async function processExtractors(iris, id, ext, api, qinfo) {
 		}
 	}
 	
-	//console.log(mapaux);
 	
 	// dic-26: la consulta se construye aquí, sin Mustache: identificadores entre comillas
 	// y valores validados según su tipo (antes un grupo de la IRI de tipo number se pegaba
