@@ -1,3 +1,7 @@
+// CRAFTS configuration template
+// Copy this file to data/config.js and edit it for your deployment:
+//   cp data/config.example.js data/config.js
+// data/config.js is ignored by git, so your credentials stay local.
 const config = {
 	// node server
 	port: 8888,
@@ -5,7 +9,6 @@ const config = {
 	// URI and location preparation
 	userPath: "users",
 	apisPath: "apis",
-	dumpsPath: "dumps",
 	dataPath: "data",
 	
 	// web server
@@ -13,9 +16,8 @@ const config = {
 	authority: "localhost:8888",
 	prepath: "",
 	
-	// users, api and dump lists
+	// users list
 	usersFile: "users.json",
-	listDumpFileEnding: "_dumpIndex.json",
 	
 	// lang
 	nolang: "nolang",
@@ -40,7 +42,7 @@ const config = {
  	   compactQueries: true,
        singletonArrays: "collapse",
        cache: {
-         maxSize: 1024 * 1024 * 512, // 512 MB
+         maxSize: 1024 * 1024 * 1024, // 1 GB
          ttl: 1000 * 60 * 60 * 24 * 3, // 3 days
 		 ttlAutopurge: true, // see lru-cache
 		 updateAgeOnGet: true // see lru-cache
@@ -63,12 +65,12 @@ const config = {
     	 	max: 100000
     	 }
        }
-	},
+	}
  	
- 	// google analytics (optional)
- 	gaMeasurementId: "YOURID",
- 	gaApiSecret: "YOURSECRET",
- 	gaURLbase: "https://www.google-analytics.com/mp/collect"
+ 	// google analytics (optional, uncomment to enable)
+ 	//, gaMeasurementId: "YOURID",
+ 	//gaApiSecret: "YOURSECRET",
+ 	//gaURLbase: "https://www.google-analytics.com/mp/collect"
 }
 
 module.exports = config

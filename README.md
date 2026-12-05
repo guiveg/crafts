@@ -4,6 +4,7 @@ CRAFTS (Configurable REST APIs For Triple Stores) is a configurable generator of
 CRAFTS allows knowledge engineers to configure REST APIs over multiple triple stores. 
 Web developers can then use a CRAFTS API to read and write Linked Open Data. 
 CRAFTS automatically handles the translation of API calls into SPARQL queries, delivering results in JSON format. 
+Since version 3, a CRAFTS API can also integrate tabular data files (CSV, JSON or Parquet) alongside SPARQL endpoints.
 The API of CRAFTS is uniform, domain-independent, and described with the OpenAPI specification. 
 
 
@@ -26,20 +27,51 @@ Key features
 * Read and write operations over RDF resources
 * Easy formulation of parametrized SPARQL queries
 * Access to multiple triple stores
+* "Files" endpoints: upload CSV, JSON or Parquet files and query them with [DuckDB](https://duckdb.org)
+* Integration of SPARQL and file data in the same resource model
+
+
+What's new in version 3
+==========
+* **Files endpoints.** Besides `sparql` endpoints, an API configuration can declare endpoints of type `files`. Files uploaded to such an endpoint are materialized as DuckDB tables, one per file.
+* **File management.** Files are created or replaced, listed, downloaded and deleted through the API:
+  * `GET /apis/{apiId}/{endpoint}/files` — list the files of an endpoint
+  * `GET /apis/{apiId}/{endpoint}/files/{alias}` — download a file
+  * `PUT /apis/{apiId}/{endpoint}/files/{alias}` — create or replace a file (`text/csv`, `application/json` or `application/vnd.apache.parquet`)
+  * `DELETE /apis/{apiId}/{endpoint}/files/{alias}` — delete a file
+* **Extractors over files.** Resource models can include extractors bound to a files endpoint. An extractor joins IRI parameters with file columns (`inputJoin`), maps columns to output variables (`output`), and applies the usual transforms and targets. CRAFTS translates it into SQL queries over DuckDB, so a single resource can combine data from SPARQL and file endpoints.
+* **Parametrized SQL queries.** Query templates over a files endpoint are written in SQL (DuckDB dialect) with Mustache parameters, just like SPARQL query templates.
+* **Graceful shutdown.** On `SIGTERM`/`SIGINT` the server stops accepting requests, waits for ongoing ones and closes the DuckDB instances.
+* **Removed:** dumps (`/apis/{apiId}/dumps`) are no longer supported.
+
+Files endpoints are read-only beyond whole-file replacement: row-level updates are not supported yet.
 
 
 Installation
 ==========
-CRAFTS is a Node.js web application. Edit the `data/config.js` file to parametrize your deployment (parameters are auto-descriptive).
+CRAFTS is a Node.js web application. Create your configuration file from the template and edit it to parametrize your deployment (parameters are auto-descriptive):
+
+```console
+$ cp data/config.example.js data/config.js
+```
 
 Assuming `npm` is installed, launching CRAFTS just requires the following two commands:
 
 ```console
-$ npm update
+$ npm install
 $ node app.js
 ```
 
+DuckDB databases are stored in the `duckdb/` directory, which is created automatically.
+
 Alternatively, you can just try a live version of CRAFTS on [https://crafts.gsic.uva.es](https://crafts.gsic.uva.es)
+
+
+Upgrading from version 2
+==========
+* `data/config.js` is no longer tracked by git. Before pulling version 3, back up your `data/config.js`; afterwards, compare it with `data/config.example.js`.
+* The `dumpsPath` and `listDumpFileEnding` configuration parameters are no longer used, and the `dumps/` directory can be removed.
+* Run `npm install` to get the new DuckDB dependency.
 
 
 Training
