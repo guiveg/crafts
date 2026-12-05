@@ -7,6 +7,7 @@ const crypto = require("node:crypto");
 const os = require("node:os");
 const { DuckDBInstance, DuckDBTypeId, StatementType } = require("@duckdb/node-api");
 const { RAW_MUSTACHE, quoteSqlIdentifier } = require('./util');
+const config = require('./config');
 
 
 const endpointPromises = new Map();
@@ -64,24 +65,95 @@ const DEFAULT_LIMITS = Object.freeze({
 });
 
 
-// INICIALIZACIÓN ENDPOINT
+// POOL DE INSTANCIAS
+// dic-26 (fase 1): los endpoints registrados (con sus límites) se separan de las instancias abiertas.
+// Una instancia se abre al usarla, cada uso la toma y la suelta, y las que llevan idleMs sin uso
+// se cierran (y se vuelven a abrir cuando hacen falta). Cerrar una instancia espera a que
+// terminen sus consultas y mutaciones en curso.
+const registeredEndpoints = new Map(); // clave -> { apiId, endpoint, limits }
+const openContexts = new Map(); // clave -> contexto abierto
+let sweeper = null;
+
+function startSweeper() {
+	if (sweeper != null)
+		return;
+	const idleMs = config.duckdbPool.idleMs;
+	sweeper = setInterval(() => {
+		const now = Date.now();
+		for (const [key, context] of openContexts) {
+			if (!context.closing && context.active === 0 && now - context.lastUsed > idleMs) {
+				closeContext(key, context)
+					.then(() => logger.debug({ endpoint: key, info: 'Idle DuckDB instance closed' }))
+					.catch(error => logger.warn({ endpoint: key, error: error.message, info: 'Could not close an idle DuckDB instance' }));
+			}
+		}
+	}, Math.max(1000, Math.min(60 * 1000, Math.floor(idleMs / 2))));
+	sweeper.unref();
+}
+
+// INICIALIZACIÓN ENDPOINT (registro y primera apertura, que crea la BD si no existe)
 // limits: { duckdbMemoryMB, duckdbThreads, queryTimeoutMs, maxQueryRows }
 async function initializeEndpoint(apiId, endpoint, limits) {
 	const endpointKey = getEndpointKey(apiId, endpoint);
-	let endpointPromise = endpointPromises.get(endpointKey);
-	if (!endpointPromise) {
-		endpointPromise = createEndpointContext(apiId, endpoint, { ...DEFAULT_LIMITS, ...(limits ?? {}) })
-			.catch(error => {
-				// Permite reintentar si la inicialización falla.
-				if (endpointPromises.get(endpointKey) === endpointPromise)
-					endpointPromises.delete(endpointKey);
-				throw error;
-			});
-		endpointPromises.set(endpointKey, endpointPromise);
+	registeredEndpoints.set(endpointKey, { apiId, endpoint, limits: { ...DEFAULT_LIMITS, ...(limits ?? {}) } });
+	startSweeper();
+	try {
+		await withEndpoint(apiId, endpoint, () => undefined);
+	} catch (error) {
+		registeredEndpoints.delete(endpointKey);
+		throw error;
 	}
-	await endpointPromise;
 	logger.info(`File endpoint "${endpointKey}" initialized`);
 }
+
+// toma una instancia (abriéndola si hace falta); hay que soltarla con release
+async function acquire(apiId, endpoint) {
+	const endpointKey = getEndpointKey(apiId, endpoint);
+	for (;;) {
+		const registration = registeredEndpoints.get(endpointKey);
+		if (registration == null)
+			throw new Error(`DuckDB endpoint "${apiId}:${endpoint}" has not been initialized`);
+		let endpointPromise = endpointPromises.get(endpointKey);
+		if (endpointPromise == null) {
+			endpointPromise = createEndpointContext(apiId, endpoint, registration.limits)
+				.then(context => {
+					openContexts.set(endpointKey, context);
+					return context;
+				})
+				.catch(error => {
+					// permite reintentar si la apertura falla
+					if (endpointPromises.get(endpointKey) === endpointPromise)
+						endpointPromises.delete(endpointKey);
+					throw error;
+				});
+			endpointPromises.set(endpointKey, endpointPromise);
+		}
+		const context = await endpointPromise;
+		if (context.closing) {
+			// se está cerrando (por inactividad o para reconfigurarla): espero y vuelvo a abrir
+			await context.closed;
+			continue;
+		}
+		context.active++;
+		context.lastUsed = Date.now();
+		return context;
+	}
+}
+function release(context) {
+	context.active--;
+	context.lastUsed = Date.now();
+	if (context.active === 0)
+		context.notifyIdle?.();
+}
+async function withEndpoint(apiId, endpoint, operation) {
+	const context = await acquire(apiId, endpoint);
+	try {
+		return await operation(context);
+	} finally {
+		release(context);
+	}
+}
+
 async function createEndpointContext(apiId, endpoint, limits) {
 	// obtengo paths
 	const apiDirectory = getApiDirectory(apiId);
@@ -97,7 +169,8 @@ async function createEndpointContext(apiId, endpoint, limits) {
 		instance.closeSync?.();
 		throw error;
 	}
-	// devuelvo el contexto (se quedará en el mapa)
+	let resolveClosed;
+	const closed = new Promise(resolve => resolveClosed = resolve);
 	return {
 		apiId,
 		endpoint,
@@ -105,9 +178,32 @@ async function createEndpointContext(apiId, endpoint, limits) {
 		instance,
 		limits,
 		closing: false,
+		closed,
+		resolveClosed,
+		active: 0,
+		lastUsed: Date.now(),
 		mutationPromise: Promise.resolve() // cola de mutaciones para la concurrencia
 	};
 }
+
+// cierra una instancia abierta cuando terminan sus usos en curso
+async function closeContext(endpointKey, context) {
+	if (context.closing)
+		return context.closed;
+	context.closing = true;
+	if (context.active > 0)
+		await new Promise(resolve => context.notifyIdle = resolve);
+	await context.mutationPromise;
+	try {
+		context.instance.closeSync?.();
+	} finally {
+		if (openContexts.get(endpointKey) === context)
+			openContexts.delete(endpointKey);
+		endpointPromises.delete(endpointKey);
+		context.resolveClosed();
+	}
+}
+
 // dic-26: aislamiento de la instancia (fase 0, S1)
 // las plantillas SQL las escribe quien publica la API, así que DuckDB no puede leer ni escribir
 // fuera de su base de datos y de la carpeta de intercambio, ni salir a la red, ni cargar extensiones;
@@ -162,49 +258,39 @@ async function initializeDatabase(instance) {
 		connection.closeSync();
 	}
 }
-async function getEndpointContext(apiId, endpoint) {
+// CIERRE DE UN ENDPOINT (sin borrar la BD ni el registro)
+async function closeEndpoint(apiId, endpoint) {
 	const endpointKey = getEndpointKey(apiId, endpoint);
 	const endpointPromise = endpointPromises.get(endpointKey);
 	if (endpointPromise == null)
-		throw new Error(`DuckDB endpoint "${apiId}:${endpoint}" has not been initialized`);
-	const context = await endpointPromise;
-    if (context.closing)
-        throw new Error(`DuckDB endpoint "${endpointKey}" is being closed`);
-	return context;
+		return false;
+	let context;
+	try {
+		context = await endpointPromise;
+	} catch {
+		endpointPromises.delete(endpointKey);
+		return false;
+	}
+	await closeContext(endpointKey, context);
+	return true;
 }
 
-
-// CIERRE DE UN ENDPOINT (sin borrar la BD)
-async function closeEndpoint(apiId, endpoint) {
-    const endpointKey = getEndpointKey(apiId, endpoint);
-    const endpointPromise = endpointPromises.get(endpointKey);
-    if (endpointPromise == null)
-        return false;
-    let context;
-    try {
-        context = await endpointPromise;
-    } catch {
-        endpointPromises.delete(endpointKey);
-        return false;
-    }
-    context.closing = true;
-    await context.mutationPromise;
-    context.instance.closeSync?.();
-    endpointPromises.delete(endpointKey);
-    return true;
-}
-
-// dic-26: reapertura con nuevos límites (cuotas cambiadas por root)
+// dic-26: nuevos límites (cuotas cambiadas por root); la instancia se reabre con ellos al usarla
 async function reconfigureEndpoint(apiId, endpoint, limits) {
+	const endpointKey = getEndpointKey(apiId, endpoint);
+	const registration = registeredEndpoints.get(endpointKey);
+	if (registration == null)
+		return initializeEndpoint(apiId, endpoint, limits);
+	registration.limits = { ...DEFAULT_LIMITS, ...(limits ?? {}) };
 	await closeEndpoint(apiId, endpoint);
-	await initializeEndpoint(apiId, endpoint, limits);
 }
 
 
 // BORRADO ENDPOINT
 async function removeEndpoint(apiId, endpoint) {
     const databasePath = getDatabasePath(apiId, endpoint);
-    const closed = await closeEndpoint(apiId, endpoint);
+    const registered = registeredEndpoints.delete(getEndpointKey(apiId, endpoint));
+    const closed = await closeEndpoint(apiId, endpoint) || registered;
     await removeDatabaseFiles(databasePath);
     if (closed)
         logger.info(`File endpoint "${getEndpointKey(apiId, endpoint)}" removed`);
@@ -283,7 +369,6 @@ function getFormatByName(formatName) {
 // SUBIDA FICHERO
 async function putFile(apiId, endpoint, alias, representation, mediaType) {
 	validateAlias(alias);
-	const context = await getEndpointContext(apiId, endpoint);
 	// dic-26 (fase 1): la representación puede ser un Buffer o un fichero ya recibido en disco
 	// ({ path, size }, creado con createUploadTarget dentro del directorio aislado)
 	const isUpload = representation != null && typeof representation.path === 'string';
@@ -301,13 +386,13 @@ async function putFile(apiId, endpoint, alias, representation, mediaType) {
 	const readExpression = readExpressions[format.name];
 	if (readExpression == null)
 		throw new TypeError(`Unsupported media type in duckdbManager: "${mediaType}"`);
-	return enqueueMutation(context,
+	return withEndpoint(apiId, endpoint, context => enqueueMutation(context,
 		() => putTabularFile(context, alias, representation, {
 			mediaType: format.mediaType,
 			extension: format.extension,
 			readExpression
 		})
-	);
+	));
 }
 // dic-26 (fase 1): destino de una subida dentro del directorio aislado (DuckDB sólo puede leer ahí)
 async function createUploadTarget(mediaType) {
@@ -324,12 +409,9 @@ class InvalidFileContentError extends Error {
 		this.name = "InvalidFileContentError";
 	}
 }
+// las mutaciones de un endpoint van en cola; quien encola tiene la instancia tomada (withEndpoint),
+// así que no se cierra hasta que termine
 function enqueueMutation(context, operation) {
-	if (context.closing) {
-        return Promise.reject(
-            new Error(`DuckDB endpoint "${getEndpointKey(context.apiId, context.endpoint)}" is being closed`)
-        );
-    }
 	const result = context.mutationPromise.then(operation);
 	context.mutationPromise = result.catch(() => undefined);
 	return result;
@@ -552,18 +634,19 @@ function normalizeTimestamp(value) {
 
 // LISTAR FICHEROS
 async function listFiles(apiId, endpoint) {
-	const context = await getEndpointContext(apiId, endpoint);
-	const connection = await context.instance.connect();
-	try {
-		const reader = await connection.runAndReadAll(`
-			SELECT ${FILE_METADATA_COLUMNS}
-			FROM endpoint_files
-			ORDER BY alias
-		`);
-		return reader.getRowObjects().map(row => normalizeFileMetadata(row));
-	} finally {
-		connection.closeSync();
-	}
+	return withEndpoint(apiId, endpoint, async context => {
+		const connection = await context.instance.connect();
+		try {
+			const reader = await connection.runAndReadAll(`
+				SELECT ${FILE_METADATA_COLUMNS}
+				FROM endpoint_files
+				ORDER BY alias
+			`);
+			return reader.getRowObjects().map(row => normalizeFileMetadata(row));
+		} finally {
+			connection.closeSync();
+		}
+	});
 }
 
 // dic-26: espacio ocupado por los ficheros de un endpoint (para las cuotas)
@@ -575,11 +658,10 @@ async function getUsedBytes(apiId, endpoint) {
 // RECUPERAR FICHERO
 async function getFile(apiId, endpoint, alias, outputFormatName) {
     validateAlias(alias);
-    const context = await getEndpointContext(apiId, endpoint);
-    return enqueueMutation(
+    return withEndpoint(apiId, endpoint, context => enqueueMutation(
         context,
         () => exportFile(context, alias, outputFormatName)
-    );
+    ));
 }
 async function exportFile(context, alias, outputFormatName) {
     const connection = await context.instance.connect();
@@ -661,9 +743,8 @@ async function exportTable(connection, alias, format, filePath) {
 // BORRADO FICHERO
 async function deleteFile(apiId, endpoint, alias) {
 	validateAlias(alias);
-	const context = await getEndpointContext(apiId, endpoint);
 	// encolo la petición
-	return enqueueMutation(context, async () => {
+	return withEndpoint(apiId, endpoint, context => enqueueMutation(context, async () => {
 		const connection = await context.instance.connect();
 		let transactionStarted = false;
 		try {
@@ -701,7 +782,7 @@ async function deleteFile(apiId, endpoint, alias) {
 		} finally {
 			connection.closeSync();
 		}
-	});
+	}));
 }
 
 
@@ -746,8 +827,10 @@ function translateQueryError(error, alias) {
 // - sólo se admite una sentencia SELECT
 // - como mucho maxQueryRows filas (si hay más, error) y queryTimeoutMs de tiempo
 // - los valores se devuelven convertidos a tipos JSON
-async function executeQuery(apiId, endpoint, sql, { params, alias } = {}) {
-	const context = await getEndpointContext(apiId, endpoint);
+async function executeQuery(apiId, endpoint, sql, options = {}) {
+	return withEndpoint(apiId, endpoint, context => runQuery(context, sql, options));
+}
+async function runQuery(context, sql, { params, alias } = {}) {
 	const { queryTimeoutMs, maxQueryRows } = context.limits;
 	const connection = await context.instance.connect();
 	let timer;
@@ -943,32 +1026,30 @@ function formatBoolean(value) {
 
 // CIERRE ORDENADO
 async function closeAll() {
-    const entries = Array.from(endpointPromises.entries());
-    for (const [, endpointPromise] of entries) {
-        try {
-            const context = await endpointPromise;
-            context.closing = true;
-        } catch {
-            // El error se recogerá en Promise.allSettled.
-        }
-    }
-    const results = await Promise.allSettled(
-        entries.map(async ([, endpointPromise]) => {
-            const context = await endpointPromise;
-            await context.mutationPromise;
-            context.instance.closeSync?.();
-        })
-    );
-    endpointPromises.clear();
-    const errors = results
-        .filter(result => result.status === "rejected")
-        .map(result => result.reason);
-    if (errors.length > 0) {
-        throw new AggregateError(
-            errors,
-            "One or more DuckDB endpoints could not be closed"
-        );
-    }
+	if (sweeper != null) {
+		clearInterval(sweeper);
+		sweeper = null;
+	}
+	const entries = Array.from(endpointPromises.entries());
+	const results = await Promise.allSettled(entries.map(async ([key, endpointPromise]) => {
+		const context = await endpointPromise;
+		await closeContext(key, context);
+	}));
+	endpointPromises.clear();
+	openContexts.clear();
+	const errors = results
+		.filter(result => result.status === "rejected")
+		.map(result => result.reason);
+	if (errors.length > 0)
+		throw new AggregateError(errors, "One or more DuckDB endpoints could not be closed");
+}
+
+// dic-26 (fase 1): estado del pool (para pruebas y diagnóstico)
+function poolStatus() {
+	return {
+		registered: registeredEndpoints.size,
+		open: [...openContexts.values()].map(c => ({ endpoint: getEndpointKey(c.apiId, c.endpoint), active: c.active, idleMs: Date.now() - c.lastUsed }))
+	};
 }
 
 module.exports = {
@@ -987,5 +1068,6 @@ module.exports = {
 	validateAlias,
 	InvalidFileContentError,
 	FileQueryError,
-	closeAll
+	closeAll,
+	poolStatus
 }
