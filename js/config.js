@@ -34,4 +34,23 @@ config.defaultQuotas = { ...DEFAULT_QUOTAS, ...(config.defaultQuotas ?? {}) };
 config.rootLimits = { ...ROOT_LIMITS, ...(config.rootLimits ?? {}) };
 config.defaultOptions.endpoints.timeoutMs ??= 60 * 1000;
 
+// dic-26 (fase 1)
+// proxy inverso en el que se confía para X-Forwarded-For (IP, lista de IPs o false)
+config.trustProxy ??= false;
+// validación de las respuestas contra la especificación OpenAPI (cara con respuestas grandes)
+config.validateResponses ??= process.env.NODE_ENV !== 'production';
+// máximo de IRIs en una llamada a /resources
+config.maxIrisPerRequest ??= 300;
+// tamaño máximo absoluto de una subida de fichero (las cuotas de cada usuario van aparte)
+config.maxUploadBytes ??= 2 * 1024 * 1024 * 1024;
+// límites por IP de registro, activación y autenticaciones fallidas (null desactiva cada uno)
+const DEFAULT_RATE_LIMITS = {
+	registration: { windowMs: 60 * 60 * 1000, limit: 10 },
+	activation: { windowMs: 15 * 60 * 1000, limit: 30 },
+	failedAuth: { windowMs: 15 * 60 * 1000, limit: 30 }
+};
+config.rateLimits = { ...DEFAULT_RATE_LIMITS, ...(config.rateLimits ?? {}) };
+// pool de instancias DuckDB: las que no se usan en idleMs se cierran (y se reabren al pedirlas)
+config.duckdbPool = { idleMs: 10 * 60 * 1000, ...(config.duckdbPool ?? {}) };
+
 module.exports = config;

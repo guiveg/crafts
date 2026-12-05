@@ -5,6 +5,7 @@ const nodemailer = require('nodemailer');
 
 const config = require('../config');
 const logger = require('../logger');
+const util = require('../util');
 const userStore = require('../userStore');
 const apiRegistry = require('../apiRegistry');
 const { HttpError, route } = require('../http/errors');
@@ -41,6 +42,8 @@ router.post('/users', route('User creation error', async (req, res) => {
 	userInfo.created = new Date().toISOString();
 	userInfo.apis = Object.create(null);
 	userInfo.activationKey = uuidv4();
+	// dic-26 (fase 1): sólo se guarda el hash de la contraseña
+	userInfo.password = await util.hashPassword(userInfo.password);
 
 	const loc = config.prepath + '/' + config.userPath + '/' + userInfo.login;
 	const url = config.scheme + '://' + config.authority + loc;
@@ -104,7 +107,7 @@ router.put('/users/:login', requireSelfOrRoot, route('User update error', async 
 	if (userInfo.login !== login)
 		throw new HttpError(400, 'Bad request. The login in the path is not the same as the one in the body request');
 	checkPassword(userInfo.password);
-	user.password = userInfo.password;
+	await userStore.setPassword(login, userInfo.password);
 	user.firstName = userInfo.firstName;
 	user.lastName = userInfo.lastName;
 	user.email = userInfo.email;
