@@ -41,15 +41,34 @@ function sendAnalytics(clientId, params) {
 	});
 }
 
-function clientIp(req) {
+// la IP se toma al llegar la petición: al responder, el socket puede estar ya cerrado
+function captureIp(req, res, next) {
 	if (!warnedForwarded && !req.app.get('trust proxy') && req.headers['x-forwarded-for'] != null) {
 		warnedForwarded = true;
 		logger.warn('Requests arrive with X-Forwarded-For but "trustProxy" is not configured: the client IP will be the proxy\'s');
 	}
-	return req.ip?.replace(/^::ffff:/, '');
+	try {
+		req.clientIp = req.ip?.replace(/^::ffff:/, '');
+	} catch {
+		req.clientIp = undefined;
+	}
+	next();
 }
 
-const middleware = responseTime((req, res, time) => {
+// el registro nunca debe romper una respuesta
+const logResponse = responseTime((req, res, time) => {
+	try {
+		logRequest(req, res, time);
+	} catch (error) {
+		try {
+			logger.error({ error: error.message, info: 'Could not log a request' });
+		} catch { /* nada más que hacer */ }
+	}
+});
+
+const middleware = [captureIp, logResponse];
+
+function logRequest(req, res, time) {
 	if (req.path === '/favicon.ico')
 		return;
 	const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
@@ -65,7 +84,7 @@ const middleware = responseTime((req, res, time) => {
 		logmess.user = req.login;
 	if (req.token != null)
 		logmess.token = util.shortHash(req.token);
-	const ip = clientIp(req);
+	const ip = req.clientIp;
 	if (ip != null)
 		logmess.clientIP = ip;
 	if (res.errorMessage != null)
@@ -119,6 +138,6 @@ const middleware = responseTime((req, res, time) => {
 	if (logmess.deletedTriples != null)
 		evdata.deleted_triples = logmess.deletedTriples;
 	sendAnalytics(ida, evdata);
-});
+}
 
 module.exports = { middleware };

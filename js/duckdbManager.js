@@ -284,9 +284,12 @@ function getFormatByName(formatName) {
 async function putFile(apiId, endpoint, alias, representation, mediaType) {
 	validateAlias(alias);
 	const context = await getEndpointContext(apiId, endpoint);
-	if (!Buffer.isBuffer(representation))
-		throw new TypeError("File representation must be a Buffer");
-	if (representation.length === 0)
+	// dic-26 (fase 1): la representación puede ser un Buffer o un fichero ya recibido en disco
+	// ({ path, size }, creado con createUploadTarget dentro del directorio aislado)
+	const isUpload = representation != null && typeof representation.path === 'string';
+	if (!Buffer.isBuffer(representation) && !isUpload)
+		throw new TypeError("File representation must be a Buffer or an uploaded file");
+	if ((isUpload ? representation.size : representation.length) === 0)
 		throw new InvalidFileContentError("The file representation cannot be empty");
 
 	const format = getFormatByMediaType(mediaType);
@@ -305,6 +308,15 @@ async function putFile(apiId, endpoint, alias, representation, mediaType) {
 			readExpression
 		})
 	);
+}
+// dic-26 (fase 1): destino de una subida dentro del directorio aislado (DuckDB sólo puede leer ahí)
+async function createUploadTarget(mediaType) {
+	const format = getFormatByMediaType(mediaType);
+	const directory = await fs.mkdtemp(path.join(SANDBOX_DIRECTORY, "upload-"));
+	return {
+		path: path.join(directory, `upload.${format.extension}`),
+		cleanup: () => fs.rm(directory, { recursive: true, force: true })
+	};
 }
 class InvalidFileContentError extends Error {
 	constructor(message, options) {
@@ -333,9 +345,17 @@ async function putTabularFile(context, alias, representation,
     let transactionStarted = false;
 
 	try {
-		temporaryDirectory = await fs.mkdtemp(path.join(SANDBOX_DIRECTORY, "upload-"));
-        const temporaryPath = path.join(temporaryDirectory, `upload.${extension}`);
-        await fs.writeFile(temporaryPath, representation);
+		let temporaryPath;
+		if (Buffer.isBuffer(representation)) {
+			temporaryDirectory = await fs.mkdtemp(path.join(SANDBOX_DIRECTORY, "upload-"));
+			temporaryPath = path.join(temporaryDirectory, `upload.${extension}`);
+			await fs.writeFile(temporaryPath, representation);
+		}
+		else {
+			// fichero recibido en disco: DuckDB elige el lector por la extensión indicada
+			temporaryPath = representation.path;
+		}
+		const uploadedSize = Buffer.isBuffer(representation) ? representation.length : representation.size;
 
 		// si el fichero existe, conserva su identidad
 		const existingFile = await findFileMetadata(connection, alias);
@@ -370,7 +390,7 @@ async function putTabularFile(context, alias, representation,
 			fileId,
 			alias,
 			mediaType,
-			uploadedSize: representation.length,
+			uploadedSize,
 			rowCount
 		});
 
@@ -957,6 +977,7 @@ module.exports = {
 	removeEndpoint,
 	deleteAPI,
 	putFile,
+	createUploadTarget,
 	listFiles,
 	getUsedBytes,
 	getFile,

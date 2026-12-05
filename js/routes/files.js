@@ -9,6 +9,7 @@ const dataManager = require('../dataManager');
 const duckdbManager = require('../duckdbManager');
 const { HttpError, route, sendError } = require('../http/errors');
 const { requireReadAccess, requireWriteAccess, loadApi, loadFilesEndpoint } = require('../http/access');
+const upload = require('../http/upload');
 
 const router = express.Router();
 const FILES = '/apis/:apiId/:endpoint/files';
@@ -54,51 +55,49 @@ router.get(`${FILES}/:alias`, requireReadAccess, loadApi, loadFilesEndpoint, rou
 	}
 }));
 
-function isFileableJson(value) {
-	return Array.isArray(value) && value.length > 0 && value.every(item =>
-		item !== null && typeof item === 'object' && !Array.isArray(item) && Object.keys(item).length > 0);
-}
+const MEDIA_TYPES = new Set(['text/csv', 'application/json', 'application/vnd.apache.parquet']);
 
 // CREACIÓN O REEMPLAZO
+// dic-26 (fase 1): el cuerpo no pasa por los parsers; se recibe en flujo a un temporal tras comprobar
+// credenciales, permisos y cuotas (con Content-Length, antes de leer nada, y al terminar)
 router.put(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint, route('File upload error', async (req, res) => {
 	const { apiId, endpoint, alias } = req.params;
-	// representación del fichero según el tipo de contenido
 	const mediaType = req.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-	let representation;
-	switch (mediaType) {
-		case 'text/csv':
-		case 'application/vnd.apache.parquet':
-			if (!Buffer.isBuffer(req.body))
-				throw new HttpError(400, `The ${mediaType === 'text/csv' ? 'CSV' : 'Parquet'} body could not be read`);
-			representation = req.body;
-			break;
-		case 'application/json':
-			if (!isFileableJson(req.body))
-				throw new HttpError(422, 'JSON must be a non-empty array of objects');
-			representation = Buffer.from(JSON.stringify(req.body), 'utf8');
-			break;
-		default:
-			throw new HttpError(415, `Unsupported media type: "${mediaType ?? 'unspecified'}"`);
-	}
+	if (!MEDIA_TYPES.has(mediaType))
+		throw new HttpError(415, `Unsupported media type: "${mediaType ?? 'unspecified'}"`);
 
-	// cuotas de ficheros del propietario (tamaño de la subida y espacio total)
+	// tamaño máximo: el absoluto del servicio y, si el dueño tiene cuotas, la suya
 	const owner = userStore.ownerOf(apiId);
 	const quotas = userStore.getQuotas(owner);
-	if (quotas != null) {
-		if (representation.length > quotas.maxUploadBytes)
-			throw new HttpError(413, `Quota exceeded: uploads are limited to ${quotas.maxUploadBytes} bytes`);
+	const maxBytes = Math.min(config.maxUploadBytes, quotas?.maxUploadBytes ?? Infinity);
+	const checkTotal = async size => {
+		if (quotas == null)
+			return;
 		const used = await apiRegistry.usedBytes(owner, { apiId, endpoint, alias });
-		if (used + representation.length > quotas.maxFilesBytes)
-			throw new HttpError(413, `Quota exceeded: the files of this user would take ${used + representation.length} bytes (limit ${quotas.maxFilesBytes})`);
+		if (used + size > quotas.maxFilesBytes)
+			throw new HttpError(413, `Quota exceeded: the files of this user would take ${used + size} bytes (limit ${quotas.maxFilesBytes})`);
+	};
+	const declared = upload.declaredLength(req);
+	if (declared != null) {
+		if (declared > maxBytes)
+			throw new HttpError(413, `Quota exceeded: uploads are limited to ${maxBytes} bytes`);
+		await checkTotal(declared);
 	}
 
+	const target = await duckdbManager.createUploadTarget(mediaType);
 	let result;
 	try {
-		result = await duckdbManager.putFile(apiId, endpoint, alias, representation, mediaType);
+		const size = await upload.receiveToFile(req, target.path, maxBytes);
+		await checkTotal(size);
+		if (size > 0 && mediaType === 'application/json' && !await upload.looksLikeJsonRecords(target.path))
+			throw new HttpError(422, 'JSON must be a non-empty array of objects');
+		result = await duckdbManager.putFile(apiId, endpoint, alias, { path: target.path, size }, mediaType);
 	} catch (error) {
 		if (error instanceof duckdbManager.InvalidFileContentError)
 			throw new HttpError(422, error.message);
 		throw error;
+	} finally {
+		await target.cleanup().catch(error => logger.warn({ error: error.message, info: 'Could not remove an upload' }));
 	}
 	dataManager.cleanAPICache(apiId);
 	const location = `${config.prepath}/${config.apisPath}/${apiId}/${endpoint}/files/${alias}`;
