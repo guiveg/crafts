@@ -55,7 +55,7 @@ CRAFTS is a Node.js web application. Create your configuration file from the tem
 $ cp data/config.example.js data/config.js
 ```
 
-Assuming `npm` is installed, launching CRAFTS just requires the following two commands:
+CRAFTS requires Node.js 26 or later. Assuming `npm` is installed, launching CRAFTS just requires the following two commands:
 
 ```console
 $ npm install

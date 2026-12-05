@@ -1,12 +1,13 @@
 const swaggerJsdoc = require('swagger-jsdoc');
 const config = require('../data/config');
+const { version } = require('../package.json');
 
 const options = {
 	swaggerDefinition: {
 		openapi: '3.0.0',
 		info: {
 			title: 'Configurable RESTful APIs For Triple Stores',
-			version: '2.0.0',
+			version: version,
 			license: {
 				name: "Apache 2.0",
 				url: "http://www.apache.org/licenses/LICENSE-2.0",
