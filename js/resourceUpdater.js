@@ -1,4 +1,5 @@
-const config = require('../data/config');
+const config = require('./config');
+const util = require('./util');
 const dataManager = require('./dataManager');
 
 // 31-3-23 detectado un problema con la caché en las actualizaciones
@@ -420,97 +421,96 @@ function getUpdateOperation(esInsert, triples) {
 }
 
 
+// dic-26: serialización segura de los términos (fase 0, S4 y F2)
+// - las IRIs se validan (antes una IRI con ">" o una etiqueta de idioma manipulada permitían
+//   inyectar operaciones SPARQL Update, incluido DROP ALL)
+// - los literales se escapan como cadenas SPARQL
+// - sólo las cadenas ISO 8601 completas pasan a xsd:dateTime (antes cualquier texto que
+//   Date.parse aceptara, como "Roble 2", se guardaba como fecha)
+const XSD = 'http://www.w3.org/2001/XMLSchema#';
+function iriTerm(iri) {
+	if (!util.isValidIri(iri, config.maxIriLength)) {
+		const err = new Error(`Invalid IRI in resource data: ${JSON.stringify(String(iri)).slice(0, 200)}`);
+		err.status = 400;
+		throw err;
+	}
+	return `<${iri}>`;
+}
+function literalTerm(valor) {
+	if (typeof valor === "object" && valor != null) { // string con language tag
+		const mikey = Object.keys(valor)[0];
+		const mivalue = valor[mikey];
+		if (typeof mivalue !== "string" && typeof mivalue !== "number" && typeof mivalue !== "boolean") {
+			const err = new Error('Invalid language-tagged literal in resource data');
+			err.status = 400;
+			throw err;
+		}
+		if (mikey === config.nolang)
+			return util.sparqlLiteral(mivalue);
+		if (!util.isValidLangTag(mikey)) {
+			const err = new Error(`Invalid language tag in resource data: ${JSON.stringify(mikey).slice(0, 50)}`);
+			err.status = 400;
+			throw err;
+		}
+		return util.sparqlLiteral(mivalue, { lang: mikey });
+	}
+	if (typeof valor === "boolean")
+		return util.sparqlLiteral(valor ? "true" : "false", { datatype: XSD + "boolean" });
+	if (typeof valor === "number") {
+		if (!Number.isFinite(valor)) {
+			const err = new Error('Invalid number in resource data');
+			err.status = 400;
+			throw err;
+		}
+		// mismo tipo que tenía el número escrito tal cual en la v2 (entero, decimal o double si hay exponente)
+		const text = String(valor);
+		const datatype = Number.isInteger(valor) && !/e/i.test(text) ? "integer"
+			: /e/i.test(text) ? "double" : "decimal";
+		return util.sparqlLiteral(text, { datatype: XSD + datatype });
+	}
+	if (typeof valor === "string") {
+		if (util.isIsoDateTime(valor))
+			return util.sparqlLiteral(valor, { datatype: XSD + "dateTime" });
+		if ((valor.startsWith('http://') || valor.startsWith('https://')) && util.isValidIri(valor, config.maxIriLength))
+			return util.sparqlLiteral(valor, { datatype: XSD + "anyURI" });
+		return util.sparqlLiteral(valor);
+	}
+	const err = new Error('Invalid literal in resource data');
+	err.status = 400;
+	throw err;
+}
 function getTriple(iri, valor, subel, objcache) {
-	// inicializo la tripla	con el sujeto
 	const tripla = {
-		s: '<' + iri + '>'
+		s: iriTerm(iri)
 	};
-	
-	// analizo predicado, dependiendo del tipo de subel
 	let inversa = false;
-	// caso type
 	if (subel.proptype == null)
 		tripla.p = '<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>';
 	else {
-		// extraigo la propiedad
 		let prop = subel.propiri; // caso fácil
 		if (subel.propexpr) {
-			// sólo permito <iri> y ^iri
 			const regexp = subel.propexpr.match(/^(\^)?<([^>]+)>$/);
 			if (!regexp)
 				return null;			
 			inversa = regexp[1] != null;
 			prop = regexp[2];
 		}
-		// guardo el predicado	
-		tripla.p = '<' + prop + '>';
+		tripla.p = iriTerm(prop);
 	}
-	
-	// analizo objeto, caso type u object prop
 	if (subel.proptype == null || subel.proptype == "object") {
-		// obtengo la iri objeto de manera diferente si hay algo embebido o no
-		const oiri = typeof valor === "object"? valor.iri : valor;
-		tripla.o = '<' + oiri + '>';
-		
-		// incluyo ref en objcache
+		const oiri = typeof valor === "object" && valor != null ? valor.iri : valor;
+		tripla.o = iriTerm(oiri);
 		objcache.refs.add(oiri);
-		//borrar[oiri] = true;
-		
-		// si es inversa... (sólo aplicaría en oprop)
 		if (inversa) {
 			const oaux = tripla.s;
 			tripla.s = tripla.o;
 			tripla.o = oaux;
 		}	
 	}
-	else { // caso datatype
-		// 2023-11-28 hago escapado de cadenas: https://www.w3.org/TR/turtle/#turtle-literals
-		// guardo el literal de manera apropiada en el objeto
-		if (typeof valor === "object") { // string con language tag
-			const mikey = Object.keys(valor)[0];
-			// esto es para evitar el caso improbable de que incluya ''', siendo sustituido por '' '
-			// además, sustituyo el "'" final por "' " para que no dé problemas virtuoso
-			const mivalue = valor[mikey].replaceAll( "'''" , "'' '" )
-				.replace(new RegExp("'$"), "' ");
-			// 2023-06-26 cuidado con nolang en el language tag
-			if (mikey === config.nolang)
-				tripla.o = "'''" + mivalue + "'''";
-			else
-				tripla.o = "'''" + mivalue + "'''@" + mikey;
-		}
-		// 2023-07-12 incluyo caso del booleano
-		else if (typeof valor === "boolean")
-			tripla.o = valor? '"true"^^xsd:boolean' : '"false"^^xsd:boolean';
-		else if (typeof valor === "string") {
-			// 2023-12-12 incluyo detección de URI
-			// compruebo si es una fecha
-			if ( !isNaN(Date.parse(valor)) )
-				tripla.o = '"' + valor + '"^^xsd:dateTime';
-			else {
-				// pruebo si es una URI
-				try {
-					// lanza una excepción si iri no está bien formada: https://developer.mozilla.org/en-US/docs/Web/API/URL/URL
-					new URL(valor);
-					// además, obligo a que empiece por http/s
-					if (!valor.startsWith('http://') && !valor.startsWith('https://'))
-						throw new Error(); // voy al catch
-					// es una URI
-					tripla.o = '"' + valor + '"^^<http://www.w3.org/2001/XMLSchema#anyURI>';	
-				} catch(error) {
-					// es una cadena, hago escapados de antes
-					const mivalue = valor.replaceAll( "'''" , "'' '" )
-						.replace(new RegExp("'$"), "' ");
-					tripla.o = "'''" + mivalue + "'''";
-				} 
-			}
-		}
-		else
-			tripla.o = valor;
-	}
-	// devuelvo la tripla
+	else // caso datatype
+		tripla.o = literalTerm(valor);
 	return tripla;
 }
-
 
 function getSubelementEndpointTriples(et, insert, iri, objr, subel, api, objcache) {
 	const ep = api.endpointsById[subel.endpoint];
