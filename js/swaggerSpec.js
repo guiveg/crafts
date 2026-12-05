@@ -1,5 +1,6 @@
 const swaggerJsdoc = require('swagger-jsdoc');
-const config = require('../data/config');
+const path = require('node:path');
+const config = require('./config');
 const { version } = require('../package.json');
 
 const options = {
@@ -24,7 +25,7 @@ const options = {
 			}
 		]
 	},
-	apis: ['./js/*.js'],
+	apis: [path.join(__dirname, '*.js')], // dic-26: independiente del directorio de trabajo
 };
 
 const swaggerSpec = swaggerJsdoc(options);
