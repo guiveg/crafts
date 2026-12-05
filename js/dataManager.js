@@ -32,7 +32,7 @@ const { LRUCache } = require('lru-cache');
 // y una entrada no puede ocupar más de maxEntrySize (por defecto, 1/20 del total)
 const cache = new LRUCache({
 	maxSize: config.defaultOptions.cache.maxSize,
-	maxEntrySize: config.defaultOptions.cache.maxEntrySize ?? Math.floor(config.defaultOptions.cache.maxSize / 20),
+	maxEntrySize: Math.max(1, config.defaultOptions.cache.maxEntrySize ?? Math.floor(config.defaultOptions.cache.maxSize / 20)),
 	sizeCalculation: obj => Math.max(1, Buffer.byteLength(JSON.stringify(obj), "utf8")),
 	ttl: config.defaultOptions.cache.ttl,
 	ttlAutopurge: config.defaultOptions.cache.ttlAutopurge,
@@ -697,8 +697,8 @@ async function extractJoin(work, el, api, qinfo) {
 	// extraigo endpoint para las consultas
 	const endpoint = api.endpointsById[el.endpoint];
 	
-	// obtengo el tamaño de la página
-	const pagina = getResourcePage(endpoint);			
+	// tamaño de la página (con limit u offset, una consulta por entrada, como en extractSingleElement)
+	const pagina = el.limit != null || el.offset != null ? 1 : getResourcePage(endpoint);
 	
 	// inicializo respuesta
 	const nc = {

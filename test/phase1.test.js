@@ -182,6 +182,30 @@ describe('caché y extracción', () => {
 	});
 });
 
+describe('registro y activación', () => {
+	test('alta, activación por enlace y login con la contraseña guardada como hash', async () => {
+		const srv = await startCrafts({
+			users: { root: structuredClone(USERS.root) },
+			config: { smtpServer: { jsonTransport: true, auth: { user: 'crafts@example.org' } } }
+		});
+		try {
+			const user = { login: 'carmen', password: 'clave-larga', email: 'carmen@example.org', firstName: 'C', lastName: 'C' };
+			const r = await request(srv, 'POST', '/users', { json: user });
+			assert.equal(r.status, 201, JSON.stringify(r.data));
+			assert.equal((await request(srv, 'GET', '/apis', { auth: 'carmen:clave-larga' })).status, 401, 'sin activar');
+			const stored = JSON.parse(fs.readFileSync(path.join(srv.dir, 'data', 'users.json'), 'utf8')).carmen;
+			assert.match(stored.password, /^scrypt\$/);
+			assert.equal((await request(srv, 'GET', `/users/carmen/otra-clave`)).status, 403);
+			assert.equal((await request(srv, 'GET', `/users/carmen/${stored.activationKey}`)).status, 200);
+			assert.equal((await request(srv, 'GET', '/apis', { auth: 'carmen:clave-larga' })).status, 200);
+			const me = await request(srv, 'GET', '/users/carmen', { auth: 'carmen:clave-larga' });
+			assert.equal(me.data.password, undefined);
+		} finally {
+			await srv.cleanup();
+		}
+	});
+});
+
 // al final: bloquean la IP de las pruebas
 describe('límites por IP', () => {
 	test('el registro tiene un máximo de altas por IP', async () => {
