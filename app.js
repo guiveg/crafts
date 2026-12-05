@@ -52,8 +52,8 @@ function createApp() {
 	});
 
 	// logs, sólo para root (misma autenticación que el resto de la API)
-	app.use('/logs', (req, res, next) => {
-		const login = userStore.authenticateBasic(req.headers.authorization);
+	app.use('/logs', async (req, res, next) => {
+		const login = await userStore.authenticateBasic(req.headers.authorization);
 		if (login === 'root') {
 			req.login = login;
 			return next();
@@ -75,8 +75,8 @@ function createApp() {
 		// sólo se comprueban las credenciales; los permisos, en las rutas
 		validateSecurity: {
 			handlers: {
-				BasicAuth: req => {
-					const login = userStore.authenticateBasic(req.headers.authorization);
+				BasicAuth: async req => {
+					const login = await userStore.authenticateBasic(req.headers.authorization);
 					if (login == null)
 						return false;
 					req.login = login;

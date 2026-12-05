@@ -1,6 +1,8 @@
 // Usuarios de CRAFTS: fichero de usuarios, credenciales, tokens de las APIs y cuotas
 // dic-26 (fase 1): extraído de apiManager.js
+const crypto = require('node:crypto');
 const { v4: uuidv4 } = require('uuid');
+const { LRUCache } = require('lru-cache');
 
 const config = require('./config');
 const logger = require('./logger');
@@ -29,13 +31,26 @@ async function load() {
 		users = util.toNullProto(await util.loadFile(usersFilePath));
 		rebuildOwners();
 		logger.info('Users loaded');
+		// dic-26 (fase 1): las contraseñas en claro pasan a hashes scrypt
+		let migrated = 0;
+		for (const login in users) {
+			const user = users[login];
+			if (typeof user.password === 'string' && !util.isPasswordHash(user.password)) {
+				user.password = await util.hashPassword(user.password);
+				migrated++;
+			}
+		}
+		if (migrated > 0) {
+			await save();
+			logger.info(`Passwords of ${migrated} users migrated to scrypt hashes`);
+		}
 		return;
 	}
 	logger.warn('There is NO users file');
 	users = Object.create(null);
 	users.root = {
 		login: 'root',
-		password: config.root,
+		password: await util.hashPassword(config.root),
 		email: config.rootEmail,
 		created: new Date().toISOString(),
 		apis: Object.create(null)
@@ -73,8 +88,15 @@ function remove(login) {
 }
 
 // AUTENTICACIÓN BASIC
-// la contraseña puede contener ":" y es obligatoria; comparación en tiempo constante
-function authenticateBasic(authorization) {
+// la contraseña puede contener ":" y es obligatoria; la cuenta tiene que estar activada
+// dic-26 (fase 1): scrypt tarda unos 40 ms por diseño, así que se guardan en memoria las credenciales
+// ya verificadas; la clave es un HMAC (con clave aleatoria en memoria) de login, contraseña y hash
+// guardado, así que si cambia la contraseña la entrada anterior deja de servir. Los fallos no se
+// guardan: probar contraseñas sigue costando lo mismo
+const credentialsKey = crypto.randomBytes(32);
+const verifiedCredentials = new LRUCache({ max: 1000, ttl: 15 * 60 * 1000 });
+
+function parseBasic(authorization) {
 	const [scheme, encoded] = String(authorization ?? '').split(' ');
 	if (!/^basic$/i.test(scheme ?? '') || !encoded)
 		return null;
@@ -82,12 +104,31 @@ function authenticateBasic(authorization) {
 	const sep = decoded.indexOf(':');
 	if (sep <= 0)
 		return null;
-	const login = decoded.slice(0, sep);
-	const password = decoded.slice(sep + 1);
+	return { login: decoded.slice(0, sep), password: decoded.slice(sep + 1) };
+}
+async function checkCredentials(login, password) {
 	const user = get(login);
-	if (user == null || user.activationKey != null || typeof user.password !== 'string' || password.length === 0)
+	if (user == null || user.activationKey != null || typeof password !== 'string' || password.length === 0)
+		return false;
+	const key = crypto.createHmac('sha256', credentialsKey)
+		.update(`${login}\0${password}\0${user.password}`).digest('base64');
+	if (verifiedCredentials.has(key))
+		return true;
+	const valid = await util.verifyPassword(password, user.password);
+	if (valid)
+		verifiedCredentials.set(key, true);
+	return valid;
+}
+// devuelve el login autenticado o null
+async function authenticateBasic(authorization) {
+	const credentials = parseBasic(authorization);
+	if (credentials == null)
 		return null;
-	return util.safeEqual(user.password, password) ? login : null;
+	return await checkCredentials(credentials.login, credentials.password) ? credentials.login : null;
+}
+// cambio de contraseña (se guarda el hash)
+async function setPassword(login, password) {
+	get(login).password = await util.hashPassword(password);
 }
 
 // CUOTAS (root no tiene)
@@ -166,6 +207,7 @@ module.exports = {
 	add,
 	remove,
 	authenticateBasic,
+	setPassword,
 	getQuotas,
 	setQuotas,
 	getDuckdbLimits,

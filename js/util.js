@@ -197,6 +197,34 @@ function safeEqual(a, b) {
 	return crypto.timingSafeEqual(ha, hb) && a.length === b.length;
 }
 
+// CONTRASEÑAS
+// dic-26 (fase 1): se guardan con scrypt (incluido en Node) como "scrypt$<sal>$<hash>" en base64
+const SCRYPT_KEYLEN = 64;
+function scryptAsync(password, salt, keylen) {
+	return new Promise((resolve, reject) => {
+		crypto.scrypt(password, salt, keylen, (err, key) => err ? reject(err) : resolve(key));
+	});
+}
+function isPasswordHash(stored) {
+	return typeof stored === 'string' && stored.startsWith('scrypt$');
+}
+async function hashPassword(password) {
+	const salt = crypto.randomBytes(16);
+	const key = await scryptAsync(password, salt, SCRYPT_KEYLEN);
+	return `scrypt$${salt.toString('base64')}$${key.toString('base64')}`;
+}
+// compara en tiempo constante; devuelve false con cualquier dato inválido
+async function verifyPassword(password, stored) {
+	if (typeof password !== 'string' || !isPasswordHash(stored))
+		return false;
+	const [, salt, hash] = stored.split('$');
+	const expected = Buffer.from(hash ?? '', 'base64');
+	if (!salt || expected.length === 0)
+		return false;
+	const key = await scryptAsync(password, Buffer.from(salt, 'base64'), expected.length);
+	return crypto.timingSafeEqual(key, expected);
+}
+
 // dic-26 (fase 1): hash corto para identificar un token en los logs sin guardarlo
 function shortHash(value) {
 	return crypto.createHash('sha256').update(String(value)).digest('hex').substring(0, 12);
@@ -237,6 +265,9 @@ module.exports = {
 	sqlColumnPath,
 	toNullProto,
 	safeEqual,
+	isPasswordHash,
+	hashPassword,
+	verifyPassword,
 	shortHash,
 	anonId,
 	RAW_MUSTACHE

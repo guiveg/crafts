@@ -47,6 +47,26 @@ const config = {
 		maxQueryRows: 1000000
 	},
 	
+	// deployment and limits (fase 1, dic-26)
+	// IP (or list of IPs/ranges) of the reverse proxy trusted for X-Forwarded-For; false if there is none
+	// e.g. "192.0.2.10" or ["192.0.2.10", "192.0.2.11"]. Without it, every client gets the proxy's IP
+	trustProxy: false,
+	// maximum number of IRIs in a call to /resources
+	maxIrisPerRequest: 300,
+	// absolute maximum size of a file upload (user quotas still apply)
+	maxUploadBytes: 2 * 1024 * 1024 * 1024, // 2 GB
+	// per-IP limits of registration (POST /users), activation and failed authentications
+	// (null disables each one)
+	rateLimits: {
+		registration: { windowMs: 60 * 60 * 1000, limit: 10 },
+		activation: { windowMs: 15 * 60 * 1000, limit: 30 },
+		failedAuth: { windowMs: 15 * 60 * 1000, limit: 30 }
+	},
+	// DuckDB instances not used for idleMs are closed (and reopened on demand)
+	duckdbPool: { idleMs: 10 * 60 * 1000 },
+	// validation of responses against the OpenAPI specification; by default only outside production
+	// validateResponses: true,
+	
 	// root
 	root: 'changeme',
 	rootEmail: 'changeme@email.com',	
