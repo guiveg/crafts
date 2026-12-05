@@ -251,8 +251,6 @@ async function validateApi(api, qinfo) {
 		try {
 			await dataManager.getData(objr, qinfo);
 		} catch(err) {
-			//console.log(`Model ID: ${mel.id}`);
-			//console.error(err.stack);
 			
 			// fallo en la consulta, casi seguro por las restricciones
 			throw new Error(`Error testing the configuration of model[${i}] (${mel.id}). Please check your model, particularly the syntax of included restrictions. This is the message returned from the endpoint: ${err.message}`);

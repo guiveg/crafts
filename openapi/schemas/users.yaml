@@ -1,0 +1,100 @@
+components:
+  schemas:
+    User:
+      type: object
+      additionalProperties: false
+      properties:
+        login:
+          type: string
+        password:
+          type: string
+          format: password
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+      required:
+        - login
+        - password
+        - firstName
+        - lastName
+        - email
+    UserData:
+      type: object
+      additionalProperties: false
+      properties:
+        login:
+          type: string
+        password:
+          type: string
+          format: password
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+        created:
+          type: string
+          format: date-time
+        activated:
+          type: string
+          format: date-time
+        activationKey:
+          type: string
+        apis:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              created:
+                type: string
+                format: date-time
+              modified:
+                type: string
+                format: date-time
+              readToken:
+                type: string
+              writeToken:
+                type: string
+            required:
+              - created
+              - readToken
+              - writeToken
+        quotas:
+          $ref: "#/components/schemas/Quotas"
+      required:
+        - login
+        - email
+        - created
+        - apis
+    Quotas:
+      type: object
+      additionalProperties: false
+      description: Per-user limits (root has none). Missing values take the server defaults
+      properties:
+        maxApis:
+          type: integer
+          minimum: 0
+        maxFilesBytes:
+          type: integer
+          minimum: 0
+        maxUploadBytes:
+          type: integer
+          minimum: 0
+        duckdbMemoryMB:
+          type: integer
+          minimum: 16
+        duckdbThreads:
+          type: integer
+          minimum: 1
+        queryTimeoutMs:
+          type: integer
+          minimum: 100
+        maxQueryRows:
+          type: integer
+          minimum: 1

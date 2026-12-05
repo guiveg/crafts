@@ -1,0 +1,61 @@
+components:
+  schemas:
+    ApiResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          type: integer
+          format: int32
+        code:
+          type: string
+        message:
+          type: string
+        location:
+          type: string
+        url:
+          type: string
+          format: uri
+        file:
+          $ref: "#/components/schemas/FileResponse"
+        quotas:
+          $ref: "#/components/schemas/Quotas"
+      required:
+        - status
+        - message
+    FileResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        fileId:
+          type: string
+          format: uuid
+        alias:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{0,62}$
+        mediaType:
+          type: string
+          example: text/csv
+        uploadedSize:
+          type: integer
+          format: int64
+          minimum: 0
+          description: File size in bytes
+        rowCount:
+          type: integer
+          format: int64
+          minimum: 0
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - fileId
+        - alias
+        - mediaType
+        - uploadedSize
+        - rowCount
+        - createdAt
+        - updatedAt

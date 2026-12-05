@@ -1,0 +1,305 @@
+paths:
+  /apis/{apiId}/{endpoint}/files:
+    get:
+      summary: List the files in a configured files endpoint
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - file
+      operationId: listFiles
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          description: Identifier of the configured API
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - name: endpoint
+          in: path
+          required: true
+          description: Identifier of the files endpoint
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      responses:
+        "200":
+          description: A list of file descriptions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/FileResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API or endpoint not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/{endpoint}/files/{alias}:
+    get:
+      summary: Retrieve a file in a configured files endpoint
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - file
+      operationId: getFile
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          description: Identifier of the configured API
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - name: endpoint
+          in: path
+          required: true
+          description: Identifier of the files endpoint
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - name: alias
+          in: path
+          required: true
+          description: Alias used to identify the file and its DuckDB table
+          schema:
+            type: string
+            pattern: ^[a-z][a-z0-9_]{0,62}$
+        - name: format
+          in: query
+          required: false
+          description: Desired output format. If omitted, the dataset is exported using the format in which it was originally uploaded
+          schema:
+            type: string
+            enum:
+              - csv
+              - json
+              - parquet
+      responses:
+        "200":
+          description: File content
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+            application/json:
+              schema: {}
+        "400":
+          description: Invalid request or file alias
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API, endpoint, or file not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    put:
+      summary: Create or replace a file in a configured files endpoint
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - file
+      operationId: putFile
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          description: Identifier of the configured API
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - name: endpoint
+          in: path
+          required: true
+          description: Identifier of the files endpoint
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - name: alias
+          in: path
+          required: true
+          description: Alias used to identify the file and its DuckDB table
+          schema:
+            type: string
+            pattern: ^[a-z][a-z0-9_]{0,62}$
+      requestBody:
+        description: CSV, JSON, or parquet representation of the file to be imported and materialized as a DuckDB table. The uploaded representation is not preserved after a successful import
+        required: true
+        content:
+          text/csv:
+            schema:
+              type: string
+              format: binary
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                minProperties: 1
+                additionalProperties: true
+          application/vnd.apache.parquet:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: File replaced successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "201":
+          description: File created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid request or file alias
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API or endpoint not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "415":
+          description: Unsupported media type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "422":
+          description: The body is not a valid CSV or JSON representation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      summary: Delete a file in a configured files endpoint
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - file
+      operationId: deleteFile
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          description: Identifier of the configured API
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - name: endpoint
+          in: path
+          required: true
+          description: Identifier of the files endpoint
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - name: alias
+          in: path
+          required: true
+          description: Alias used to identify the file and its DuckDB table
+          schema:
+            type: string
+            pattern: ^[a-z][a-z0-9_]{0,62}$
+      responses:
+        "200":
+          description: File deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid request or file alias
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API, endpoint, or file not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
