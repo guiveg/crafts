@@ -188,13 +188,14 @@ async function deploy(api) {
 		dataManager.cleanAPICache(apiId);
 		sparqlClient.removeLimiters(apiId);
 	}
-	// endpoints de ficheros nuevos (con los límites de su propietario) y eliminados
+	// endpoints de ficheros eliminados y nuevos (con los límites de su propietario)
+	// dic-26 (fase 2): un endpoint que cambia de dataset cuenta como eliminado y nuevo
 	const changes = getFilesEndpointChanges(apis[apiId], api);
+	for (const ep of changes.removed)
+		await duckdbManager.removeEndpoint(apiId, ep.id);
 	const limits = userStore.getDuckdbLimits(api.owner);
-	for (const epid of changes.added)
-		await duckdbManager.initializeEndpoint(apiId, epid, limits);
-	for (const epid of changes.removed)
-		await duckdbManager.removeEndpoint(apiId, epid);
+	for (const ep of changes.added)
+		await duckdbManager.initializeEndpoint(apiId, ep.id, limits, { dataset: ep.dataset, owner: api.owner });
 	apis[apiId] = api;
 	logger.info(`API "${apiId}" has been deployed`);
 }
@@ -214,40 +215,48 @@ async function remove(api, owner) {
 	dataManager.cleanAPICache(apiId);
 	sparqlClient.removeLimiters(apiId);
 	const changes = getFilesEndpointChanges(api, null);
-	await duckdbManager.deleteAPI(apiId, changes.removed);
+	await duckdbManager.deleteAPI(apiId, changes.removed.map(ep => ep.id));
 	delete apis[apiId];
 	logger.info(`API "${apiId}" has been deleted`);
 }
 
 function getFilesEndpointChanges(previousApi, nextApi) {
-	const filesIds = api => new Set((api?.config?.endpoints ?? [])
-		.filter(ep => ep.type === 'files').map(ep => ep.id));
-	const previous = filesIds(previousApi);
-	const next = filesIds(nextApi);
+	const filesEps = api => new Map((api?.config?.endpoints ?? [])
+		.filter(ep => ep.type === 'files')
+		.map(ep => [`${ep.id}|${ep.dataset ?? ''}`, ep]));
+	const previous = filesEps(previousApi);
+	const next = filesEps(nextApi);
 	return {
-		added: [...next].filter(epid => !previous.has(epid)),
-		removed: [...previous].filter(epid => !next.has(epid)),
-		unchanged: [...next].filter(epid => previous.has(epid))
+		added: [...next].filter(([key]) => !previous.has(key)).map(([, ep]) => ep),
+		removed: [...previous].filter(([key]) => !next.has(key)).map(([, ep]) => ep),
+		unchanged: [...next].filter(([key]) => previous.has(key)).map(([, ep]) => ep)
 	};
 }
 
-// ENDPOINTS DE FICHEROS DE UN USUARIO
+// ENDPOINTS DE FICHEROS DE UN USUARIO (uno por almacenamiento: un dataset cuenta una vez)
 function filesEndpointsOf(owner) {
 	const result = [];
+	const seen = new Set();
 	for (const apiId of userStore.apisOf(owner)) {
 		for (const ep of apis[apiId]?.config.endpoints ?? []) {
-			if (ep.type === 'files')
-				result.push({ apiId, endpoint: ep.id });
+			if (ep.type !== 'files')
+				continue;
+			const storage = duckdbManager.storageKeyOf(apiId, ep.id);
+			if (storage == null || seen.has(storage))
+				continue;
+			seen.add(storage);
+			result.push({ apiId, endpoint: ep.id, storage });
 		}
 	}
 	return result;
 }
 // espacio ocupado por los ficheros de un usuario (sin contar el fichero que se va a reemplazar)
 async function usedBytes(owner, replacing) {
+	const replacingStorage = replacing ? duckdbManager.storageKeyOf(replacing.apiId, replacing.endpoint) : null;
 	let total = 0;
-	for (const { apiId, endpoint } of filesEndpointsOf(owner)) {
+	for (const { apiId, endpoint, storage } of filesEndpointsOf(owner)) {
 		for (const file of await duckdbManager.listFiles(apiId, endpoint)) {
-			if (replacing && apiId === replacing.apiId && endpoint === replacing.endpoint && file.alias === replacing.alias)
+			if (storage === replacingStorage && file.alias === replacing.alias)
 				continue;
 			total += Number(file.uploadedSize);
 		}

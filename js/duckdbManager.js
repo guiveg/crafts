@@ -41,6 +41,21 @@ function getDatabasePath(apiId, endpoint) {
     validatePathComponent(endpoint, "endpoint identifier");
     return path.join(getApiDirectory(apiId), `${endpoint}.duckdb`);
 }
+// dic-26 (fase 2): un dataset es una base de datos del dueño que comparten sus endpoints de ficheros
+function ownerDirectoryName(owner) {
+	return String(owner).replace(/[^A-Za-z0-9_-]/g, c => `_${c.charCodeAt(0).toString(16)}`);
+}
+function getStorage(apiId, endpoint, { dataset, owner } = {}) {
+	if (dataset == null)
+		return { key: `endpoint:${getEndpointKey(apiId, endpoint)}`, databasePath: getDatabasePath(apiId, endpoint), shared: false };
+	validatePathComponent(dataset, "dataset name");
+	const ownerDir = ownerDirectoryName(owner);
+	return {
+		key: `dataset:${ownerDir}:${dataset}`,
+		databasePath: path.join(DUCKDB_ROOT_DIRECTORY, "datasets", ownerDir, `${dataset}.duckdb`),
+		shared: true
+	};
+}
 
 // ALIAS Y METADATOS FICHEROS
 const FILE_ALIAS_PATTERN = /^[a-z][a-z0-9_]{0,62}$/;
@@ -70,8 +85,11 @@ const DEFAULT_LIMITS = Object.freeze({
 // Una instancia se abre al usarla, cada uso la toma y la suelta, y las que llevan idleMs sin uso
 // se cierran (y se vuelven a abrir cuando hacen falta). Cerrar una instancia espera a que
 // terminen sus consultas y mutaciones en curso.
-const registeredEndpoints = new Map(); // clave -> { apiId, endpoint, limits }
-const openContexts = new Map(); // clave -> contexto abierto
+// dic-26 (fase 2): las instancias son de un almacenamiento (la BD de un endpoint o un dataset
+// compartido por varios endpoints del mismo dueño); el dataset se borra cuando nadie lo usa
+const registeredEndpoints = new Map(); // apiId:endpoint -> { apiId, endpoint, storageKey }
+const storages = new Map(); // clave -> { key, databasePath, shared, limits, endpoints: Set }
+const openContexts = new Map(); // clave del almacenamiento -> contexto abierto
 let sweeper = null;
 
 function startSweeper() {
@@ -83,50 +101,75 @@ function startSweeper() {
 		for (const [key, context] of openContexts) {
 			if (!context.closing && context.active === 0 && now - context.lastUsed > idleMs) {
 				closeContext(key, context)
-					.then(() => logger.debug({ endpoint: key, info: 'Idle DuckDB instance closed' }))
-					.catch(error => logger.warn({ endpoint: key, error: error.message, info: 'Could not close an idle DuckDB instance' }));
+					.then(() => logger.debug({ storage: key, info: 'Idle DuckDB instance closed' }))
+					.catch(error => logger.warn({ storage: key, error: error.message, info: 'Could not close an idle DuckDB instance' }));
 			}
 		}
 	}, Math.max(1000, Math.min(60 * 1000, Math.floor(idleMs / 2))));
 	sweeper.unref();
 }
 
+function storageOf(apiId, endpoint) {
+	const registration = registeredEndpoints.get(getEndpointKey(apiId, endpoint));
+	if (registration == null)
+		throw new Error(`DuckDB endpoint "${apiId}:${endpoint}" has not been initialized`);
+	return storages.get(registration.storageKey);
+}
+// clave del almacenamiento (para contar una sola vez el espacio de un dataset)
+function storageKeyOf(apiId, endpoint) {
+	return registeredEndpoints.get(getEndpointKey(apiId, endpoint))?.storageKey ?? null;
+}
+// APIs cuyos endpoints comparten el almacenamiento de uno dado (para limpiar sus cachés)
+function apisSharing(apiId, endpoint) {
+	const storage = storageOf(apiId, endpoint);
+	return [...new Set([...storage.endpoints].map(key => registeredEndpoints.get(key)?.apiId).filter(Boolean))];
+}
+
 // INICIALIZACIÓN ENDPOINT (registro y primera apertura, que crea la BD si no existe)
 // limits: { duckdbMemoryMB, duckdbThreads, queryTimeoutMs, maxQueryRows }
-async function initializeEndpoint(apiId, endpoint, limits) {
+// options: { dataset, owner } para un endpoint que usa un dataset compartido
+async function initializeEndpoint(apiId, endpoint, limits, options = {}) {
 	const endpointKey = getEndpointKey(apiId, endpoint);
-	registeredEndpoints.set(endpointKey, { apiId, endpoint, limits: { ...DEFAULT_LIMITS, ...(limits ?? {}) } });
+	const storageInfo = getStorage(apiId, endpoint, options);
+	const previous = registeredEndpoints.get(endpointKey);
+	if (previous != null && previous.storageKey !== storageInfo.key)
+		await unregisterEndpoint(apiId, endpoint);
+	let storage = storages.get(storageInfo.key);
+	if (storage == null) {
+		storage = { ...storageInfo, limits: null, endpoints: new Set() };
+		storages.set(storageInfo.key, storage);
+	}
+	storage.limits = { ...DEFAULT_LIMITS, ...(limits ?? {}) };
+	storage.endpoints.add(endpointKey);
+	registeredEndpoints.set(endpointKey, { apiId, endpoint, storageKey: storage.key });
 	startSweeper();
 	try {
 		await withEndpoint(apiId, endpoint, () => undefined);
 	} catch (error) {
-		registeredEndpoints.delete(endpointKey);
+		await unregisterEndpoint(apiId, endpoint);
 		throw error;
 	}
-	logger.info(`File endpoint "${endpointKey}" initialized`);
+	logger.info(`File endpoint "${endpointKey}" initialized` + (storage.shared ? ` (dataset ${storage.key})` : ''));
 }
 
 // toma una instancia (abriéndola si hace falta); hay que soltarla con release
 async function acquire(apiId, endpoint) {
-	const endpointKey = getEndpointKey(apiId, endpoint);
 	for (;;) {
-		const registration = registeredEndpoints.get(endpointKey);
-		if (registration == null)
-			throw new Error(`DuckDB endpoint "${apiId}:${endpoint}" has not been initialized`);
-		let endpointPromise = endpointPromises.get(endpointKey);
+		const storage = storageOf(apiId, endpoint);
+		let endpointPromise = endpointPromises.get(storage.key);
 		if (endpointPromise == null) {
-			endpointPromise = createEndpointContext(apiId, endpoint, registration.limits)
+			endpointPromise = createEndpointContext(storage)
 				.then(context => {
-					openContexts.set(endpointKey, context);
+					openContexts.set(storage.key, context);
 					return context;
 				})
 				.catch(error => {
 					// permite reintentar si la apertura falla
-					if (endpointPromises.get(endpointKey) === endpointPromise)
-						endpointPromises.delete(endpointKey);
+					if (endpointPromises.get(storage.key) === endpointPromise)
+						endpointPromises.delete(storage.key);
 					throw error;
 				});
-			endpointPromises.set(endpointKey, endpointPromise);
+			endpointPromises.set(storage.key, endpointPromise);
 		}
 		const context = await endpointPromise;
 		if (context.closing) {
@@ -154,12 +197,10 @@ async function withEndpoint(apiId, endpoint, operation) {
 	}
 }
 
-async function createEndpointContext(apiId, endpoint, limits) {
-	// obtengo paths
-	const apiDirectory = getApiDirectory(apiId);
-	const databasePath = getDatabasePath(apiId, endpoint);
+async function createEndpointContext(storage) {
+	const { databasePath, limits } = storage;
 	// creo los directorios
-	await fs.mkdir(apiDirectory, { recursive: true });
+	await fs.mkdir(path.dirname(databasePath), { recursive: true });
 	// creo la BD y la configuro
 	const instance = await DuckDBInstance.create(databasePath);
 	try {
@@ -172,8 +213,7 @@ async function createEndpointContext(apiId, endpoint, limits) {
 	let resolveClosed;
 	const closed = new Promise(resolve => resolveClosed = resolve);
 	return {
-		apiId,
-		endpoint,
+		storageKey: storage.key,
 		databasePath,
 		instance,
 		limits,
@@ -187,7 +227,7 @@ async function createEndpointContext(apiId, endpoint, limits) {
 }
 
 // cierra una instancia abierta cuando terminan sus usos en curso
-async function closeContext(endpointKey, context) {
+async function closeContext(storageKey, context) {
 	if (context.closing)
 		return context.closed;
 	context.closing = true;
@@ -197,9 +237,9 @@ async function closeContext(endpointKey, context) {
 	try {
 		context.instance.closeSync?.();
 	} finally {
-		if (openContexts.get(endpointKey) === context)
-			openContexts.delete(endpointKey);
-		endpointPromises.delete(endpointKey);
+		if (openContexts.get(storageKey) === context)
+			openContexts.delete(storageKey);
+		endpointPromises.delete(storageKey);
 		context.resolveClosed();
 	}
 }
@@ -258,43 +298,59 @@ async function initializeDatabase(instance) {
 		connection.closeSync();
 	}
 }
-// CIERRE DE UN ENDPOINT (sin borrar la BD ni el registro)
-async function closeEndpoint(apiId, endpoint) {
-	const endpointKey = getEndpointKey(apiId, endpoint);
-	const endpointPromise = endpointPromises.get(endpointKey);
+// CIERRE DEL ALMACENAMIENTO DE UN ENDPOINT (sin borrar la BD ni el registro)
+async function closeStorage(storageKey) {
+	const endpointPromise = endpointPromises.get(storageKey);
 	if (endpointPromise == null)
 		return false;
 	let context;
 	try {
 		context = await endpointPromise;
 	} catch {
-		endpointPromises.delete(endpointKey);
+		endpointPromises.delete(storageKey);
 		return false;
 	}
-	await closeContext(endpointKey, context);
+	await closeContext(storageKey, context);
 	return true;
+}
+async function closeEndpoint(apiId, endpoint) {
+	const storageKey = storageKeyOf(apiId, endpoint);
+	return storageKey == null ? false : closeStorage(storageKey);
 }
 
 // dic-26: nuevos límites (cuotas cambiadas por root); la instancia se reabre con ellos al usarla
 async function reconfigureEndpoint(apiId, endpoint, limits) {
+	const storage = storageOf(apiId, endpoint);
+	storage.limits = { ...DEFAULT_LIMITS, ...(limits ?? {}) };
+	await closeStorage(storage.key);
+}
+
+// baja de un endpoint; si su almacenamiento se queda sin usuarios, se cierra y se borra
+async function unregisterEndpoint(apiId, endpoint) {
 	const endpointKey = getEndpointKey(apiId, endpoint);
 	const registration = registeredEndpoints.get(endpointKey);
 	if (registration == null)
-		return initializeEndpoint(apiId, endpoint, limits);
-	registration.limits = { ...DEFAULT_LIMITS, ...(limits ?? {}) };
-	await closeEndpoint(apiId, endpoint);
+		return false;
+	registeredEndpoints.delete(endpointKey);
+	const storage = storages.get(registration.storageKey);
+	storage?.endpoints.delete(endpointKey);
+	if (storage == null || storage.endpoints.size > 0)
+		return true;
+	storages.delete(storage.key);
+	await closeStorage(storage.key);
+	await removeDatabaseFiles(storage.databasePath);
+	logger.info(`DuckDB storage "${storage.key}" removed`);
+	return true;
 }
 
 
 // BORRADO ENDPOINT
 async function removeEndpoint(apiId, endpoint) {
-    const databasePath = getDatabasePath(apiId, endpoint);
-    const registered = registeredEndpoints.delete(getEndpointKey(apiId, endpoint));
-    const closed = await closeEndpoint(apiId, endpoint) || registered;
-    await removeDatabaseFiles(databasePath);
-    if (closed)
-        logger.info(`File endpoint "${getEndpointKey(apiId, endpoint)}" removed`);
-    return closed;
+	const removed = await unregisterEndpoint(apiId, endpoint);
+	// por si quedaran ficheros de una BD propia que no llegó a registrarse
+	if (!removed)
+		await removeDatabaseFiles(getDatabasePath(apiId, endpoint));
+	return removed;
 }
 async function removeDatabaseFiles(databasePath) {
     await Promise.all([
@@ -367,7 +423,83 @@ function getFormatByName(formatName) {
 }
 
 // SUBIDA FICHERO
-async function putFile(apiId, endpoint, alias, representation, mediaType) {
+// dic-26 (fase 2): fichero declarado en el endpoint (formato, tipos de columna, clave primaria y
+// opciones de CSV); sin declaración, los tipos se detectan como antes
+const COLUMN_TYPE_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(\(\d+(,\d+)?\))?(\[\])?$/;
+function columnType(type) {
+	if (typeof type !== "string" || !COLUMN_TYPE_PATTERN.test(type))
+		throw new InvalidFileContentError(`Invalid column type "${type}"`);
+	return type;
+}
+function readExpressionFor(formatName, declaration) {
+	const columns = Object.entries(declaration?.columns ?? {});
+	switch (formatName) {
+		case "csv": {
+			const csv = declaration?.csv ?? {};
+			const options = [`header = ${csv.header === false ? "false" : "true"}`, "auto_detect = true"];
+			if (csv.delimiter != null)
+				options.push(`delim = ${quoteStringLiteral(csv.delimiter)}`);
+			if (csv.quote != null)
+				options.push(`quote = ${quoteStringLiteral(csv.quote)}`);
+			if (csv.escape != null)
+				options.push(`escape = ${quoteStringLiteral(csv.escape)}`);
+			if (csv.nullstr != null)
+				options.push(`nullstr = ${quoteStringLiteral(csv.nullstr)}`);
+			if (csv.skip != null)
+				options.push(`skip = ${Number(csv.skip)}`);
+			if (csv.dateformat != null)
+				options.push(`dateformat = ${quoteStringLiteral(csv.dateformat)}`);
+			if (csv.timestampformat != null)
+				options.push(`timestampformat = ${quoteStringLiteral(csv.timestampformat)}`);
+			// los tipos declarados se aplican al leer (así "01" no pasa a ser 1)
+			if (columns.length > 0)
+				options.push(`types = {${columns.map(([name, type]) => `${quoteStringLiteral(name)}: ${quoteStringLiteral(columnType(type))}`).join(", ")}}`);
+			return filePath => `read_csv(${quoteStringLiteral(filePath)}, ${options.join(", ")})`;
+		}
+		case "json":
+		case "parquet": {
+			const reader = formatName === "json"
+				? filePath => `read_json(${quoteStringLiteral(filePath)}, format = 'auto', records = 'auto')`
+				: filePath => `read_parquet(${quoteStringLiteral(filePath)})`;
+			if (columns.length === 0)
+				return reader;
+			// JSON y Parquet ya traen tipos: los declarados se imponen con CAST
+			const replace = columns.map(([name, type]) => `CAST(${quoteIdentifier(name)} AS ${columnType(type)}) AS ${quoteIdentifier(name)}`);
+			return filePath => `(SELECT * REPLACE (${replace.join(", ")}) FROM ${reader(filePath)})`;
+		}
+		default:
+			return null;
+	}
+}
+
+// comprobaciones de la tabla importada frente a la declaración
+async function checkDeclaration(connection, table, declaration) {
+	if (declaration == null)
+		return;
+	const reader = await connection.runAndReadAll(`SELECT * FROM ${quoteIdentifier(table)} LIMIT 0`);
+	const present = new Set(reader.columnNames());
+	const missing = [...Object.keys(declaration.columns ?? {}), ...(declaration.primaryKey ?? [])]
+		.filter(name => !present.has(name));
+	if (missing.length > 0)
+		throw new InvalidFileContentError(`The file does not have the declared columns: ${[...new Set(missing)].join(", ")}`);
+	const key = declaration.primaryKey ?? [];
+	if (key.length === 0)
+		return;
+	const cols = key.map(quoteIdentifier).join(", ");
+	const nulls = await connection.runAndReadAll(
+		`SELECT count(*) AS n FROM ${quoteIdentifier(table)} WHERE ${key.map(c => `${quoteIdentifier(c)} IS NULL`).join(" OR ")}`);
+	if (Number(nulls.getRowObjectsJS()[0].n) > 0)
+		throw new InvalidFileContentError(`The primary key (${key.join(", ")}) has empty values`);
+	const dups = await connection.runAndReadAll(
+		`SELECT ${cols}, count(*) AS n FROM ${quoteIdentifier(table)} GROUP BY ${cols} HAVING count(*) > 1 LIMIT 3`);
+	const rows = dups.getRowObjectsJS();
+	if (rows.length > 0) {
+		const examples = rows.map(row => key.map(c => String(row[c])).join("/")).join(", ");
+		throw new InvalidFileContentError(`The primary key (${key.join(", ")}) has repeated values, e.g. ${examples}`);
+	}
+}
+
+async function putFile(apiId, endpoint, alias, representation, mediaType, declaration = null) {
 	validateAlias(alias);
 	// dic-26 (fase 1): la representación puede ser un Buffer o un fichero ya recibido en disco
 	// ({ path, size }, creado con createUploadTarget dentro del directorio aislado)
@@ -378,22 +510,21 @@ async function putFile(apiId, endpoint, alias, representation, mediaType) {
 		throw new InvalidFileContentError("The file representation cannot be empty");
 
 	const format = getFormatByMediaType(mediaType);
-	const readExpressions = {
-		csv: filePath => `read_csv(${quoteStringLiteral(filePath)}, header = true, auto_detect = true)`,
-		json: filePath => `read_json(${quoteStringLiteral(filePath)}, format = 'auto', records = 'auto')`,
-		parquet: filePath => `read_parquet(${quoteStringLiteral(filePath)})`
-	};
-	const readExpression = readExpressions[format.name];
+	if (declaration?.format != null && declaration.format !== format.name)
+		throw new InvalidFileContentError(`File "${alias}" is declared as ${declaration.format}, not ${format.name}`);
+	const readExpression = readExpressionFor(format.name, declaration);
 	if (readExpression == null)
 		throw new TypeError(`Unsupported media type in duckdbManager: "${mediaType}"`);
 	return withEndpoint(apiId, endpoint, context => enqueueMutation(context,
 		() => putTabularFile(context, alias, representation, {
 			mediaType: format.mediaType,
 			extension: format.extension,
-			readExpression
+			readExpression,
+			declaration
 		})
 	));
 }
+
 // dic-26 (fase 1): destino de una subida dentro del directorio aislado (DuckDB sólo puede leer ahí)
 async function createUploadTarget(mediaType) {
 	const format = getFormatByMediaType(mediaType);
@@ -417,7 +548,7 @@ function enqueueMutation(context, operation) {
 	return result;
 }
 async function putTabularFile(context, alias, representation,
-		{ mediaType, extension,	readExpression }) {
+		{ mediaType, extension,	readExpression, declaration }) {
 	const connection = await context.instance.connect();
 	const uploadId = crypto.randomUUID();
 	const temporaryTable = `_upload_${uploadId.replaceAll("-", "")}`;
@@ -452,9 +583,14 @@ async function putTabularFile(context, alias, representation,
 				FROM ${readExpression(temporaryPath)}
 			`);
 		} catch (error) {
-			throw new InvalidFileContentError(`The body could not be imported as ${mediaType}`,
+			// dic-26 (fase 2): con declaración, el motivo (p.ej. un valor que no es del tipo declarado)
+			const reason = declaration != null
+				? `: ${String(error?.message ?? "").split("\n")[0].replace(/^[A-Za-z ]+ Error: /, "").replaceAll(SANDBOX_DIRECTORY, "…")}`
+				: "";
+			throw new InvalidFileContentError(`The body could not be imported as ${mediaType}${reason}`,
 				{ cause: error });
 		}
+		await checkDeclaration(connection, temporaryTable, declaration);
 
 		const rowCount = await countTableRows(connection, temporaryTable);
 
@@ -1128,7 +1264,8 @@ async function closeAll() {
 function poolStatus() {
 	return {
 		registered: registeredEndpoints.size,
-		open: [...openContexts.values()].map(c => ({ endpoint: getEndpointKey(c.apiId, c.endpoint), active: c.active, idleMs: Date.now() - c.lastUsed }))
+		storages: storages.size,
+		open: [...openContexts.values()].map(c => ({ storage: c.storageKey, active: c.active, idleMs: Date.now() - c.lastUsed }))
 	};
 }
 
@@ -1152,5 +1289,7 @@ module.exports = {
 	InvalidFileContentError,
 	FileQueryError,
 	closeAll,
-	poolStatus
+	poolStatus,
+	storageKeyOf,
+	apisSharing
 }
