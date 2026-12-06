@@ -87,6 +87,8 @@ function elementSchema(mel) {
 		const parts = [what];
 		if (item.propiri != null)
 			parts.push(`<${item.propiri}>`);
+		if (item.datatype != null)
+			parts.push(item.datatype);
 		if (item.targetId != null)
 			parts.push(`resources of ${item.targetId}${item.embed ? ' (embedded)' : ''}`);
 		return { description: parts.join(', ') };
