@@ -19,9 +19,6 @@ const config = {
 	// users list
 	usersFile: "users.json",
 	
-	// lang
-	nolang: "nolang",
-	
 	// security (fase 0, dic-26)
 	// hosts (or host:port) that user APIs may use even if they resolve to private addresses
 	// e.g. ["scrapi.example.org", "203.0.113.10"]; APIs owned by root are never restricted
