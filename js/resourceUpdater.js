@@ -422,8 +422,8 @@ function literalTerm(valor) {
 			err.status = 400;
 			throw err;
 		}
-		if (mikey === config.nolang)
-			return util.sparqlLiteral(mivalue);
+		//if (mikey === config.nolang)
+		//	return util.sparqlLiteral(mivalue);
 		if (!util.isValidLangTag(mikey)) {
 			const err = new Error(`Invalid language tag in resource data: ${JSON.stringify(mikey).slice(0, 50)}`);
 			err.status = 400;
