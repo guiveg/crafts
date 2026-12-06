@@ -198,3 +198,21 @@ describe('datasets compartidos', () => {
 		assert.equal(fs.existsSync(file), false);
 	});
 });
+
+describe('opciones de API', () => {
+	test('maxIris por API y elementos de sólo lectura', async () => {
+		const api = { schemaVersion: 3, apiId: 'opciones', versionCode: 1, options: { maxIris: 2 },
+			endpoints: [{ id: 's', type: 'sparql', sparqlURI: mock.url, sparqlUpdate: { sparqlURI: mock.url } }],
+			model: [{ id: 'Thing', writable: false, props: [{ label: 'name', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/name' }] }],
+			queryTemplates: [] };
+		assert.equal((await request(server, 'PUT', '/apis/opciones', { auth: ROOT, json: api })).status, 201);
+		const iris = n => Array.from({ length: n }, (_, i) => ['iris', `http://ex.org/t${i}`]);
+		assert.equal((await request(server, 'GET', '/apis/opciones/resources?' + qs([['id', 'Thing'], ...iris(2)]), { auth: ROOT })).status, 200);
+		const many = await request(server, 'GET', '/apis/opciones/resources?' + qs([['id', 'Thing'], ...iris(3)]), { auth: ROOT });
+		assert.equal(many.status, 400);
+		assert.match(many.data.message, /max\. 2/);
+		const put = await request(server, 'PUT', '/apis/opciones/resource?' + qs({ id: 'Thing', iri: 'http://ex.org/t1' }), { auth: ROOT, json: { iri: 'http://ex.org/t1', name: 'x' } });
+		assert.equal(put.status, 405);
+		assert.equal((await request(server, 'DELETE', '/apis/opciones/resource?' + qs({ id: 'Thing', iri: 'http://ex.org/t1' }), { auth: ROOT })).status, 405);
+	});
+});

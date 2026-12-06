@@ -437,11 +437,13 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 		// los joins, una vez extraídos tipos y props (pueden usar sus valores como entrada)
 		respJoins.push(...await Promise.all(melext.joins.map(join => extractJoin(work, join, api, qinfo))));
 
-		// a la caché sólo los recursos con datos (los vacíos devuelven {iri} sin ocupar la caché)
+		// a la caché sólo los recursos con datos (los vacíos devuelven {iri} sin ocupar la caché),
+		// salvo que la API pida guardarlos también (options.cache.storeEmpty)
+		const storeEmpty = api.config.options?.cache?.storeEmpty === true;
 		cacheModelIndex[api.config.apiId] ??= Object.create(null);
 		cacheModelIndex[api.config.apiId][mel.id] ??= new Set();
 		for (const [iri, ent] of building) {
-			if (!hasData(ent))
+			if (!storeEmpty && !hasData(ent))
 				continue;
 			cache.set(resourceKey(api, mel.id, iri), ent, setOptions);
 			cacheModelIndex[api.config.apiId][mel.id].add(iri);
