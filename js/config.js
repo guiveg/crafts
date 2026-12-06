@@ -40,7 +40,10 @@ config.trustProxy ??= false;
 // validación de las respuestas contra la especificación OpenAPI (cara con respuestas grandes)
 config.validateResponses ??= process.env.NODE_ENV !== 'production';
 // máximo de IRIs en una llamada a /resources
-config.maxIrisPerRequest ??= 300;
+config.maxIrisPerRequest ??= 500;
+// tamaño máximo de las cabeceras HTTP, URL incluida (Node rechaza con 431 por encima; su valor
+// por defecto, 16 KB, no basta para 500 IRIs completas en /resources)
+config.maxHeaderSize ??= 64 * 1024;
 // tamaño máximo absoluto de una subida de fichero (las cuotas de cada usuario van aparte)
 config.maxUploadBytes ??= 2 * 1024 * 1024 * 1024;
 // límites por IP de registro, activación y autenticaciones fallidas (null desactiva cada uno)

@@ -46,7 +46,7 @@ What's new in version 3
 * **Any registered user can publish APIs**, within per-user quotas (number of APIs, file storage, upload size, DuckDB memory, threads, query time and rows). Root can raise them with `PATCH /users/{login}/quotas`; root's own APIs have no quotas.
 * **Security hardening.** Query parameters are escaped for SPARQL and SQL, IRIs are strictly validated, file query templates may only run `SELECT` statements on a sandboxed DuckDB (no access to the server's files or network), and the APIs of non-root users cannot reach private or local network addresses (except for the hosts listed in `trustedHosts`). Internal errors are logged with a reference instead of being returned to clients.
 * **Credentials and logs.** Passwords are stored as scrypt hashes (existing plaintext passwords are migrated on start). Logs keep a short hash of API tokens instead of the tokens, and analytics use an anonymous identifier that changes every day.
-* **Limits.** Per-IP limits on registration, activation and failed authentications; at most 300 IRIs per call to `/resources`; file uploads are streamed to disk (up to 2 GB by default, within the owner's quota).
+* **Limits.** Per-IP limits on registration, activation and failed authentications; at most 500 IRIs per call to `/resources` (configurable, with HTTP headers of up to 64 KB so that long URLs fit); file uploads are streamed to disk (up to 2 GB by default, within the owner's quota).
 * **Robustness and performance.** Resources are built per request and only complete ones are cached; pages of IRIs are requested in parallel under a concurrency limit shared by every API on the same SPARQL endpoint; idle DuckDB instances are closed; responses are compressed.
 
 Files endpoints are read-only beyond whole-file replacement: row-level updates are not supported yet.
@@ -76,7 +76,7 @@ The configuration file can be loaded from another path with the `CRAFTS_CONFIG` 
 * `maxIriLength` and `defaultOptions.endpoints.timeoutMs` (timeout of SPARQL requests).
 
 * `trustProxy`: IP (or IPs) of the reverse proxy, if any (see Deployment).
-* `maxIrisPerRequest`, `maxUploadBytes`, `rateLimits`, `duckdbPool` and `validateResponses` (see `config.example.js`).
+* `maxIrisPerRequest`, `maxHeaderSize`, `maxUploadBytes`, `rateLimits`, `duckdbPool` and `validateResponses` (see `config.example.js`).
 
 To run the test suite (unit and integration tests, with a mock SPARQL endpoint):
 

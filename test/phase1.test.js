@@ -206,6 +206,27 @@ describe('registro y activación', () => {
 	});
 });
 
+describe('URLs largas', () => {
+	test('/resources admite URLs de más de 16 KB (el límite por defecto de Node)', async () => {
+		const srv = await startCrafts({ users: { root: structuredClone(USERS.root) } });
+		try {
+			const api = { apiId: 'larga', versionCode: 1, endpoints: [{ id: 's', type: 'sparql', sparqlURI: mock.url }],
+				model: [{ id: 'Thing', props: [{ label: 'name', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/name' }] }],
+				queryTemplates: [] };
+			assert.equal((await request(srv, 'PUT', '/apis/larga', { auth: ROOT, json: api })).status, 201);
+			const base = 'https://datos.iepnb.es/recurso/sector-publico/medio-ambiente/ifn4/plot/plot-';
+			const iris = Array.from({ length: 500 }, (_, i) => ['iris', `${base}${String(i).padStart(6, '0')}`]);
+			const url = '/apis/larga/resources?' + qs([['id', 'Thing'], ...iris]);
+			assert.ok(url.length > 40000, String(url.length));
+			const r = await request(srv, 'GET', url, { auth: ROOT });
+			assert.equal(r.status, 200, JSON.stringify(r.data).slice(0, 200));
+			assert.equal(r.data.length, 500);
+		} finally {
+			await srv.cleanup();
+		}
+	});
+});
+
 // al final: bloquean la IP de las pruebas
 describe('límites por IP', () => {
 	test('el registro tiene un máximo de altas por IP', async () => {
