@@ -20,3 +20,4 @@ js/duckdbManager_ficheros.js
 
 # OS files
 .DS_Store
+data/secrets.json

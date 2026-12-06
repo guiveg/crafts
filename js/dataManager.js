@@ -854,88 +854,106 @@ function extractSPARQLValue(val, solouri) {
 
 
 // nov-26: EXTRACTORS
+// dic-26 (fase 2): extractores generalizados
+// match: IRIs que encajan con iriRegex; cada grupo con nombre tiene un tipo (string por defecto)
+// inputs: valores construidos con plantillas a partir de los grupos
+// source: endpoint de ficheros, fichero y unión de entradas con columnas
+// Los valores se comprueban contra su tipo antes de consultar y van como parámetros enlazados
+const OUTPUT_EXPRESSIONS = {
+	"xsd:string": col => `TRY_CAST(${col} AS VARCHAR)`,
+	"xsd:date": col => `strftime(TRY_CAST(${col} AS DATE), '%Y-%m-%d')`,
+	"xsd:dateTime": col => `strftime(TRY_CAST(${col} AS TIMESTAMP), '%Y-%m-%dT%H:%M:%SZ')`,
+	"xsd:integer": col => `TRY_CAST(${col} AS BIGINT)`,
+	"xsd:decimal": col => `TRY_CAST(${col} AS DOUBLE)`,
+	"xsd:boolean": col => `TRY_CAST(${col} AS BOOLEAN)`,
+	"iri": col => `TRY_CAST(${col} AS VARCHAR)`,
+	"wkt": col => `TRY_CAST(${col} AS VARCHAR)`
+};
+// valor de una entrada según su tipo; undefined si no encaja
+function typedInput(value, type) {
+	if (value == null)
+		return null;
+	const text = String(value).trim();
+	switch (type) {
+		case "integer":
+			return /^[+-]?\d+$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : undefined;
+		case "number":
+			return /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text) && Number.isFinite(Number(text)) ? Number(text) : undefined;
+		default:
+			return String(value);
+	}
+}
 async function processExtractors(work, ext, api, qinfo) {
 	const eviris = work.iris;
 	// expresión regular de las IRIs del recurso (compilada una sola vez)
-	const ire = compiledRegex(ext.iriRegex);
+	const ire = compiledRegex(ext.match.iriRegex);
 	const rnames = namedGroups(ire);
-	
-	
-	// inicializo un mapa para cada eviri	
+	const groupTypes = ext.match.groups ?? {};
+	const inputTypes = Object.fromEntries((ext.inputs ?? []).map(input => [input.name, input.type ?? "string"]));
+	const typeOf = name => inputTypes[name] ?? groupTypes[name] ?? "string";
+
+	// valores de los grupos y de las entradas de cada IRI que encaja
 	const mapaux = new Map();
 	for (const iri of eviris) {
-		// compruebo si pasa iriRegex
 		const match = iri.match(ire);
 		if (!match)
-			continue;			
-		// preparo un objeto con los valores para rnames
+			continue;
 		const objvals = Object.fromEntries(rnames.map(name => [ name, match.groups?.[name] ]));
-		// guardo en el mapa		
+		for (const input of ext.inputs ?? [])
+			objvals[input.name] = mustache.render(input.template, objvals, {}, util.RAW_MUSTACHE);
 		mapaux.set(iri, objvals);
 	}
-	
-	// nada que hacer si no hay ningún resource
 	if (mapaux.size === 0)
 		return { numberOfQueries: 0, allQueries: 0 };
-	
-	// parámetros de entrada construidos con plantilla a partir de los regex
-	if (ext.inputPars) {
-		for (const inputPar of ext.inputPars) {
-			for (const [iri, objvals] of mapaux.entries())
-				objvals[inputPar.parameter] = mustache.render(inputPar.template, objvals, {}, util.RAW_MUSTACHE);
+
+	// filas de entrada: los valores de la unión, tipados, y la IRI
+	const joins = ext.source.join;
+	const params = [];
+	const valueRows = [];
+	for (const [iri, values] of mapaux) {
+		const row = [];
+		for (const join of joins) {
+			const value = typedInput(values[join.input], typeOf(join.input));
+			if (value === undefined)
+				break;
+			row.push(value);
 		}
+		if (row.length < joins.length) {
+			// valor incompatible con el tipo declarado: el recurso se queda sin estos datos
+			mapaux.delete(iri);
+			continue;
+		}
+		row.push(iri);
+		valueRows.push(`(${row.map(value => { params.push(value); return `$${params.length}`; }).join(", ")})`);
 	}
-	
-	
-	// dic-26: la consulta se construye aquí, sin Mustache: identificadores entre comillas
-	// y valores validados según su tipo (antes un grupo de la IRI de tipo number se pegaba
-	// sin comprobar, lo que permitía inyectar SQL desde la IRI pedida)
+	if (valueRows.length === 0)
+		return { numberOfQueries: 0, allQueries: 0 };
+
 	const q = util.quoteSqlIdentifier;
 	// las columnas pueden ser rutas a campos de estructuras o listas (p.ej. geometry.coordinates[1] en un GeoJSON)
 	const qpath = util.sqlColumnPath;
 	const outputCols = ext.output.map(out => {
 		const col = `f.${qpath(out.column)}`;
-		const expr = out.datatype === "xsd:date" ? `strftime(${col}, '%Y-%m-%d')` : col;
-		return `${expr} AS ${q(out.variable)}`;
+		const expr = out.datatype != null ? OUTPUT_EXPRESSIONS[out.datatype](col) : col;
+		return `${expr} AS ${q(out.label)}`;
 	});
-	const joinParams = ext.inputJoin.map(join => join.parameter);
-	const valueRows = [];
-	for (const [iri, values] of mapaux) {
-		const cells = [];
-		let valid = true;
-		for (const join of ext.inputJoin) {
-			const literal = toSqlLiteral(values[join.parameter], join.type);
-			if (literal === undefined) {
-				valid = false;
-				break;
-			}
-			cells.push(literal);
-		}
-		if (!valid) {
-			// valor incompatible con el tipo declarado: el recurso se queda sin estos datos
-			mapaux.delete(iri);
-			continue;
-		}
-		cells.push(`'${util.escapeSqlString(iri)}'`);
-		valueRows.push(`(${cells.join(", ")})`);
-	}
-	if (valueRows.length === 0)
-		return { numberOfQueries: 0, allQueries: 0 };
-	const inputCols = [...joinParams.map(par => q(par)), q("iri")].join(", ");
-	const joinCondition = ext.inputJoin
-		.map(join => `f.${qpath(join.column)} = i.${q(join.parameter)}`)
+	const inputCols = [...joins.map((join, k) => q(`in${k}`)), q("iri")].join(", ");
+	// la comparación sigue el tipo de la entrada: texto con texto ("01" no es 1) o número con número
+	const joinCondition = joins
+		.map((join, k) => typeOf(join.input) === "string"
+			? `CAST(f.${qpath(join.column)} AS VARCHAR) = i.${q(`in${k}`)}`
+			: `TRY_CAST(f.${qpath(join.column)} AS DOUBLE) = i.${q(`in${k}`)}`)
 		.join("\n  AND ");
 	const sql = `SELECT DISTINCT i."iri" AS "iri"${outputCols.map(c => `,\n  ${c}`).join("")}
-FROM ${q(ext.file)} AS f
+FROM ${q(ext.source.file)} AS f
 JOIN ( VALUES
 ${valueRows.join(",\n")}
 ) AS i( ${inputCols} )
 ON ${joinCondition}`;
-	logger.debug({ reqId: qinfo.quuid, apiId: qinfo.apiId, endpoint: ext.endpoint, query: sql });
-	
-	// petición a duckdbManager
-	const rows = await duckdbManager.executeQuery(qinfo.apiId, ext.endpoint, sql, { alias: ext.file });
-	
+	logger.debug({ reqId: qinfo.quuid, apiId: qinfo.apiId, endpoint: ext.source.endpoint, query: sql });
+
+	const rows = await duckdbManager.executeQuery(qinfo.apiId, ext.source.endpoint, sql, { params, alias: ext.source.file });
+
 	// proceso cada fila
 	for (const row of rows) {
 		// sólo guardo si es una de las iris en cuestión
@@ -950,8 +968,8 @@ ON ${joinCondition}`;
 			// un objeto por fila
 			const rowobj = {};
 			for (const outel of ext.output) {
-				if (row[outel.variable] != null)
-					rowobj[outel.variable] = row[outel.variable];
+				if (row[outel.label] != null)
+					rowobj[outel.label] = row[outel.label];
 			}
 			// guardo
 			objaux[ext.container].push(rowobj);
@@ -959,12 +977,12 @@ ON ${joinCondition}`;
 		else {
 			// incluyo los valores
 			for (const outel of ext.output) {
-				const value = row[outel.variable];
+				const value = row[outel.label];
 				if (value == null)
 					continue;
-				if (!objaux[outel.variable])
-					objaux[outel.variable] = [];
-				objaux[outel.variable].push(value);
+				if (!objaux[outel.label])
+					objaux[outel.label] = [];
+				objaux[outel.label].push(value);
 			}
 		}
 	}
@@ -1065,18 +1083,6 @@ function getNamedGroupNames(regex) {
     }
   }
   return names;
-}
-// dic-26: literal SQL de una entrada de extractor; undefined si el valor no encaja con el tipo
-function toSqlLiteral(value, type) {
-	if (value == null)
-		return "NULL";
-	if (type === "number") {
-		const text = String(value).trim();
-		if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text) || !Number.isFinite(Number(text)))
-			return undefined;
-		return String(Number(text));
-	}
-	return `'${util.escapeSqlString(value)}'`;
 }
 function applyTransform(transform, target, baseContext = {}, qinfo = null) {
 	const { source, variable } = transform;

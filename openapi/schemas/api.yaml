@@ -16,6 +16,11 @@ components:
       type: object
       additionalProperties: false
       properties:
+        schemaVersion:
+          type: integer
+          enum:
+            - 3
+          description: Version of the configuration schema. Older configurations (without it) are migrated automatically when loaded or published
         apiId:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,64}$
@@ -46,6 +51,13 @@ components:
                   minimum: 0
                 querySliding:
                   type: boolean
+                storeEmpty:
+                  type: boolean
+                  description: Also cache resources without data (default false)
+            maxIris:
+              type: integer
+              minimum: 1
+              description: Maximum number of IRIs per call to /resources for this API (at most the server limit)
         endpoints:
           type: array
           items:
@@ -80,23 +92,8 @@ components:
                   limit:
                     type: integer
                     minimum: 1
-                  authInfo:
-                    type: object
-                    additionalProperties: false
-                    properties:
-                      user:
-                        type: string
-                      password:
-                        type: string
-                      type:
-                        type: string
-                        enum:
-                          - basic
-                          - digest
-                    required:
-                      - user
-                      - password
-                      - type
+                  auth:
+                    $ref: "#/components/schemas/EndpointAuth"
                   sparqlUpdate:
                     type: object
                     additionalProperties: false
@@ -112,23 +109,8 @@ components:
                         enum:
                           - GET
                           - POST
-                      authInfo:
-                        type: object
-                        additionalProperties: false
-                        properties:
-                          user:
-                            type: string
-                          password:
-                            type: string
-                          type:
-                            type: string
-                            enum:
-                              - basic
-                              - digest
-                        required:
-                          - user
-                          - password
-                          - type
+                      auth:
+                        $ref: "#/components/schemas/EndpointAuth"
                 required:
                   - id
                   - type
@@ -143,6 +125,14 @@ components:
                     type: string
                     enum:
                       - files
+                  dataset:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,64}$
+                    description: Name of a dataset shared by the files endpoints of the same owner (by default, the files belong to this endpoint only)
+                  files:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FileDeclaration"
                 required:
                   - id
                   - type
@@ -257,95 +247,7 @@ components:
               extractors:
                 type: array
                 items:
-                  type: object
-                  additionalProperties: false
-                  properties:
-                    iriRegex:
-                      type: string
-                    container:
-                      type: string
-                    labels:
-                      type: array
-                      items:
-                        type: string
-                      minItems: 1
-                      uniqueItems: true
-                    endpoint:
-                      type: string
-                    file:
-                      type: string
-                    inputPars:
-                      type: array
-                      items:
-                        type: object
-                        additionalProperties: false
-                        properties:
-                          parameter:
-                            type: string
-                          template:
-                            type: string
-                        required:
-                          - parameter
-                          - template
-                    inputJoin:
-                      type: array
-                      items:
-                        type: object
-                        additionalProperties: false
-                        properties:
-                          parameter:
-                            type: string
-                          column:
-                            type: string
-                          type:
-                            type: string
-                            enum:
-                              - string
-                              - number
-                        required:
-                          - parameter
-                          - column
-                          - type
-                    output:
-                      type: array
-                      items:
-                        type: object
-                        additionalProperties: false
-                        properties:
-                          column:
-                            type: string
-                          variable:
-                            type: string
-                          datatype:
-                            type: string
-                            enum:
-                              - xsd:date
-                        required:
-                          - column
-                          - variable
-                    transforms:
-                      $ref: "#/components/schemas/TransformsFull"
-                    targets:
-                      type: array
-                      items:
-                        type: object
-                        additionalProperties: false
-                        properties:
-                          label:
-                            type: string
-                          targetId:
-                            type: string
-                          embed:
-                            type: boolean
-                        required:
-                          - label
-                          - targetId
-                  required:
-                    - iriRegex
-                    - labels
-                    - endpoint
-                    - file
-                    - output
+                  $ref: "#/components/schemas/Extractor"
               joins:
                 type: array
                 items:
@@ -411,134 +313,17 @@ components:
                           - propiri
               notest:
                 type: boolean
+              writable:
+                type: boolean
+                description: Whether PUT, PATCH and DELETE of resources are allowed for this element (default true)
             required:
               - id
         queryTemplates:
           type: array
           items:
-            oneOf:
-              - type: object
-                additionalProperties: false
-                properties:
-                  id:
-                    type: string
-                  endpoint:
-                    type: string
-                  description:
-                    type: string
-                  template:
-                    type: string
-                  define:
-                    type: string
-                  variables:
-                    type: array
-                    items:
-                      type: string
-                  parameters:
-                    type: array
-                    items:
-                      type: object
-                      additionalProperties: false
-                      properties:
-                        label:
-                          type: string
-                        type:
-                          type: string
-                          enum:
-                            - iri
-                            - string
-                            - number
-                            - integer
-                            - boolean
-                            - iri[]
-                            - string[]
-                            - number[]
-                            - integer[]
-                            - boolean[]
-                        optional:
-                          type: boolean
-                      required:
-                        - label
-                        - type
-                  notest:
-                    type: boolean
-                required:
-                  - id
-                  - endpoint
-                  - template
-                  - variables
-                  - parameters
-              - type: object
-                additionalProperties: false
-                properties:
-                  id:
-                    type: string
-                  endpoint:
-                    type: string
-                  description:
-                    type: string
-                  file:
-                    type: string
-                  selectTemplate:
-                    type: string
-                  whereTemplate:
-                    type: string
-                  variables:
-                    type: array
-                    items:
-                      type: object
-                      additionalProperties: false
-                      properties:
-                        label:
-                          type: string
-                        type:
-                          type: string
-                          enum:
-                            - iri
-                            - string
-                            - number
-                            - integer
-                            - boolean
-                      required:
-                        - label
-                        - type
-                  parameters:
-                    type: array
-                    items:
-                      type: object
-                      additionalProperties: false
-                      properties:
-                        label:
-                          type: string
-                        type:
-                          type: string
-                          enum:
-                            - iri
-                            - string
-                            - number
-                            - integer
-                            - boolean
-                            - iri[]
-                            - string[]
-                            - number[]
-                            - integer[]
-                            - boolean[]
-                        optional:
-                          type: boolean
-                      required:
-                        - label
-                        - type
-                  notest:
-                    type: boolean
-                required:
-                  - id
-                  - endpoint
-                  - file
-                  - selectTemplate
-                  - whereTemplate
-                  - variables
-                  - parameters
+            $ref: "#/components/schemas/QueryTemplate"
       required:
+        - schemaVersion
         - apiId
         - versionCode
         - endpoints
@@ -678,3 +463,277 @@ components:
           $ref: "#/components/schemas/TransformsBasic"
       required:
         - source
+    EndpointAuth:
+      type: object
+      additionalProperties: false
+      description: Credentials of the endpoint, stored on the server as a named secret (see /secrets)
+      properties:
+        secret:
+          type: string
+          pattern: ^[A-Za-z0-9_.-]{1,64}$
+      required:
+        - secret
+    FileDeclaration:
+      type: object
+      additionalProperties: false
+      description: Expected structure of a file of a files endpoint; uploads are read and checked with it. Files that are not declared are read with type detection
+      properties:
+        alias:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{0,62}$
+        description:
+          type: string
+        format:
+          type: string
+          enum:
+            - csv
+            - json
+            - parquet
+        columns:
+          type: object
+          description: Column names and DuckDB types (e.g. VARCHAR, INTEGER, DOUBLE, DATE, TIMESTAMP, BOOLEAN)
+          additionalProperties:
+            type: string
+            pattern: ^[A-Za-z][A-Za-z0-9_ (),]*$
+        primaryKey:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+        csv:
+          type: object
+          additionalProperties: false
+          properties:
+            delimiter:
+              type: string
+              minLength: 1
+              maxLength: 4
+            header:
+              type: boolean
+            quote:
+              type: string
+              maxLength: 1
+            escape:
+              type: string
+              maxLength: 1
+            nullstr:
+              type: string
+            skip:
+              type: integer
+              minimum: 0
+            dateformat:
+              type: string
+            timestampformat:
+              type: string
+      required:
+        - alias
+    Extractor:
+      type: object
+      additionalProperties: false
+      description: Maps resources whose IRI matches "match" to rows of a file
+      properties:
+        match:
+          type: object
+          additionalProperties: false
+          properties:
+            iriRegex:
+              type: string
+            groups:
+              type: object
+              description: Type of each named group of iriRegex (string by default); an IRI whose group does not fit its type is not looked up
+              additionalProperties:
+                type: string
+                enum:
+                  - string
+                  - integer
+                  - number
+          required:
+            - iriRegex
+        inputs:
+          type: array
+          description: Values built from the named groups with a Mustache template
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              name:
+                type: string
+              template:
+                type: string
+              type:
+                type: string
+                enum:
+                  - string
+                  - integer
+                  - number
+            required:
+              - name
+              - template
+        source:
+          type: object
+          additionalProperties: false
+          properties:
+            endpoint:
+              type: string
+            file:
+              type: string
+            join:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  input:
+                    type: string
+                    description: A named group of iriRegex or an input
+                  column:
+                    type: string
+                required:
+                  - input
+                  - column
+          required:
+            - endpoint
+            - file
+            - join
+        labels:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          uniqueItems: true
+        container:
+          type: string
+        output:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              column:
+                type: string
+              label:
+                type: string
+              datatype:
+                type: string
+                enum:
+                  - xsd:string
+                  - xsd:date
+                  - xsd:dateTime
+                  - xsd:integer
+                  - xsd:decimal
+                  - xsd:boolean
+                  - iri
+                  - wkt
+            required:
+              - column
+              - label
+        transforms:
+          $ref: "#/components/schemas/TransformsFull"
+        targets:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              label:
+                type: string
+              targetId:
+                type: string
+              embed:
+                type: boolean
+            required:
+              - label
+              - targetId
+      required:
+        - match
+        - source
+        - labels
+        - output
+    QueryTemplate:
+      type: object
+      additionalProperties: false
+      description: SPARQL template (Mustache) for a sparql endpoint, or SQL template for a files endpoint. In SQL, values are bound parameters ($name) and Mustache is only allowed for sections ({{#name}}...{{/name}})
+      properties:
+        id:
+          type: string
+        endpoint:
+          type: string
+        description:
+          type: string
+        template:
+          type: string
+        define:
+          type: string
+        variables:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              label:
+                type: string
+              type:
+                type: string
+                enum:
+                  - iri
+                  - string
+                  - number
+                  - integer
+                  - boolean
+            required:
+              - label
+        parameters:
+          type: array
+          items:
+            $ref: "#/components/schemas/QueryParameter"
+        notest:
+          type: boolean
+      required:
+        - id
+        - endpoint
+        - template
+        - variables
+        - parameters
+    QueryParameter:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          type: string
+          pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+        type:
+          type: string
+          enum:
+            - iri
+            - string
+            - number
+            - integer
+            - boolean
+            - iri[]
+            - string[]
+            - number[]
+            - integer[]
+            - boolean[]
+        description:
+          type: string
+        optional:
+          type: boolean
+        default:
+          description: Value used when the parameter is not in the request (makes it optional)
+        min:
+          type: number
+        max:
+          type: number
+        enum:
+          type: array
+          minItems: 1
+        pattern:
+          type: string
+        maxItems:
+          type: integer
+          minimum: 1
+      required:
+        - label
+        - type

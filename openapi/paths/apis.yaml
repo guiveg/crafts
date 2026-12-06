@@ -90,12 +90,14 @@ paths:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,64}$
       requestBody:
-        description: The API configuration to create or update
+        description: The API configuration to create or update, following the Api schema. Configurations of previous versions (without schemaVersion) are accepted and migrated before validation; credentials found in them (authInfo) are moved to secrets of the owner
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/Api"
+              type: object
+              required:
+                - apiId
       responses:
         "200":
           description: API updated

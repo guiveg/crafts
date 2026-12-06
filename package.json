@@ -12,6 +12,8 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@duckdb/node-api": "^2.0.1-r.1",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "body-parser": "^2.3.0",
     "compression": "^1.8.2",
     "cors": "^2.8.6",
