@@ -14,6 +14,12 @@ const upload = require('../http/upload');
 const router = express.Router();
 const FILES = '/apis/:apiId/:endpoint/files';
 
+// dic-26 (fase 2): un dataset puede estar en varias APIs; se limpian las cachés de todas
+function cleanSharingCaches(apiId, endpoint) {
+	for (const sharing of duckdbManager.apisSharing(apiId, endpoint))
+		dataManager.cleanAPICache(sharing);
+}
+
 // LISTADO
 router.get(FILES, requireReadAccess, loadApi, loadFilesEndpoint, route('File listing error', async (req, res) => {
 	res.status(200).json(await duckdbManager.listFiles(req.params.apiId, req.params.endpoint));
@@ -91,7 +97,9 @@ router.put(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint, ro
 		await checkTotal(size);
 		if (size > 0 && mediaType === 'application/json' && !await upload.looksLikeJsonRecords(target.path))
 			throw new HttpError(422, 'JSON must be a non-empty array of objects');
-		result = await duckdbManager.putFile(apiId, endpoint, alias, { path: target.path, size }, mediaType);
+		// dic-26 (fase 2): declaración del fichero en el endpoint, si la hay
+		const declaration = res.locals.api.config.endpoints.find(ep => ep.id === endpoint)?.files?.find(f => f.alias === alias) ?? null;
+		result = await duckdbManager.putFile(apiId, endpoint, alias, { path: target.path, size }, mediaType, declaration);
 	} catch (error) {
 		if (error instanceof duckdbManager.InvalidFileContentError)
 			throw new HttpError(422, error.message);
@@ -99,7 +107,7 @@ router.put(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint, ro
 	} finally {
 		await target.cleanup().catch(error => logger.warn({ error: error.message, info: 'Could not remove an upload' }));
 	}
-	dataManager.cleanAPICache(apiId);
+	cleanSharingCaches(apiId, endpoint);
 	const location = `${config.prepath}/${config.apisPath}/${apiId}/${endpoint}/files/${alias}`;
 	const body = {
 		status: result.created ? 201 : 200,
@@ -119,7 +127,7 @@ router.delete(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint,
 	const deleted = await duckdbManager.deleteFile(apiId, endpoint, alias);
 	if (deleted == null)
 		throw new HttpError(404, `File not found: "${alias}"`);
-	dataManager.cleanAPICache(apiId);
+	cleanSharingCaches(apiId, endpoint);
 	res.status(200).json({ status: 200, message: 'File deleted' });
 }));
 

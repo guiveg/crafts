@@ -491,10 +491,10 @@ components:
             - parquet
         columns:
           type: object
-          description: Column names and DuckDB types (e.g. VARCHAR, INTEGER, DOUBLE, DATE, TIMESTAMP, BOOLEAN)
+          description: Column names and DuckDB types (e.g. VARCHAR, INTEGER, DOUBLE, DATE, TIMESTAMP, BOOLEAN, DECIMAL(10,2), INTEGER[]); columns not declared are detected
           additionalProperties:
             type: string
-            pattern: ^[A-Za-z][A-Za-z0-9_ (),]*$
+            pattern: ^[A-Za-z][A-Za-z0-9_]*(\(\d+(,\d+)?\))?(\[\])?$
         primaryKey:
           type: array
           minItems: 1
