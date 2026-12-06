@@ -4,6 +4,7 @@
 
 // librerías externas
 const fs = require('node:fs');
+const http = require('node:http');
 const express = require('express');
 const bodyParser = require('body-parser');
 const swaggerUi = require('swagger-ui-express');
@@ -175,7 +176,7 @@ function createApp() {
 }
 
 function startServer(app) {
-	server = app.listen(config.port, () => {
+	server = http.createServer({ maxHeaderSize: config.maxHeaderSize }, app).listen(config.port, () => {
 		logger.info('CRAFTS server started on port ' + config.port);
 	});
 }

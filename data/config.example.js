@@ -52,7 +52,10 @@ const config = {
 	// e.g. "192.0.2.10" or ["192.0.2.10", "192.0.2.11"]. Without it, every client gets the proxy's IP
 	trustProxy: false,
 	// maximum number of IRIs in a call to /resources
-	maxIrisPerRequest: 300,
+	maxIrisPerRequest: 500,
+	// maximum size of the HTTP headers, URL included (long /resources URLs); the reverse proxy
+	// must also accept them (e.g. large_client_header_buffers in nginx)
+	maxHeaderSize: 64 * 1024,
 	// absolute maximum size of a file upload (user quotas still apply)
 	maxUploadBytes: 2 * 1024 * 1024 * 1024, // 2 GB
 	// per-IP limits of registration (POST /users), activation and failed authentications
