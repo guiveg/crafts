@@ -11,6 +11,7 @@ const modelValidator = require('../modelValidator');
 const { HttpError, route } = require('../http/errors');
 const { requireReadToken, requireApiAdmin, loadApi } = require('../http/access');
 
+const apiOpenapi = require('../apiOpenapi');
 const router = express.Router();
 
 const apiPath = apiId => config.prepath + '/' + config.apisPath + '/' + apiId;
@@ -84,6 +85,11 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 }));
 
 // NUEVOS TOKENS DE ACCESO
+// dic-26 (fase 2): especificación OpenAPI de la API, generada desde su configuración
+router.get('/apis/:apiId/openapi.json', requireReadToken, loadApi, route('API error', (req, res) => {
+	res.json(apiOpenapi.buildSpec(res.locals.api));
+}));
+
 router.post('/apis/:apiId/tokens', requireApiAdmin, loadApi, route('Regenerate API tokens error', async (req, res) => {
 	userStore.regenerateTokens(req.params.apiId);
 	await userStore.save();

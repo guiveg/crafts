@@ -168,6 +168,57 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/openapi.json:
+    get:
+      summary: Get the OpenAPI specification of an API
+      description: |
+        Specification generated from the configuration of the API: each query template is an
+        operation with its parameters and constraints, and each model element has its read
+        operations (and write operations if it is writable), with a schema of its resources.
+        The operations use the paths `/apis/{apiId}/query/{queryId}`, `/apis/{apiId}/resource/{elementId}`
+        and `/apis/{apiId}/resources/{elementId}`, equivalent to the ones with the `id` query parameter.
+        The specification can be opened with any OpenAPI tool (e.g. Swagger UI) or used to generate clients
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - api
+      operationId: getApiOpenapi
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      responses:
+        "200":
+          description: An OpenAPI 3.0 specification
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - openapi
+                  - paths
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
   /apis/{apiId}/tokens:
     post:
       summary: Regenerate the access tokens of a CRAFTS API

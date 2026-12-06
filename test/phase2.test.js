@@ -216,3 +216,67 @@ describe('opciones de API', () => {
 		assert.equal((await request(server, 'DELETE', '/apis/opciones/resource?' + qs({ id: 'Thing', iri: 'http://ex.org/t1' }), { auth: ROOT })).status, 405);
 	});
 });
+
+describe('OpenAPI por API', () => {
+	const makeApi = () => ({ schemaVersion: 3, apiId: 'especif', versionCode: 4, options: { maxIris: 50 },
+		endpoints: [{ id: 's', type: 'sparql', sparqlURI: mock.url, sparqlUpdate: { sparqlURI: mock.url } },
+			{ id: 'f', type: 'files', files: [{ alias: 'nums', format: 'csv', columns: { n: 'INTEGER' } }] }],
+		model: [{ id: 'Thing', props: [{ label: 'name', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/name' }] },
+			{ id: 'Fixed', writable: false, props: [{ label: 'name', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/name' }] }],
+		queryTemplates: [{ id: 'mayores', endpoint: 'f', description: 'Números mayores que un mínimo',
+			template: 'SELECT n FROM nums WHERE n >= $min{{#tope}} AND n <= $tope{{/tope}} ORDER BY n',
+			variables: [{ label: 'n', type: 'integer' }],
+			parameters: [{ label: 'min', type: 'integer', min: 0, default: 0 }, { label: 'tope', type: 'integer', optional: true, max: 100 }] }] });
+	let spec;
+	before(async () => {
+		assert.equal((await request(server, 'PUT', '/apis/especif', { auth: ROOT, json: makeApi() })).status, 201);
+		assert.equal((await request(server, 'PUT', '/apis/especif/f/files/nums', { auth: ROOT, body: 'n\n1\n5\n9\n', contentType: 'text/csv' })).status, 201);
+		const r = await request(server, 'GET', '/apis/especif/openapi.json', { auth: ROOT });
+		assert.equal(r.status, 200);
+		spec = r.data;
+	});
+	test('describe plantillas, elementos y ficheros con sus restricciones', () => {
+		assert.equal(spec.info.version, '4');
+		const query = spec.paths['/query/mayores'].get;
+		assert.equal(query.summary, 'Números mayores que un mínimo');
+		assert.deepEqual(query.parameters.map(p => [p.name, p.required, p.schema]), [
+			['min', false, { type: 'integer', minimum: 0, default: 0 }],
+			['tope', false, { type: 'integer', maximum: 100 }]]);
+		assert.deepEqual(spec.paths['/resources/Thing'].get.parameters[0].schema.maxItems, 50);
+		assert.deepEqual(Object.keys(spec.paths['/resource/Thing']), ['get', 'put', 'patch', 'delete']);
+		assert.deepEqual(Object.keys(spec.paths['/resource/Fixed']), ['get']);
+		assert.deepEqual(spec.paths['/f/files/{alias}'].parameters[0].schema.enum, ['nums']);
+		assert.ok(spec.components.schemas.Thing.properties.name);
+	});
+	test('es una especificación válida y sus rutas funcionan', async () => {
+		// el validador comprueba la especificación al cargarla
+		const express = require('express');
+		const validator = require('express-openapi-validator');
+		const app = express();
+		app.use(validator.middleware({ apiSpec: structuredClone({ ...spec, servers: [{ url: '/' }] }), validateRequests: true, validateSecurity: false }));
+		app.get('/query/mayores', (req, res) => res.json({ ok: req.query.min }));
+		app.use((err, req, res, next) => res.status(err.status ?? 500).json({ message: err.message }));
+		const probe = await new Promise(resolve => {
+			const s = app.listen(0, async () => {
+				const base = `http://127.0.0.1:${s.address().port}`;
+				const out = [await fetch(base + '/query/mayores?min=2'), await fetch(base + '/query/mayores?min=-1')];
+				s.close();
+				resolve(await Promise.all(out.map(async r => [r.status, await r.json()])));
+			});
+		});
+		assert.deepEqual(probe[0], [200, { ok: 2 }]);
+		assert.equal(probe[1][0], 400);
+		// las rutas con el identificador en el camino equivalen a las de ?id=
+		const q = await request(server, 'GET', '/apis/especif/query/mayores?' + qs({ min: 2, tope: 8 }), { auth: ROOT });
+		assert.equal(q.status, 200, JSON.stringify(q.data));
+		assert.deepEqual(q.data.results.bindings.map(b => b.n.value), ['5']);
+		const viaId = await request(server, 'GET', '/apis/especif/query?' + qs({ id: 'mayores', min: 2, tope: 8 }), { auth: ROOT });
+		assert.deepEqual(viaId.data.results, q.data.results);
+		const one = await request(server, 'GET', '/apis/especif/resource/Thing?' + qs({ iri: 'http://ex.org/t1' }), { auth: ROOT });
+		assert.equal(one.status, 200);
+		assert.equal(one.data.iri, 'http://ex.org/t1');
+		const many = await request(server, 'GET', '/apis/especif/resources/Thing?' + qs([['iris', 'http://ex.org/t1'], ['iris', 'http://ex.org/t2']]), { auth: ROOT });
+		assert.equal(many.data.length, 2);
+		assert.equal((await request(server, 'GET', '/apis/especif/query/noexiste', { auth: ROOT })).status, 400);
+	});
+});
