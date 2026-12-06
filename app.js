@@ -19,6 +19,7 @@ const config = require('./js/config');
 const logger = require('./js/logger');
 const userStore = require('./js/userStore');
 const apiRegistry = require('./js/apiRegistry');
+const secretStore = require('./js/secretStore');
 const duckdbManager = require('./js/duckdbManager');
 const { loadSpec } = require('./js/openapi');
 const requestLog = require('./js/http/requestLog');
@@ -151,6 +152,7 @@ function createApp() {
 	app.use(require('./js/routes/files'));
 	app.use(require('./js/routes/resources'));
 	app.use(require('./js/routes/queries'));
+	app.use(require('./js/routes/secrets'));
 
 	// manejador de errores (validador OpenAPI, /logs y errores no capturados)
 	app.use((err, req, res, next) => {
@@ -184,6 +186,7 @@ function startServer(app) {
 async function start() {
 	// usuarios y APIs
 	await userStore.load();
+	await secretStore.load();
 	await apiRegistry.loadAll();
 	startServer(createApp());
 }

@@ -40,8 +40,6 @@ function rootApi(mockUrl) {
 				variables: [{ label: 'nombre', type: 'string' }, { label: 'valor', type: 'integer' }], parameters: [{ label: 'n', type: 'string' }] },
 			{ id: 'secreto', endpoint: 'f', file: 'datos', selectTemplate: "SELECT (SELECT content FROM read_text('data/users.json')) AS nombre",
 				whereTemplate: 'LIMIT 1', variables: [{ label: 'nombre', type: 'string' }], parameters: [] },
-			{ id: 'noSelect', endpoint: 'f', file: 'datos', selectTemplate: 'SELECT 1', whereTemplate: '; SET threads = 64',
-				variables: [{ label: 'x', type: 'integer' }], parameters: [] },
 			{ id: 'todo', endpoint: 'f', file: 'datos', selectTemplate: 'SELECT nombre', whereTemplate: '',
 				variables: [{ label: 'nombre', type: 'string' }], parameters: [] }
 		]
@@ -178,10 +176,14 @@ describe('DuckDB aislado (S1) y consultas sobre ficheros', () => {
 		assert.equal(r.status, 403);
 		assert.doesNotMatch(JSON.stringify(r.data), /changeme/);
 	});
-	test('sólo se admiten consultas SELECT', async () => {
-		const r = await request(server, 'GET', '/apis/demo/query?id=noSelect', { auth: ROOT });
+	test('sólo se admiten consultas SELECT (se rechazan al publicar la API)', async () => {
+		const api = rootApi(mock.url);
+		api.apiId = 'noselect';
+		api.queryTemplates.push({ id: 'noSelect', endpoint: 'f', file: 'datos', selectTemplate: 'SELECT 1', whereTemplate: '; SET threads = 64',
+			variables: [{ label: 'x', type: 'integer' }], parameters: [] });
+		const r = await request(server, 'PUT', '/apis/noselect', { auth: ROOT, json: api });
 		assert.equal(r.status, 400);
-		assert.doesNotMatch(JSON.stringify(r.data), /SET threads/);
+		assert.match(r.data.message, /Only SELECT|single SELECT/);
 	});
 	test('los parámetros de texto se escapan para SQL', async () => {
 		const r = await request(server, 'GET', '/apis/demo/query?' + qs({ id: 'datos', n: "L'Hospitalet & Co" }), { auth: ROOT });
@@ -248,8 +250,8 @@ describe('APIs de usuarios: guardia de red (S7), cuotas y expresiones regulares'
 	});
 	test('expresiones regulares con retroceso catastrófico se rechazan', async () => {
 		const api = { apiId: 'aliceregex', versionCode: 1, endpoints: [{ id: 'f', type: 'files' }],
-			model: [{ id: 'X', notest: true, extractors: [{ iriRegex: '^(a+)+$', labels: ['v'], endpoint: 'f', file: 'x',
-				inputJoin: [], output: [{ column: 'v', variable: 'v' }] }] }], queryTemplates: [] };
+			model: [{ id: 'X', notest: true, extractors: [{ iriRegex: '^(?<a>a+)+$', labels: ['v'], endpoint: 'f', file: 'x',
+				inputJoin: [{ parameter: 'a', column: 'a', type: 'string' }], output: [{ column: 'v', variable: 'v' }] }] }], queryTemplates: [] };
 		const r = await request(server, 'PUT', '/apis/aliceregex', { auth: ALICE, json: api });
 		assert.equal(r.status, 400);
 		assert.match(r.data.message, /Unsafe regular expression/);

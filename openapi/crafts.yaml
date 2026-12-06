@@ -21,6 +21,8 @@ tags:
     description: File operations with a CRAFTS API
   - name: query
     description: Query operations with a CRAFTS API
+  - name: secret
+    description: Credentials of endpoints stored on the server (root only)
 components:
   securitySchemes:
     BasicAuth:

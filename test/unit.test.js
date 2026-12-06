@@ -139,9 +139,10 @@ test('validateQuery convierte y escapa según el destino (S2)', () => {
 	assert.equal(sparql.s, `L\\'Hospitalet & \\"Co\\"`);
 	assert.deepEqual(sparql.n, [1, 2]);
 	assert.equal(sparql.b, true);
+	// en SQL los valores van como parámetros enlazados: no se escapan
 	const sql = { s: `L'Hospitalet` };
 	modelValidator.validateQuery(qt, sql, 'files');
-	assert.equal(sql.s, `L''Hospitalet`);
+	assert.equal(sql.s, `L'Hospitalet`);
 	assert.throws(() => modelValidator.validateQuery(qt, { s: 'a > b' }, 'sparql'), /not a valid "string"/);
 	assert.throws(() => modelValidator.validateQuery(qt, { s: 'x', i: 'http://e.org/a> }' }, 'sparql'), /not a valid "iri"/);
 	assert.throws(() => modelValidator.validateQuery(qt, { s: 'x', n: ['1', 'abc'] }, 'sparql'), /not a valid "integer\[\]"/);
@@ -155,4 +156,52 @@ test('sqlColumnPath entrecomilla cada nombre y sólo admite índices enteros', (
 	assert.equal(sqlColumnPath('Año x'), '"Año x"');
 	assert.equal(sqlColumnPath('a"b'), '"a""b"');
 	assert.equal(sqlColumnPath('x[1]; DROP'), '"x[1]; DROP"');
+});
+
+test('validateQuery aplica valores por defecto y restricciones (fase 2)', () => {
+	const qt = { id: 'q', parameters: [
+		{ label: 'limit', type: 'integer', default: 100, min: 1, max: 1000 },
+		{ label: 'orden', type: 'string', enum: ['asc', 'desc'], optional: true },
+		{ label: 'prov', type: 'string', pattern: '^\\d{2}$', optional: true },
+		{ label: 'ids', type: 'integer[]', maxItems: 3, optional: true }
+	] };
+	const a = {};
+	modelValidator.validateQuery(qt, a, 'files');
+	assert.equal(a.limit, 100);
+	assert.throws(() => modelValidator.validateQuery(qt, { limit: '5000' }, 'files'), /greater than 1000/);
+	assert.throws(() => modelValidator.validateQuery(qt, { limit: '0' }, 'files'), /lower than 1/);
+	assert.throws(() => modelValidator.validateQuery(qt, { orden: 'x' }, 'files'), /allowed values/);
+	assert.throws(() => modelValidator.validateQuery(qt, { prov: '1a' }, 'files'), /pattern/);
+	assert.throws(() => modelValidator.validateQuery(qt, { ids: ['1', '2', '3', '4'] }, 'files'), /more than 3 items/);
+	const b = { orden: 'desc', prov: '47', ids: ['1', '2'] };
+	modelValidator.validateQuery(qt, b, 'files');
+	assert.deepEqual(b, { orden: 'desc', prov: '47', ids: [1, 2], limit: 100 });
+});
+
+test('la migración al esquema 3 es idempotente y convierte extractores y plantillas SQL', () => {
+	const { migrate } = require('../js/configMigrator');
+	const v2 = {
+		apiId: 'm', versionCode: 1,
+		endpoints: [{ id: 's', sparqlURI: 'http://e.org/sparql', authInfo: { user: 'u', password: 'p', type: 'digest' },
+			sparqlUpdate: { sparqlURI: 'http://e.org/sparql-auth', authInfo: { user: 'u', password: 'p', type: 'digest' } } },
+			{ id: 'f', type: 'files' }],
+		model: [{ id: 'P', extractors: [{ iriRegex: '^x/(?<a>\\d+)$', labels: ['v'], endpoint: 'f', file: 't',
+			inputJoin: [{ parameter: 'a', column: 'A', type: 'number' }], output: [{ column: 'V', variable: 'v' }] }] }],
+		queryTemplates: [
+			{ id: 'q1', endpoint: 's', template: 'SELECT ?x WHERE {}', variables: ['x'], parameters: [] },
+			{ id: 'q2', endpoint: 'f', file: 't', selectTemplate: 'SELECT V', whereTemplate: "WHERE N = '{{n}}'{{#lim}} LIMIT {{lim}}{{/lim}}",
+				variables: [{ label: 'V', type: 'string' }], parameters: [{ label: 'n', type: 'string' }, { label: 'lim', type: 'integer', optional: true }] }
+		]
+	};
+	const r = migrate(v2);
+	assert.equal(r.config.schemaVersion, 3);
+	assert.deepEqual(r.secrets.map(s => s.name), ['m-s'], 'las mismas credenciales comparten secreto');
+	assert.deepEqual(r.config.endpoints[0].auth, { secret: 'm-s' });
+	assert.deepEqual(r.config.endpoints[0].sparqlUpdate.auth, { secret: 'm-s' });
+	assert.equal(JSON.stringify(r.config).includes('"password"'), false);
+	assert.deepEqual(r.config.model[0].extractors[0].match, { iriRegex: '^x/(?<a>\\d+)$', groups: { a: 'number' } });
+	assert.deepEqual(r.config.model[0].extractors[0].source, { endpoint: 'f', file: 't', join: [{ input: 'a', column: 'A' }] });
+	assert.deepEqual(r.config.queryTemplates[0].variables, [{ label: 'x' }]);
+	assert.equal(r.config.queryTemplates[1].template, 'SELECT V\nFROM "t"\nWHERE N = $n{{#lim}} LIMIT $lim{{/lim}}');
+	assert.equal(migrate(r.config).changed, false);
 });

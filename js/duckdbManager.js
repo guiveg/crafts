@@ -5,7 +5,7 @@ const fs = require("node:fs/promises");
 const fsSync = require("node:fs");
 const crypto = require("node:crypto");
 const os = require("node:os");
-const { DuckDBInstance, DuckDBTypeId, StatementType } = require("@duckdb/node-api");
+const { DuckDBInstance, DuckDBTypeId, StatementType, listValue } = require("@duckdb/node-api");
 const { RAW_MUSTACHE, quoteSqlIdentifier } = require('./util');
 const config = require('./config');
 
@@ -809,11 +809,10 @@ function translateQueryError(error, alias) {
 
 	if (errorType === "INTERRUPT")
 		return new FileQueryError(504, "QUERY_TIMEOUT", "The query took too long and was cancelled", { cause: error });
-	// El alias está muy restringido, por lo que puede insertarse directamente en esta expresión regular.
-	if (alias != null && errorType === "CATALOG" &&
-		new RegExp(`Table with name\\s+"?${alias}"?\\s+does not exist`, "i").test(message)) {
-		return new FileQueryError(404, "FILE_NOT_FOUND", `File "${alias}" does not exist`, { cause: error });
-	}
+	// fichero (tabla) que no existe; dic-26 (fase 2): con plantillas completas el alias sale del mensaje
+	const missing = errorType === "CATALOG" ? message.match(/Table with name\s+"?([a-z][a-z0-9_]{0,62})"?\s+does not exist/i) : null;
+	if (missing != null && (alias == null || missing[1].toLowerCase() === alias))
+		return new FileQueryError(404, "FILE_NOT_FOUND", `File "${missing[1]}" does not exist`, { cause: error });
 	if (errorType === "PERMISSION")
 		return new FileQueryError(403, "NOT_ALLOWED", "The query tries to access resources outside its endpoint", { cause: error });
 	if (CLIENT_ERROR_TYPES.has(errorType))
@@ -844,8 +843,20 @@ async function runQuery(context, sql, { params, alias } = {}) {
 		}
 		if (prepared.statementType !== StatementType.SELECT)
 			throw new FileQueryError(400, "INVALID_QUERY", "Only SELECT queries are allowed on files endpoints");
-		if (params != null)
-			prepared.bind(params);
+		// dic-26 (fase 2): parámetros enlazados, por posición (lista) o por nombre ($nombre);
+		// los que no vienen en la petición van como NULL
+		if (params != null) {
+			if (Array.isArray(params))
+				prepared.bind(params.map(toDuckValue));
+			else {
+				const bound = {};
+				for (let i = 1; i <= prepared.parameterCount; i++) {
+					const name = prepared.parameterName(i);
+					bound[name] = toDuckValue(params[name]);
+				}
+				prepared.bind(bound);
+			}
+		}
 		let reader;
 		try {
 			reader = await prepared.runAndReadUntil(maxQueryRows + 1);
@@ -861,6 +872,80 @@ async function runQuery(context, sql, { params, alias } = {}) {
 		prepared?.destroySync?.();
 		connection.closeSync();
 	}
+}
+
+function toDuckValue(value) {
+	if (value === undefined)
+		return null;
+	if (Array.isArray(value))
+		return listValue(value.map(toDuckValue));
+	return value;
+}
+
+// dic-26 (fase 2): comprobación sintáctica de una plantilla SQL sin ejecutarla ni tocar ficheros
+// (json_serialize_sql sólo acepta sentencias SELECT); instancia en memoria aparte y aislada
+let parserInstancePromise = null;
+async function checkSql(sql) {
+	parserInstancePromise ??= (async () => {
+		const instance = await DuckDBInstance.create(":memory:");
+		const connection = await instance.connect();
+		try {
+			for (const statement of ["SET enable_external_access = false", "SET lock_configuration = true"])
+				await connection.run(statement);
+		} finally {
+			connection.closeSync();
+		}
+		return instance;
+	})();
+	const instance = await parserInstancePromise;
+	const connection = await instance.connect();
+	try {
+		const prepared = await connection.prepare("SELECT json_serialize_sql($sql) AS result");
+		prepared.bind({ sql });
+		const reader = await prepared.runAndReadAll();
+		const result = JSON.parse(reader.getRowObjectsJS()[0].result);
+		if (result.error)
+			throw new Error(String(result.error_message ?? "invalid SQL").split("\n")[0]);
+		if (result.statements.length !== 1)
+			throw new Error("the template must contain a single SELECT statement");
+	} finally {
+		connection.closeSync();
+	}
+}
+
+// dic-26 (fase 2): plantillas SQL completas; Mustache sólo decide qué trozos se incluyen
+// (secciones {{#x}}, {{^x}}); los valores nunca se pegan en el texto, van como parámetros $x
+const sqlTemplateChecks = new Map();
+function assertSectionsOnly(template) {
+	if (sqlTemplateChecks.has(template)) {
+		const error = sqlTemplateChecks.get(template);
+		if (error)
+			throw new Error(error);
+		return;
+	}
+	let error = null;
+	const walk = tokens => {
+		for (const token of tokens) {
+			if (token[0] === "#" || token[0] === "^")
+				walk(token[4] ?? []);
+			else if (token[0] !== "text" && token[0] !== "!")
+				error ??= `Mustache "{{${token[0] === "name" ? "" : token[0]}${token[1]}}}" is not allowed in SQL templates; use bound parameters ($${token[1]}) and sections`;
+		}
+	};
+	try {
+		walk(mustache.parse(template));
+	} catch (err) {
+		error = `Wrong Mustache syntax: ${err.message}`;
+	}
+	if (sqlTemplateChecks.size > 1000)
+		sqlTemplateChecks.clear();
+	sqlTemplateChecks.set(template, error);
+	if (error)
+		throw new Error(error);
+}
+function renderSqlTemplate(template, values) {
+	assertSectionsOnly(template);
+	return mustache.render(template, values, {}, RAW_MUSTACHE);
 }
 
 // dic-26: conversión de valores DuckDB a JSON según el tipo de columna (antes, una fecha salía como {"days":N})
@@ -901,17 +986,12 @@ function convertValue(value, typeId) {
 // consulta parametrizada por fichero
 // dic-26: los parámetros llegan validados y escapados para SQL; Mustache no escapa (antes escapaba HTML)
 async function queryFile(qtemp, aux, qinfo) {
-	validateAlias(qtemp.file);
-
-	// preparo consulta
-	let query = mustache.render(qtemp.selectTemplate, aux, {}, RAW_MUSTACHE);
-	query += `\nFROM ${quoteIdentifier(qtemp.file)}\n`;
-	query += mustache.render(qtemp.whereTemplate, aux, {}, RAW_MUSTACHE);
-
+	// dic-26 (fase 2): plantilla completa (FROM/JOIN entre ficheros) con parámetros enlazados
+	const query = renderSqlTemplate(qtemp.template, aux);
 	logger.debug({ reqId: qinfo.quuid, apiId: qinfo.apiId, endpoint: qtemp.endpoint, query });
 
 	// ejecuto la consulta
-	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, { alias: qtemp.file });
+	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, { params: aux });
 
 	// si no hay variables, simplemente devuelvo las filas
 	if (!qtemp.variables)
@@ -1064,6 +1144,9 @@ module.exports = {
 	getFile,
 	deleteFile,
 	queryFile,
+	renderSqlTemplate,
+	assertSectionsOnly,
+	checkSql,
 	executeQuery,
 	validateAlias,
 	InvalidFileContentError,

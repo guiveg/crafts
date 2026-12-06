@@ -269,21 +269,22 @@ async function validateApi(api, qinfo) {
 		const ep = api.endpointsById[qt.endpoint];
 		if (ep == null)
 			throw new Error(`Wrong endpoint in queryTemplates[${i}].endpoint`);
-		// dic-26: el tipo de plantilla tiene que corresponder con el del endpoint
-		if ((ep.type === "files") !== (qt.file != null))
-			throw new Error(`Wrong endpoint in queryTemplates[${i}] (${qt.id}): ` +
-				(ep.type === "files" ? 'SPARQL templates cannot use a "files" endpoint' : 'file templates require a "files" endpoint'));
-		
-		// si es de tipo files, no hay test (el fichero puede subirse después)
+		// dic-26 (fase 2): restricciones coherentes en los parámetros
+		checkParameters(qt, i);
+
+		// dic-26 (fase 2): plantillas SQL sobre ficheros: secciones Mustache sin interpolaciones,
+		// parámetros declarados y sintaxis de una sola sentencia SELECT (sin ejecutarla: los
+		// ficheros pueden subirse después)
 		if (ep.type === "files") {
-			try {
-				// alias del fichero
-				require('./duckdbManager').validateAlias(qt.file);
-			} catch (err) {
-				throw new Error(`Wrong "file" in queryTemplates[${i}] (${qt.id}): ${err.message}`);
+			for (const [j, variable] of qt.variables.entries()) {
+				if (variable.type == null)
+					throw new Error(`Missing "type" in queryTemplates[${i}].variables[${j}] (${qt.id}): file templates need typed variables`);
 			}
+			await checkSqlTemplate(qt, i);
 			continue;
 		}
+		if (qt.define != null && typeof qt.define !== "string")
+			throw new Error(`Wrong "define" in queryTemplates[${i}] (${qt.id})`);
 		
 		
 		// sept-26: nuevo, por si no quiero comprobar alguna plantilla
@@ -291,63 +292,29 @@ async function validateApi(api, qinfo) {
 			continue;
 	
 		// preparo consultas de prueba con todos los parámetros y con sólo los obligatorios
+		// dic-26 (fase 2): con valores que respetan las restricciones de cada parámetro
 		const qobjtodos = {};
 		const qobjobli = {};
+		let testable = true;
 		for (const par of qt.parameters) {
-			// 2021-10-27 incluyo soporte a arrays
-			if (par.type.endsWith('[]')) {
-				// es un array, extraigo tipo (quitando "[]")
-				const tipo = par.type.substring(0, par.type.length -2);
-				// preparo arrays con la consulta de prueba				
-				switch(tipo) {			
-					case "iri":
-						qobjtodos[par.label] = [testiri, testiri2];
-						if (par.optional == null || !par.optional) 
-							qobjobli[par.label] = [testiri, testiri2];
-						break;
-					case "string":
-						qobjtodos[par.label] = [testcad, testcad2];
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = [testcad, testcad2];
-						break;
-					case "integer":
-					case "number":
-						qobjtodos[par.label] = [1, 2];
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = [1, 2];
-						break;
-					case "boolean":
-						qobjtodos[par.label] = [true, false];
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = [true, false];
-						break;			
-				}			
-			} else {
-				// sigo con la consulta de prueba que tenía de antes
-				switch(par.type) {			
-					case "iri":
-						qobjtodos[par.label] = testiri;
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = testiri;
-						break;
-					case "string":
-						qobjtodos[par.label] = testcad;
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = testcad;
-						break;
-					case "integer":
-					case "number":
-						qobjtodos[par.label] = 1;
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = 1;
-						break;
-					case "boolean":
-						qobjtodos[par.label] = true;
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = true;
-						break;			
-				}			
-			}			
+			const value = testValue(par);
+			if (value === undefined) {
+				testable = false;
+				break;
+			}
+			qobjtodos[par.label] = value;
+			if (!isOptional(par))
+				qobjobli[par.label] = value;
+		}
+		if (!testable) {
+			logger.warn({ apiId: qinfo.apiId, template: qt.id, info: 'template not tested: no test value satisfies the "pattern" of a parameter' });
+			continue;
+		}
+		try {
+			validateQuery(qt, qobjtodos, "sparql");
+			validateQuery(qt, qobjobli, "sparql");
+		} catch (err) {
+			throw new Error(`Error testing queryTemplates[${i}] (${qt.id}): ${err.message}`);
 		}
 		
 		// lanzo consulta qobjtodos
@@ -360,7 +327,7 @@ async function validateApi(api, qinfo) {
 		}
 		// compruebo que estén las variables definidas
 		for (const [j, variable] of qt.variables.entries()) {
-		    if (!qresp.data.head.vars.includes(variable)) {
+		    if (!qresp.data.head.vars.includes(variable.label)) {
         		throw new Error(
     		        `Variable queryTemplates[${i}].variables[${j}] is not defined in the template (${qt.id})`
 	        	);
@@ -724,7 +691,8 @@ function validatePatch(patch, mel, api) {
 // - "files": las cadenas se escapan como literal SQL (comillas simples duplicadas)
 // Mustache ya no escapa HTML, así que una plantilla recibe el valor real, p.ej. "L'Hospitalet & Co"
 const SPARQL_STRING_FORBIDDEN = /[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
-function convertParameterValue(valor, tipo, target) {
+// valor de la petición convertido a su tipo (sin escapar)
+function parseParameterValue(valor, tipo) {
 	switch (tipo) {
 		case "iri":
 			if (!util.isValidIri(valor, config.maxIriLength))
@@ -733,11 +701,7 @@ function convertParameterValue(valor, tipo, target) {
 		case "string":
 			if (typeof valor !== "string")
 				throw new Error("Invalid type");
-			if (target === "files")
-				return util.escapeSqlString(valor);
-			if (SPARQL_STRING_FORBIDDEN.test(valor))
-				throw new Error("Forbidden characters");
-			return util.escapeSparqlString(valor);
+			return valor;
 		case "integer": {
 			const n = Number(valor);
 			if (typeof valor === "string" && valor.trim() === "" || !Number.isSafeInteger(n))
@@ -751,6 +715,8 @@ function convertParameterValue(valor, tipo, target) {
 			return n;
 		}
 		case "boolean": {
+			if (typeof valor === "boolean")
+				return valor;
 			const b = String(valor).trim().toLowerCase();
 			if (b !== "true" && b !== "false")
 				throw new Error("Invalid type");
@@ -760,64 +726,203 @@ function convertParameterValue(valor, tipo, target) {
 			throw new Error("Unknown type");
 	}
 }
+// escapado para el destino: en SPARQL las cadenas van como literal (sin "<", ">" ni caracteres
+// de control); en SQL los valores van como parámetros enlazados y no se tocan
+function escapeParameterValue(valor, tipo, target) {
+	if (tipo !== "string" || target === "files")
+		return valor;
+	if (SPARQL_STRING_FORBIDDEN.test(valor))
+		throw new Error("Forbidden characters");
+	return util.escapeSparqlString(valor);
+}
+function checkConstraints(par, valor) {
+	if (par.enum != null && !par.enum.some(allowed => allowed === valor))
+		throw new Error(`not one of the allowed values (${par.enum.join(", ")})`);
+	if (typeof valor === "number") {
+		if (par.min != null && valor < par.min)
+			throw new Error(`lower than ${par.min}`);
+		if (par.max != null && valor > par.max)
+			throw new Error(`greater than ${par.max}`);
+	}
+	if (par.pattern != null && typeof valor === "string" && !compiledPattern(par.pattern).test(valor))
+		throw new Error(`does not match the pattern ${par.pattern}`);
+}
+const patterns = new Map();
+function compiledPattern(pattern) {
+	let re = patterns.get(pattern);
+	if (re == null) {
+		re = new RegExp(pattern, "u");
+		patterns.set(pattern, re);
+	}
+	return re;
+}
+const isOptional = par => par.optional === true || par.default !== undefined;
+
+// dic-26 (fase 2): valores convertidos, restricciones (enum, min, max, pattern, maxItems) y valores por
+// defecto; modifica objpars con los valores listos para la plantilla
 function validateQuery(qtemp, objpars, target = "sparql") {
-	// analizo cada parámetro de la plantilla
 	for (const par of qtemp.parameters) {
-		// si existe el parámetro en la petición...
-		if (objpars[par.label] != null) {
-			const esArray = par.type.endsWith('[]');
-			const tipo = esArray ? par.type.slice(0, -2) : par.type;
-			if (!esArray && Array.isArray(objpars[par.label])) {
-				throw new Error('The value of parameter "' + par.label + 
-					'" is not of type "' + par.type + '"');	
+		const esArray = par.type.endsWith('[]');
+		const tipo = esArray ? par.type.slice(0, -2) : par.type;
+		let valor = objpars[par.label];
+		if (valor == null) {
+			if (par.default === undefined) {
+				if (!isOptional(par))
+					throw new Error('The query template "' + qtemp.id +
+						'" requires query parameter "' + par.label + '"');
+				continue;
+			}
+			valor = par.default;
+		}
+		if (!esArray && Array.isArray(valor))
+			throw new Error('The value of parameter "' + par.label + '" is not of type "' + par.type + '"');
+		const valores = esArray ? (Array.isArray(valor) ? valor : [valor]) : [valor];
+		if (esArray && par.maxItems != null && valores.length > par.maxItems)
+			throw new Error(`The value of parameter "${par.label}" has more than ${par.maxItems} items`);
+		const salida = valores.map(v => {
+			let parsed;
+			try {
+				parsed = parseParameterValue(v, tipo);
+			} catch (error) {
+				throw new Error('The value of parameter "' + par.label + '" is not a valid "' + par.type + '"');
 			}
 			try {
-				if (esArray) {
-					const valores = Array.isArray(objpars[par.label]) ? objpars[par.label] : [objpars[par.label]];
-					objpars[par.label] = valores.map(valor => convertParameterValue(valor, tipo, target));
-				}
-				else
-					objpars[par.label] = convertParameterValue(objpars[par.label], tipo, target);
-			} catch(error) {
-				throw new Error('The value of parameter "' + par.label + 
-					'" is not a valid "' + par.type + '"' +
-					(error.message === "Forbidden characters" ? ' (the characters "<", ">" and control characters are not allowed)' : ''));
+				checkConstraints(par, parsed);
+			} catch (error) {
+				throw new Error(`The value of parameter "${par.label}" is ${error.message}`);
 			}
-		} else if (par.optional == null || !par.optional) {
-			// petición incorrecta, parámetro requerido
-			throw new Error('The query template "' + qtemp.id + 
-				'" requires query parameter "' + par.label + '"');
-		}			
+			try {
+				return escapeParameterValue(parsed, tipo, target);
+			} catch (error) {
+				throw new Error('The value of parameter "' + par.label + '" is not a valid "' + par.type + '"' +
+					' (the characters "<", ">" and control characters are not allowed)');
+			}
+		});
+		objpars[par.label] = esArray ? salida : salida[0];
+	}
+}
+
+// coherencia de las restricciones declaradas
+function checkParameters(qt, i) {
+	const labels = new Set();
+	for (const [j, par] of qt.parameters.entries()) {
+		const where = `queryTemplates[${i}].parameters[${j}] (${qt.id}.${par.label})`;
+		if (labels.has(par.label))
+			throw new Error(`Duplicate parameter in ${where}`);
+		labels.add(par.label);
+		const tipo = par.type.replace("[]", "");
+		if ((par.min != null || par.max != null) && tipo !== "integer" && tipo !== "number")
+			throw new Error(`Wrong ${where}: "min" and "max" are only for numbers`);
+		if (par.maxItems != null && !par.type.endsWith("[]"))
+			throw new Error(`Wrong ${where}: "maxItems" is only for arrays`);
+		if (par.pattern != null) {
+			if (tipo !== "string" && tipo !== "iri")
+				throw new Error(`Wrong ${where}: "pattern" is only for strings and IRIs`);
+			checkRegex(par.pattern, "u", `${where}.pattern`);
+		}
+		if (par.default !== undefined) {
+			try {
+				validateQuery({ id: qt.id, parameters: [par] }, { [par.label]: par.default }, "files");
+			} catch (err) {
+				throw new Error(`Wrong "default" in ${where}: ${err.message}`);
+			}
+		}
+	}
+}
+
+// valor de prueba que cumple las restricciones (undefined si no se encuentra)
+function testValue(par) {
+	const esArray = par.type.endsWith("[]");
+	const tipo = par.type.replace("[]", "");
+	let value;
+	if (par.default !== undefined)
+		return par.default;
+	if (par.enum != null)
+		value = par.enum[0];
+	else switch (tipo) {
+		case "iri":
+			value = testiri;
+			break;
+		case "string":
+			value = testcad;
+			break;
+		case "boolean":
+			value = true;
+			break;
+		default: {
+			let n = 1;
+			if (par.min != null && n < par.min)
+				n = par.min;
+			if (par.max != null && n > par.max)
+				n = par.max;
+			value = n;
+		}
+	}
+	if (par.pattern != null && typeof value === "string" && !compiledPattern(par.pattern).test(value))
+		return undefined;
+	return esArray ? [value] : value;
+}
+
+// plantilla SQL: secciones, parámetros declarados y sintaxis
+async function checkSqlTemplate(qt, i) {
+	const duckdbManager = require('./duckdbManager');
+	const where = `queryTemplates[${i}] (${qt.id})`;
+	try {
+		duckdbManager.assertSectionsOnly(qt.template);
+	} catch (err) {
+		throw new Error(`Wrong template in ${where}: ${err.message}`);
+	}
+	const declared = new Set(qt.parameters.map(par => par.label));
+	// dos variantes: con todos los parámetros y sólo con los obligatorios
+	const all = {};
+	const required = {};
+	for (const par of qt.parameters) {
+		all[par.label] = testValue(par) ?? (par.type.startsWith("string") ? testcad : 1);
+		if (!isOptional(par))
+			required[par.label] = all[par.label];
+	}
+	for (const values of [all, required]) {
+		const sql = duckdbManager.renderSqlTemplate(qt.template, values);
+		for (const [, name] of sql.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+			if (!declared.has(name))
+				throw new Error(`Wrong template in ${where}: "$${name}" is not a parameter of the template`);
+		}
+		try {
+			await duckdbManager.checkSql(sql);
+		} catch (err) {
+			throw new Error(`Wrong SQL in ${where}: ${err.message}`);
+		}
 	}
 }
 
 
-// dic-26: VALIDACIÓN DE EXTRACTORES (fase 0)
+// dic-26: VALIDACIÓN DE EXTRACTORES (fase 0; formato generalizado en la fase 2)
 function validateExtractors(api, mel, i) {
 	for (const [k, ext] of (mel.extractors ?? []).entries()) {
 		const where = `model[${i}].extractors[${k}] (${mel.id})`;
-		const ep = api.endpointsById[ext.endpoint];
+		const ep = api.endpointsById[ext.source.endpoint];
 		if (ep == null || ep.type !== "files")
-			throw new Error(`Wrong "endpoint" in ${where}: it must be a "files" endpoint`);
+			throw new Error(`Wrong "source.endpoint" in ${where}: it must be a "files" endpoint`);
 		try {
-			require('./duckdbManager').validateAlias(ext.file);
+			require('./duckdbManager').validateAlias(ext.source.file);
 		} catch (err) {
-			throw new Error(`Wrong "file" in ${where}: ${err.message}`);
+			throw new Error(`Wrong "source.file" in ${where}: ${err.message}`);
 		}
 		let regex;
 		try {
-			regex = new RegExp(ext.iriRegex);
+			regex = new RegExp(ext.match.iriRegex);
 		} catch (err) {
-			throw new Error(`Wrong "iriRegex" in ${where}: ${err.message}`);
+			throw new Error(`Wrong "match.iriRegex" in ${where}: ${err.message}`);
 		}
-		// los parámetros de inputJoin tienen que salir de la regex o de inputPars
-		const available = new Set([
-			...Object.keys(new RegExp(`${regex.source}|`).exec('')?.groups ?? {}),
-			...(ext.inputPars ?? []).map(par => par.parameter)
-		]);
-		for (const join of ext.inputJoin ?? []) {
-			if (!available.has(join.parameter))
-				throw new Error(`Wrong "inputJoin" in ${where}: parameter "${join.parameter}" is neither a named group of "iriRegex" nor an "inputPars" parameter`);
+		const groups = Object.keys(new RegExp(`${regex.source}|`).exec('')?.groups ?? {});
+		for (const name of Object.keys(ext.match.groups ?? {})) {
+			if (!groups.includes(name))
+				throw new Error(`Wrong "match.groups" in ${where}: "${name}" is not a named group of "iriRegex"`);
+		}
+		const available = new Set([...groups, ...(ext.inputs ?? []).map(input => input.name)]);
+		for (const join of ext.source.join) {
+			if (!available.has(join.input))
+				throw new Error(`Wrong "source.join" in ${where}: "${join.input}" is neither a named group of "iriRegex" nor an input`);
 		}
 		for (const target of ext.targets ?? []) {
 			if (api.modelById[target.targetId] == null)
@@ -854,7 +959,7 @@ function validateRegexes(mel, i) {
 	}
 	for (const [k, ext] of (mel.extractors ?? []).entries()) {
 		const where = `model[${i}].extractors[${k}] (${mel.id})`;
-		checkRegex(ext.iriRegex, "", `${where}.iriRegex`);
+		checkRegex(ext.match.iriRegex, "", `${where}.match.iriRegex`);
 		checkTransforms(ext.transforms, where);
 	}
 }
