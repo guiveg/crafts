@@ -1,0 +1,680 @@
+components:
+  schemas:
+    ApiSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        apiId:
+          type: string
+        url:
+          type: string
+          format: uri
+      required:
+        - apiId
+        - url
+    Api:
+      type: object
+      additionalProperties: false
+      properties:
+        apiId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,64}$
+        versionCode:
+          type: integer
+        options:
+          type: object
+          additionalProperties: false
+          properties:
+            compactQueries:
+              type: boolean
+            singletonArrays:
+              type: string
+              enum:
+                - collapse
+                - keep
+            cache:
+              type: object
+              additionalProperties: false
+              properties:
+                resourceTTL:
+                  type: integer
+                  minimum: 0
+                resourceSliding:
+                  type: boolean
+                queryTTL:
+                  type: integer
+                  minimum: 0
+                querySliding:
+                  type: boolean
+        endpoints:
+          type: array
+          items:
+            oneOf:
+              - type: object
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,64}$
+                  type:
+                    type: string
+                    enum:
+                      - sparql
+                  sparqlURI:
+                    type: string
+                    format: uri
+                  graphURI:
+                    type: string
+                    format: uri
+                  httpMethod:
+                    type: string
+                    enum:
+                      - GET
+                      - POST
+                  maxConcurrentQueries:
+                    type: integer
+                    minimum: 1
+                  resourcePage:
+                    type: integer
+                    minimum: 1
+                  limit:
+                    type: integer
+                    minimum: 1
+                  authInfo:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      user:
+                        type: string
+                      password:
+                        type: string
+                      type:
+                        type: string
+                        enum:
+                          - basic
+                          - digest
+                    required:
+                      - user
+                      - password
+                      - type
+                  sparqlUpdate:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      sparqlURI:
+                        type: string
+                        format: uri
+                      graphURI:
+                        type: string
+                        format: uri
+                      httpMethod:
+                        type: string
+                        enum:
+                          - GET
+                          - POST
+                      authInfo:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          user:
+                            type: string
+                          password:
+                            type: string
+                          type:
+                            type: string
+                            enum:
+                              - basic
+                              - digest
+                        required:
+                          - user
+                          - password
+                          - type
+                required:
+                  - id
+                  - type
+                  - sparqlURI
+              - type: object
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,64}$
+                  type:
+                    type: string
+                    enum:
+                      - files
+                required:
+                  - id
+                  - type
+        model:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+              extends:
+                type: string
+              types:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    label:
+                      type: string
+                    endpoint:
+                      type: string
+                    inferred:
+                      type: boolean
+                    restrictions:
+                      type: array
+                      items:
+                        type: string
+                    altResult:
+                      type: string
+                    altVariable:
+                      type: string
+                    orderBy:
+                      type: string
+                    limit:
+                      type: integer
+                      minimum: 1
+                    offset:
+                      type: integer
+                      minimum: 0
+                    targetId:
+                      type: string
+                    embed:
+                      type: boolean
+                    writeonly:
+                      type: boolean
+                    transforms:
+                      $ref: "#/components/schemas/TransformsBasic"
+                  required:
+                    - label
+                    - endpoint
+              props:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    label:
+                      type: string
+                    endpoint:
+                      type: string
+                    proptype:
+                      type: string
+                      enum:
+                        - datatype
+                        - object
+                    propiri:
+                      type: string
+                      format: uri
+                    propexpr:
+                      type: string
+                    targetId:
+                      type: string
+                    embed:
+                      type: boolean
+                    writeonly:
+                      type: boolean
+                    restrictions:
+                      type: array
+                      items:
+                        type: string
+                    altResult:
+                      type: string
+                    altVariable:
+                      type: string
+                    orderBy:
+                      type: string
+                    limit:
+                      type: integer
+                      minimum: 1
+                    offset:
+                      type: integer
+                      minimum: 0
+                    transforms:
+                      $ref: "#/components/schemas/TransformsBasic"
+                  required:
+                    - label
+                    - endpoint
+                    - proptype
+                  oneOf:
+                    - required:
+                        - propiri
+                      not:
+                        required:
+                          - propexpr
+                    - required:
+                        - propexpr
+                      not:
+                        required:
+                          - propiri
+              extractors:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    iriRegex:
+                      type: string
+                    container:
+                      type: string
+                    labels:
+                      type: array
+                      items:
+                        type: string
+                      minItems: 1
+                      uniqueItems: true
+                    endpoint:
+                      type: string
+                    file:
+                      type: string
+                    inputPars:
+                      type: array
+                      items:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          parameter:
+                            type: string
+                          template:
+                            type: string
+                        required:
+                          - parameter
+                          - template
+                    inputJoin:
+                      type: array
+                      items:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          parameter:
+                            type: string
+                          column:
+                            type: string
+                          type:
+                            type: string
+                            enum:
+                              - string
+                              - number
+                        required:
+                          - parameter
+                          - column
+                          - type
+                    output:
+                      type: array
+                      items:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          column:
+                            type: string
+                          variable:
+                            type: string
+                          datatype:
+                            type: string
+                            enum:
+                              - xsd:date
+                        required:
+                          - column
+                          - variable
+                    transforms:
+                      $ref: "#/components/schemas/TransformsFull"
+                    targets:
+                      type: array
+                      items:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          label:
+                            type: string
+                          targetId:
+                            type: string
+                          embed:
+                            type: boolean
+                        required:
+                          - label
+                          - targetId
+                  required:
+                    - iriRegex
+                    - labels
+                    - endpoint
+                    - file
+                    - output
+              joins:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  description: Sólo para endpoints "sparql"
+                  properties:
+                    label:
+                      type: string
+                    type:
+                      type: string
+                      enum:
+                        - sparql
+                    endpoint:
+                      type: string
+                    input:
+                      $ref: "#/components/schemas/JoinInput"
+                    proptype:
+                      type: string
+                      enum:
+                        - datatype
+                        - object
+                    propiri:
+                      type: string
+                      format: uri
+                    propexpr:
+                      type: string
+                    targetId:
+                      type: string
+                    embed:
+                      type: boolean
+                    restrictions:
+                      type: array
+                      items:
+                        type: string
+                    altResult:
+                      type: string
+                    altVariable:
+                      type: string
+                    orderBy:
+                      type: string
+                    limit:
+                      type: integer
+                      minimum: 1
+                    transforms:
+                      $ref: "#/components/schemas/TransformsBasic"
+                  required:
+                    - label
+                    - type
+                    - endpoint
+                    - input
+                    - proptype
+                  oneOf:
+                    - required:
+                        - propiri
+                      not:
+                        required:
+                          - propexpr
+                    - required:
+                        - propexpr
+                      not:
+                        required:
+                          - propiri
+              notest:
+                type: boolean
+            required:
+              - id
+        queryTemplates:
+          type: array
+          items:
+            oneOf:
+              - type: object
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                  endpoint:
+                    type: string
+                  description:
+                    type: string
+                  template:
+                    type: string
+                  define:
+                    type: string
+                  variables:
+                    type: array
+                    items:
+                      type: string
+                  parameters:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        label:
+                          type: string
+                        type:
+                          type: string
+                          enum:
+                            - iri
+                            - string
+                            - number
+                            - integer
+                            - boolean
+                            - iri[]
+                            - string[]
+                            - number[]
+                            - integer[]
+                            - boolean[]
+                        optional:
+                          type: boolean
+                      required:
+                        - label
+                        - type
+                  notest:
+                    type: boolean
+                required:
+                  - id
+                  - endpoint
+                  - template
+                  - variables
+                  - parameters
+              - type: object
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                  endpoint:
+                    type: string
+                  description:
+                    type: string
+                  file:
+                    type: string
+                  selectTemplate:
+                    type: string
+                  whereTemplate:
+                    type: string
+                  variables:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        label:
+                          type: string
+                        type:
+                          type: string
+                          enum:
+                            - iri
+                            - string
+                            - number
+                            - integer
+                            - boolean
+                      required:
+                        - label
+                        - type
+                  parameters:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        label:
+                          type: string
+                        type:
+                          type: string
+                          enum:
+                            - iri
+                            - string
+                            - number
+                            - integer
+                            - boolean
+                            - iri[]
+                            - string[]
+                            - number[]
+                            - integer[]
+                            - boolean[]
+                        optional:
+                          type: boolean
+                      required:
+                        - label
+                        - type
+                  notest:
+                    type: boolean
+                required:
+                  - id
+                  - endpoint
+                  - file
+                  - selectTemplate
+                  - whereTemplate
+                  - variables
+                  - parameters
+      required:
+        - apiId
+        - versionCode
+        - endpoints
+        - model
+        - queryTemplates
+    TransformsBasic:
+      type: array
+      minItems: 1
+      description: Las transformaciones se aplican secuencialmente al valor y los arrays se procesan elemento a elemento
+      items:
+        oneOf:
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - mustache
+              template:
+                type: string
+            required:
+              - operation
+              - template
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - toNumber
+                  - toString
+                  - lowercase
+                  - uppercase
+                  - trim
+            required:
+              - operation
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - regex
+              pattern:
+                type: string
+              replacement:
+                type: string
+              flags:
+                type: string
+                pattern: ^[dgimsuvy]*$
+            required:
+              - operation
+              - pattern
+              - replacement
+    TransformsFull:
+      type: array
+      minItems: 1
+      items:
+        oneOf:
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - mustache
+              source:
+                type: string
+              variable:
+                type: string
+              template:
+                type: string
+            required:
+              - operation
+              - source
+              - variable
+              - template
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - toNumber
+                  - toString
+                  - lowercase
+                  - uppercase
+                  - trim
+              source:
+                type: string
+              variable:
+                type: string
+            required:
+              - operation
+              - source
+              - variable
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - regex
+              source:
+                type: string
+              variable:
+                type: string
+              pattern:
+                type: string
+              replacement:
+                type: string
+              flags:
+                type: string
+                pattern: ^[dgimsuvy]*$
+            required:
+              - operation
+              - source
+              - variable
+              - pattern
+              - replacement
+    JoinInput:
+      type: object
+      description: Si se indica container, se recoge label de cada fila, se omiten las filas que no lo contengan y se aplanan los valores que sean arrays
+      additionalProperties: false
+      properties:
+        source:
+          type: object
+          additionalProperties: false
+          properties:
+            label:
+              type: string
+            container:
+              type: string
+          required:
+            - label
+        transforms:
+          $ref: "#/components/schemas/TransformsBasic"
+      required:
+        - source

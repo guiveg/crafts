@@ -1,0 +1,248 @@
+paths:
+  /apis:
+    get:
+      summary: Get the list of the configured APIs through CRAFTS
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: listApis
+      responses:
+        "200":
+          description: A list of API summaries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ApiSummary"
+                example:
+                  - apiId: educawood
+                    url: https://forestexplorer.gsic.uva.es/crafts/apis/educawood
+                  - apiId: simanfor
+                    url: https://forestexplorer.gsic.uva.es/crafts/apis/simanfor
+          links:
+            GetApiByID:
+              operationId: getApi
+              parameters:
+                apiId: $response.body#/apiId
+              description: |
+                The `apiId` value of an ApiSummary returned in the response can be used as the `apiId` parameter in `GET /apis/{apiId}`
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}:
+    get:
+      summary: Get a configured API
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - api
+      operationId: getApi
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      responses:
+        "200":
+          description: A configuration of an API
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Api"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    put:
+      summary: Update or create a configured API
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: putApi
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      requestBody:
+        description: The API configuration to create or update
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Api"
+      responses:
+        "200":
+          description: API updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "201":
+          description: API created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid API configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      summary: Delete a configured API
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: deleteApi
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      responses:
+        "200":
+          description: API deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/tokens:
+    post:
+      summary: Regenerate the access tokens of a CRAFTS API
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: regenerateTokens
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      responses:
+        "200":
+          description: API tokens regenerated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/cleanCache:
+    post:
+      summary: Clean the cache of a configured API
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: cleanCacheApi
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      responses:
+        "200":
+          description: Cache of the API cleaned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"

@@ -1,0 +1,80 @@
+paths:
+  /apis/{apiId}/query:
+    get:
+      summary: Send a parametrized query as configured in an API
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      description: |
+        This operation needs to reference a valid query template (parameter `id`) in the API. 
+        Note that a query template may define parameters (and some MAY BE REQUIRED). These parameters 
+        can be provided as query parameters in the URL
+      tags:
+        - query
+      operationId: answerQuery
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: The id of the API
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: The id of a query template element defined in the API
+      responses:
+        "200":
+          description: The answer to the submitted parametrized query
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  head:
+                    type: object
+                  results:
+                    type: object
+                  query:
+                    type: string
+                required:
+                  - head
+                  - results
+                  - query
+                description: |
+                  The query results, as defined in https://www.w3.org/TR/rdf-sparql-json-res/
+                  The executed query is included in the returned object
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
