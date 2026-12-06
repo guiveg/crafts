@@ -205,6 +205,10 @@ components:
                       format: uri
                     propexpr:
                       type: string
+                    datatype:
+                      type: string
+                      pattern: ^(xsd:[A-Za-z]+|https?://\S+)$
+                      description: Datatype of the literals written for this property (e.g. xsd:date or xsd:string). Values that do not fit are rejected; without it, the datatype is inferred from the JSON value
                     targetId:
                       type: string
                     embed:

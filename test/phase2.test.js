@@ -280,3 +280,29 @@ describe('OpenAPI por API', () => {
 		assert.equal((await request(server, 'GET', '/apis/especif/query/noexiste', { auth: ROOT })).status, 400);
 	});
 });
+
+describe('datatype declarado en las propiedades', () => {
+	test('los valores se escriben con el tipo declarado y se rechazan si no encajan', async () => {
+		const api = { schemaVersion: 3, apiId: 'tipos', versionCode: 1,
+			endpoints: [{ id: 's', type: 'sparql', sparqlURI: mock.url, sparqlUpdate: { sparqlURI: mock.url } }],
+			model: [{ id: 'Obs', props: [
+				{ label: 'nick', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/nick', datatype: 'xsd:string' },
+				{ label: 'day', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/day', datatype: 'xsd:date' },
+				{ label: 'count', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/count', datatype: 'xsd:integer' }] }],
+			queryTemplates: [] };
+		assert.equal((await request(server, 'PUT', '/apis/tipos', { auth: ROOT, json: api })).status, 201);
+		const put = body => request(server, 'PUT', '/apis/tipos/resource?' + qs({ id: 'Obs', iri: 'http://ex.org/o1' }), { auth: ROOT, json: { iri: 'http://ex.org/o1', ...body } });
+		const ok = await put({ nick: '2026-12-05T16:00:00Z', day: '2026-12-05', count: '7' });
+		assert.ok([200, 201].includes(ok.status), JSON.stringify(ok.data));
+		const update = mock.queries.at(-1);
+		assert.match(update, /"2026-12-05T16:00:00Z"(?!\^)/, 'xsd:string: sin tipo aunque parezca una fecha');
+		assert.match(update, /"2026-12-05"\^\^xsd:date\b/);
+		assert.match(update, /"7"\^\^xsd:integer/);
+		const before = mock.queries.length;
+		const bad = await put({ day: '5 de diciembre' });
+		assert.equal(bad.status, 400);
+		assert.match(bad.data.message, /xsd:date/);
+		assert.equal((await put({ count: 7.5 })).status, 400);
+		assert.ok(mock.queries.slice(before).every(q => !/INSERT/.test(q)));
+	});
+});
