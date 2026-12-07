@@ -136,6 +136,29 @@ components:
                 required:
                   - id
                   - type
+              - type: object
+                additionalProperties: false
+                description: Another CRAFTS API of the same server, used as a source (composition)
+                properties:
+                  id:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,64}$
+                  type:
+                    type: string
+                    enum:
+                      - crafts
+                  api:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,64}$
+                    description: Identifier of the API on this server
+                  resourcePage:
+                    type: integer
+                    minimum: 1
+                    description: IRIs per call to the other API
+                required:
+                  - id
+                  - type
+                  - api
         model:
           type: array
           items:
@@ -315,6 +338,18 @@ components:
                       not:
                         required:
                           - propiri
+              source:
+                type: object
+                additionalProperties: false
+                description: The resources of this element are those of an element of another API (a "crafts" endpoint); the element is read-only
+                properties:
+                  endpoint:
+                    type: string
+                  element:
+                    type: string
+                required:
+                  - endpoint
+                  - element
               notest:
                 type: boolean
               writable:
@@ -533,6 +568,97 @@ components:
       required:
         - alias
     Extractor:
+      oneOf:
+        - $ref: "#/components/schemas/FileExtractor"
+        - $ref: "#/components/schemas/CraftsExtractor"
+    CraftsExtractor:
+      type: object
+      additionalProperties: false
+      description: Labels of the resources of an element of another API (a "crafts" endpoint)
+      properties:
+        match:
+          type: object
+          additionalProperties: false
+          properties:
+            iriRegex:
+              type: string
+            groups:
+              type: object
+              additionalProperties:
+                type: string
+                enum:
+                  - string
+                  - integer
+                  - number
+          required:
+            - iriRegex
+        inputs:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              name:
+                type: string
+              template:
+                type: string
+              type:
+                type: string
+                enum:
+                  - string
+                  - integer
+                  - number
+            required:
+              - name
+              - template
+        source:
+          type: object
+          additionalProperties: false
+          properties:
+            endpoint:
+              type: string
+            element:
+              type: string
+            iri:
+              type: string
+              description: Mustache template of the IRI asked to the other API, with {{iri}}, the named groups of match.iriRegex and the inputs (by default, the same IRI)
+          required:
+            - endpoint
+            - element
+        output:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              label:
+                type: string
+                description: Label of the resource of the other API
+              as:
+                type: string
+                description: Label in this element (by default, the same)
+            required:
+              - label
+        targets:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              label:
+                type: string
+              targetId:
+                type: string
+              embed:
+                type: boolean
+            required:
+              - label
+              - targetId
+      required:
+        - source
+        - output
+    FileExtractor:
       type: object
       additionalProperties: false
       description: Maps resources whose IRI matches "match" to rows of a file
@@ -658,7 +784,22 @@ components:
     QueryTemplate:
       type: object
       additionalProperties: false
-      description: SPARQL template for a sparql endpoint, or SQL template (one SELECT statement) for a files endpoint. In both, {{name}} is the whole value of a parameter according to its type (SPARQL <iri>, "string" or number; SQL bound parameter) and {{#name}}...{{/name}} or {{^name}}...{{/name}} include a part only if the parameter has (or has not) a value
+      description: SPARQL template for a sparql endpoint, or SQL template (one SELECT statement) for a files endpoint. In both, {{name}} is the whole value of a parameter according to its type (SPARQL <iri>, "string" or number; SQL bound parameter) and {{#name}}...{{/name}} or {{^name}}...{{/name}} include a part only if the parameter has (or has not) a value. With "calls" instead of "endpoint" and "template", the query calls query templates of other APIs ("crafts" endpoints) and joins their rows, each with a "source" variable (the endpoint)
+      oneOf:
+        - required:
+            - endpoint
+            - template
+          not:
+            required:
+              - calls
+        - required:
+            - calls
+          not:
+            anyOf:
+              - required:
+                  - endpoint
+              - required:
+                  - template
       properties:
         id:
           type: string
@@ -692,12 +833,34 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/QueryParameter"
+        calls:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              endpoint:
+                type: string
+                description: A "crafts" endpoint
+              query:
+                type: string
+                description: Query template of the other API
+              args:
+                type: object
+                description: 'Parameters of the other template: "{{name}}" passes a parameter of this template (left out when it has no value); any other value is passed as it is'
+                additionalProperties:
+                  oneOf:
+                    - type: string
+                    - type: number
+                    - type: boolean
+            required:
+              - endpoint
+              - query
         notest:
           type: boolean
       required:
         - id
-        - endpoint
-        - template
         - variables
         - parameters
     QueryParameter:

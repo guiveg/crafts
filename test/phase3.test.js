@@ -1,0 +1,152 @@
+// Pruebas de la fase 3: composición de APIs del mismo servidor (endpoints "crafts"):
+// elementos delegados, extractores sobre otra API, plantillas con "calls", caché en cascada y
+// comprobaciones al publicar (APIs inexistentes, ciclos, etiquetas repetidas…)
+const { describe, test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { startMockSparql, startCrafts, request, qs, USERS } = require('./helpers');
+
+const ROOT = 'root:changeme';
+
+let mock;
+let server;
+
+before(async () => {
+	mock = await startMockSparql();
+	server = await startCrafts({ users: structuredClone(USERS) });
+});
+after(async () => {
+	await server?.cleanup();
+	await mock?.close();
+});
+
+const put = (path, json) => request(server, 'PUT', path, { auth: ROOT, json });
+const get = path => request(server, 'GET', path, { auth: ROOT });
+const upload = (apiId, alias, csv) => request(server, 'PUT', `/apis/${apiId}/f/files/${alias}`, { auth: ROOT, body: csv, contentType: 'text/csv' });
+
+// API de ficheros con parcelas (IRIs http://ex.org/<prefijo>/<id>) y una plantilla de parcelas grandes
+function filesApi(apiId, prefix) {
+	return { schemaVersion: 3, apiId, versionCode: 1,
+		endpoints: [{ id: 'f', type: 'files', files: [{ alias: 'parcelas', format: 'csv', columns: { id: 'VARCHAR', area: 'DOUBLE' }, primaryKey: ['id'] }] }],
+		model: [{ id: 'Plot', notest: true, extractors: [{
+			match: { iriRegex: `^http://ex\\.org/${prefix}/(?<id>[a-z0-9]+)$` },
+			source: { endpoint: 'f', file: 'parcelas', join: [{ input: 'id', column: 'id' }] },
+			labels: ['area', 'prov'], output: [{ column: 'area', label: 'area', datatype: 'xsd:decimal' }, { column: 'prov', label: 'prov' }] }] }],
+		queryTemplates: [{ id: 'grandes', endpoint: 'f',
+			template: `SELECT 'http://ex.org/${prefix}/' || id AS plot, area FROM parcelas WHERE area >= {{min}} ORDER BY id`,
+			variables: [{ label: 'plot', type: 'iri' }, { label: 'area', type: 'number' }],
+			parameters: [{ label: 'min', type: 'number', default: 0 }] }] };
+}
+
+const composedApi = () => ({ schemaVersion: 3, apiId: 'comp', versionCode: 1,
+	endpoints: [{ id: 'b', type: 'crafts', api: 'base' }, { id: 'b2', type: 'crafts', api: 'base2' }],
+	model: [
+		{ id: 'Copia', source: { endpoint: 'b', element: 'Plot' } },
+		{ id: 'Mezcla', extractors: [
+			{ source: { endpoint: 'b', element: 'Plot' }, output: [{ label: 'area', as: 'superficie' }] },
+			{ match: { iriRegex: '^http://ex\\.org/p1/(?<id>[a-z0-9]+)$' },
+				source: { endpoint: 'b2', element: 'Plot', iri: 'http://ex.org/p2/{{id}}' },
+				output: [{ label: 'area', as: 'superficieAnterior' }, { label: 'prov' }] }
+		] }
+	],
+	queryTemplates: [{ id: 'todas',
+		calls: [{ endpoint: 'b', query: 'grandes', args: { min: '{{min}}' } }, { endpoint: 'b2', query: 'grandes', args: { min: '{{min}}' } }],
+		variables: [{ label: 'plot', type: 'iri' }, { label: 'area', type: 'number' }, { label: 'source', type: 'string' }],
+		parameters: [{ label: 'min', type: 'number', optional: true }] }]
+});
+
+describe('composición de APIs del mismo servidor', () => {
+	before(async () => {
+		for (const [apiId, prefix] of [['base', 'p1'], ['base2', 'p2']]) {
+			const r = await put(`/apis/${apiId}`, filesApi(apiId, prefix));
+			assert.equal(r.status, 201, JSON.stringify(r.data));
+		}
+		assert.equal((await upload('base', 'parcelas', 'id,area,prov\na,2.5,47\nb,10,47\nc,7,5\n')).status, 201);
+		assert.equal((await upload('base2', 'parcelas', 'id,area,prov\na,2,47\nc,6,05\n')).status, 201);
+		const r = await put('/apis/comp', composedApi());
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+	});
+
+	test('un elemento delegado devuelve los recursos de la otra API', async () => {
+		const iris = ['http://ex.org/p1/a', 'http://ex.org/p1/c', 'http://ex.org/p1/z'];
+		const direct = await get('/apis/base/resources?' + qs([['id', 'Plot'], ...iris.map(iri => ['iris', iri])]));
+		const copy = await get('/apis/comp/resources?' + qs([['id', 'Copia'], ...iris.map(iri => ['iris', iri])]));
+		assert.equal(copy.status, 200, JSON.stringify(copy.data));
+		assert.deepEqual(copy.data, direct.data);
+		assert.deepEqual(copy.data[0], { iri: 'http://ex.org/p1/a', area: 2.5, prov: 47 });
+	});
+
+	test('un extractor copia etiquetas de otra API, renombradas y con la IRI que forma "source.iri"', async () => {
+		const r = await get('/apis/comp/resources?' + qs([['id', 'Mezcla'], ['iris', 'http://ex.org/p1/a'], ['iris', 'http://ex.org/p1/b']]));
+		assert.equal(r.status, 200, JSON.stringify(r.data));
+		assert.deepEqual(r.data, [
+			{ iri: 'http://ex.org/p1/a', superficie: 2.5, superficieAnterior: 2, prov: '47' },
+			{ iri: 'http://ex.org/p1/b', superficie: 10 }
+		]);
+	});
+
+	test('una plantilla con "calls" une las filas de las dos APIs, cada una con su "source"', async () => {
+		const r = await get('/apis/comp/query?' + qs({ id: 'todas', min: 5 }));
+		assert.equal(r.status, 200, JSON.stringify(r.data));
+		assert.deepEqual(r.data.head.vars, ['plot', 'area', 'source']);
+		assert.deepEqual(r.data.results.bindings.map(b => [b.plot.value, Number(b.area.value), b.source.value]),
+			[['http://ex.org/p1/b', 10, 'b'], ['http://ex.org/p1/c', 7, 'b'], ['http://ex.org/p2/c', 6, 'b2']]);
+		// sin "min", la otra plantilla usa su valor por defecto
+		const all = await get('/apis/comp/query?id=todas');
+		assert.equal(all.data.results.bindings.length, 5);
+	});
+
+	test('al cambiar los datos de una API se limpia la caché de las que la usan', async () => {
+		const iri = 'http://ex.org/p1/a';
+		assert.equal((await get('/apis/comp/resource?' + qs({ id: 'Copia', iri }))).data.area, 2.5);
+		assert.equal((await upload('base', 'parcelas', 'id,area,prov\na,3.5,47\nb,10,47\nc,7,5\n')).status, 200);
+		assert.equal((await get('/apis/comp/resource?' + qs({ id: 'Copia', iri }))).data.area, 3.5);
+		const q = await get('/apis/comp/query?' + qs({ id: 'todas', min: 3 }));
+		assert.ok(q.data.results.bindings.some(b => b.plot.value === iri), 'la consulta también se recalcula');
+	});
+
+	test('los elementos delegados son de sólo lectura y salen en la OpenAPI de la API', async () => {
+		const r = await request(server, 'PUT', '/apis/comp/resource?' + qs({ id: 'Copia', iri: 'http://ex.org/p1/a' }),
+			{ auth: ROOT, json: { iri: 'http://ex.org/p1/a' } });
+		assert.equal(r.status, 405);
+		const spec = await get('/apis/comp/openapi.json');
+		assert.equal(spec.status, 200, JSON.stringify(spec.data));
+		assert.ok(spec.data.paths['/query/todas'].get);
+		assert.match(spec.data.components.schemas.Copia.description, /Plot \(endpoint b\)/);
+		assert.deepEqual(Object.keys(spec.data.components.schemas.Mezcla.properties), ['iri', 'superficie', 'superficieAnterior', 'prov']);
+	});
+
+	test('no se borra una API que usan otras', async () => {
+		const r = await request(server, 'DELETE', '/apis/base2', { auth: ROOT });
+		assert.equal(r.status, 409);
+		assert.match(r.data.message, /used by "comp"/);
+	});
+
+	test('al publicar se rechazan APIs inexistentes, ciclos, etiquetas repetidas y llamadas erróneas', async () => {
+		const bad = async (change, pattern) => {
+			const conf = composedApi();
+			change(conf);
+			const r = await put('/apis/comp', conf);
+			assert.equal(r.status, 400, JSON.stringify(r.data));
+			assert.match(r.data.message, pattern);
+		};
+		await bad(c => { c.endpoints[0].api = 'noexiste'; }, /"noexiste" does not exist/);
+		await bad(c => { c.endpoints[0].api = 'comp'; }, /cannot use itself/);
+		await bad(c => { c.model[1].extractors[0].output[0].as = 'prov'; }, /Duplicate label "prov".*rename it with "as"/);
+		await bad(c => { c.model[0].source.element = 'Tree'; }, /"Tree" does not exist in the API "base"/);
+		await bad(c => { c.model[1].extractors[0].output.push({ label: 'altura' }); }, /"altura" is not a label of Plot/);
+		await bad(c => { c.model[1].extractors[1].source.iri = 'http://ex.org/p2/{{otro}}'; }, /"otro" is neither/);
+		await bad(c => { c.queryTemplates[0].calls[0].query = 'pequeñas'; }, /"pequeñas" does not exist/);
+		await bad(c => { c.queryTemplates[0].calls[0].args.min = '{{max}}'; }, /"max" is not a parameter/);
+		await bad(c => { c.queryTemplates[0].calls[0].args.min = 'mín. {{min}}'; }, /alone or a constant/);
+		await bad(c => { c.model.push({ id: 'Mal', props: [{ label: 'x', endpoint: 'b', proptype: 'datatype', propiri: 'http://ex.org/x' }] }); },
+			/must be a "sparql" endpoint/);
+		// ciclo: otra API que usa comp y comp que pasa a usarla
+		const otra = { schemaVersion: 3, apiId: 'otra', versionCode: 1, endpoints: [{ id: 'c', type: 'crafts', api: 'comp' }],
+			model: [{ id: 'X', source: { endpoint: 'c', element: 'Copia' } }], queryTemplates: [] };
+		assert.equal((await put('/apis/otra', otra)).status, 201);
+		await bad(c => { c.endpoints.push({ id: 'o', type: 'crafts', api: 'otra' }); }, /cycle between APIs: comp -> otra -> comp/);
+		// dos niveles de delegación funcionan
+		const x = await get('/apis/otra/resource?' + qs({ id: 'X', iri: 'http://ex.org/p1/b' }));
+		assert.deepEqual(x.data, { iri: 'http://ex.org/p1/b', area: 10, prov: 47 });
+	});
+});

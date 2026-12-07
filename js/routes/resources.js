@@ -23,9 +23,9 @@ function noteStats(res, datos) {
 }
 const qinfo = req => ({ quuid: req.quuid, apiId: req.params.apiId });
 
-// dic-26 (fase 2): elementos del modelo de sólo lectura (writable: false)
+// dic-26 (fase 2): elementos del modelo de sólo lectura (writable: false, o delegados en otra API)
 const requireWritable = (req, res, next) => {
-	if (res.locals.mel.writable === false) {
+	if (res.locals.mel.writable === false || dataManager.getExtendedMel(res.locals.api, res.locals.mel).source != null) {
 		res.errorMessage = `The model element "${res.locals.mel.id}" is read-only`;
 		return res.status(405).json({ status: 405, message: res.errorMessage });
 	}
