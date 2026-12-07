@@ -6,6 +6,7 @@ const logger = require('../logger');
 const util = require('../util');
 const userStore = require('../userStore');
 const apiRegistry = require('../apiRegistry');
+const composition = require('../composition');
 const dataManager = require('../dataManager');
 const modelValidator = require('../modelValidator');
 const { HttpError, route } = require('../http/errors');
@@ -108,6 +109,10 @@ router.post('/apis/:apiId/cleanCache', requireApiAdmin, loadApi, route('Clean ca
 // BORRADO
 router.delete('/apis/:apiId', requireApiAdmin, loadApi, route('API deletion error', async (req, res) => {
 	const apiId = req.params.apiId;
+	// dic-26 (fase 3): no se borra una API que usan otras (endpoints "crafts")
+	const users = apiRegistry.ids().filter(id => composition.dependenciesOf(apiRegistry.get(id).config).has(apiId));
+	if (users.length > 0)
+		throw new HttpError(409, `The API "${apiId}" is used by ${users.map(id => `"${id}"`).join(', ')}; change or delete them first`);
 	await apiRegistry.remove(res.locals.api, userStore.ownerOf(apiId));
 	res.json({ status: 200, message: `API "${apiId}" has been deleted` });
 }));

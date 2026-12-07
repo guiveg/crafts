@@ -6,6 +6,7 @@ const util = require('./util'); // para el hash de las consultas
 const logger = require('./logger'); // para el logging
 const mustache = require('mustache');
 const queryTemplate = require('./queryTemplate');
+const composition = require('./composition');
 const { LRUCache } = require('lru-cache');
 
 
@@ -34,7 +35,9 @@ const { LRUCache } = require('lru-cache');
 const cache = new LRUCache({
 	maxSize: config.defaultOptions.cache.maxSize,
 	maxEntrySize: Math.max(1, config.defaultOptions.cache.maxEntrySize ?? Math.floor(config.defaultOptions.cache.maxSize / 20)),
-	sizeCalculation: obj => Math.max(1, Buffer.byteLength(JSON.stringify(obj), "utf8")),
+	// (un recurso delegado guarda los datos de la otra API aparte, con una clave Symbol)
+	sizeCalculation: obj => Math.max(1, Buffer.byteLength(JSON.stringify(obj), "utf8")
+		+ (obj?.[REMOTE] != null ? Buffer.byteLength(JSON.stringify(obj[REMOTE]), "utf8") : 0)),
 	ttl: config.defaultOptions.cache.ttl,
 	ttlAutopurge: config.defaultOptions.cache.ttlAutopurge,
 	updateAgeOnGet: config.defaultOptions.cache.updateAgeOnGet,
@@ -66,6 +69,12 @@ function cleanAPICache(apiId, onlyQT) {
 	// onlyQT se usa tras las actualizaciones de recursos
 	if (apiId == null)
 		return;
+	// dic-26 (fase 3): las APIs que usan esta (endpoints "crafts") se quedan sin caché
+	for (const dependent of composition.dependentsOf(apiId))
+		cleanOwnCache(dependent, false);
+	cleanOwnCache(apiId, onlyQT);
+}
+function cleanOwnCache(apiId, onlyQT) {
 	if (!cacheModelIndex[apiId] && !cacheQtempsIndex[apiId])
 	    return;
 	const start = Date.now();
@@ -108,6 +117,8 @@ function cleanAPICache(apiId, onlyQT) {
 function deleteResourceCache(api, melid, iri) {
 	const key = `${api.config.apiId}|${melid}|${iri}`;
 	cache.delete(key);
+	for (const dependent of composition.dependentsOf(api.config.apiId))
+		cleanOwnCache(dependent, false);
 }
 
 
@@ -123,6 +134,9 @@ function deleteReferencesCache(api, objcache) {
 	const modrefs = [...objcache.mods, ...objcache.refs];
 	if (modrefs.length === 0)
 		return;
+	// dic-26 (fase 3): las APIs que usan esta pueden tener copias de los recursos cambiados
+	for (const dependent of composition.dependentsOf(api.config.apiId))
+		cleanOwnCache(dependent, false);
 	
 	// inicializo borrados caché
 	const borradosCache = Object.create(null); // iris por modelo
@@ -166,8 +180,8 @@ async function answerQuery(api, qtemp, aux, qinfo) {
 	// 2021-07-12: reajusto el cacheo de consultas, agrupando por cada uri del punto sparql (esuri)
 	// oct-26: cacheo por api
 		
-	// recupero el endpoint
-	const endpoint = api.endpointsById[qtemp.endpoint];
+	// recupero el endpoint (las plantillas con "calls" no tienen)
+	const endpoint = qtemp.calls != null ? null : api.endpointsById[qtemp.endpoint];
 
 	// obtengo el hash de la consulta
 	const objaux = {
@@ -196,7 +210,9 @@ async function answerQuery(api, qtemp, aux, qinfo) {
 		// dic-26: la plantilla se rellena aquí (queryTemplate): cada hueco {{x}} es un término SPARQL
 		// completo, y la consulta ya hecha se manda sin pasar otra vez por Mustache (pars null); las
 		// actualizaciones de resourceUpdater (sin parámetros) ya vienen hechas y van tal cual
-		salida.data = endpoint.type === "files"
+		salida.data = qtemp.calls != null
+			? await composition.answerCalls(api, qtemp, aux, qinfo)
+			: endpoint.type === "files"
 			? await duckdbManager.queryFile(qtemp, aux, qinfo)
 			: await sparqlClient.queryEndpoint(endpoint,
 				qtemp.parameters == null ? qtemp.template : queryTemplate.toSparql(qtemp, aux),
@@ -267,8 +283,9 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 	const collapseIfNeeded = values =>
 		collapse && values.length === 1 ? values[0] : values;
 		
-	// inicializo objeto a devolver
-	const obj = { iri };
+	// inicializo objeto a devolver (con los datos de la otra API si el elemento está delegado)
+	const { iri: _remoteIri, ...remote } = ent[REMOTE] ?? {};
+	const obj = { iri, ...remote };
 
 	// helpers
 	const formatValues = (values, item) => {
@@ -306,7 +323,7 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 		if (item.container && ent[item.container]?.length) {
 			const rows = ent[item.container].map(row => ({ ...row }));
 			for (const row of rows) {
-				for (const label of item.labels ?? []) {
+				for (const label of extractorLabels(item)) {
 					const target = targets.get(label);
 					if (!target?.embed || row[label] == null)
 						continue;
@@ -325,7 +342,7 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 			obj[item.container] = collapseIfNeeded(rows);
 		}
 		else {
-			for (const label of item.labels ?? [])
+			for (const label of extractorLabels(item))
 				addValues(label, ent[label], targets.get(label));
 		}
 	}
@@ -361,7 +378,11 @@ function getLimit(endpoint) {
 // petición y sólo se guardan en la caché al final, completos y si tienen algún dato. Antes se
 // metían en la caché "en construcción": si el LRU los expulsaba a mitad, fallaba la asignación
 // (F7), y si fallaba la extracción quedaban a medias y se servían a otras peticiones (F8)
+// dic-26 (fase 3): datos de un elemento delegado en otra API (el recurso tal como lo da esa API)
+const REMOTE = Symbol('remote');
 function hasData(ent) {
+	if (ent[REMOTE] != null && Object.keys(ent[REMOTE]).some(key => key !== "iri"))
+		return true;
 	for (const [key, value] of Object.entries(ent)) {
 		if (key === "iri" || value == null)
 			continue;
@@ -438,6 +459,8 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			promesas.push(extractMultipleElements(work, groups[ep], api, qinfo));
 		for (const ext of melext.extractors)
 			promesas.push(processExtractors(work, ext, api, qinfo));
+		if (melext.source != null)
+			promesas.push(processDelegation(work, melext.source, api, qinfo));
 		resps.push(...await Promise.all(promesas));
 
 		// los joins, una vez extraídos tipos y props (pueden usar sus valores como entrada)
@@ -891,7 +914,87 @@ function typedInput(value, type) {
 			return String(value);
 	}
 }
+// etiquetas de un extractor: las declaradas o, en uno sobre "crafts", las de su salida
+function extractorLabels(ext) {
+	return ext.labels ?? (ext.output ?? []).map(out => out.as ?? out.label);
+}
+
+// valores de los grupos de match.iriRegex y de las inputs de cada IRI que encaja (todas, sin match)
+function matchedValues(iris, ext) {
+	const out = new Map();
+	if (ext.match == null) {
+		for (const iri of iris)
+			out.set(iri, {});
+		return out;
+	}
+	const ire = compiledRegex(ext.match.iriRegex);
+	const rnames = namedGroups(ire);
+	for (const iri of iris) {
+		const match = iri.match(ire);
+		if (!match)
+			continue;
+		const objvals = Object.fromEntries(rnames.map(name => [ name, match.groups?.[name] ]));
+		for (const input of ext.inputs ?? [])
+			objvals[input.name] = mustache.render(input.template, objvals, {}, util.RAW_MUSTACHE);
+		out.set(iri, objvals);
+	}
+	return out;
+}
+
+// dic-26 (fase 3): extractor sobre otra API (endpoint "crafts"): pide los recursos de su elemento
+// (la misma IRI o la que forme source.iri) y copia las etiquetas de output, renombradas con "as"
+async function processCraftsExtractor(work, ext, api, qinfo) {
+	const remoteIriOf = new Map();
+	for (const [iri, values] of matchedValues(work.iris, ext)) {
+		const remoteIri = ext.source.iri == null
+			? iri
+			: mustache.render(ext.source.iri, { iri, ...values }, {}, util.RAW_MUSTACHE);
+		if (util.isValidIri(remoteIri, config.maxIriLength))
+			remoteIriOf.set(iri, remoteIri);
+	}
+	if (remoteIriOf.size === 0)
+		return { numberOfQueries: 0, allQueries: 0 };
+	const { resources, numberOfQueries, allQueries } = await composition.fetchResources(
+		api, ext.source.endpoint, ext.source.element, [...new Set(remoteIriOf.values())], qinfo);
+	const targets = new Set((ext.targets ?? []).map(target => target.label));
+	for (const [iri, remoteIri] of remoteIriOf) {
+		const ent = work.get(iri);
+		const resource = resources.get(remoteIri);
+		if (!ent || !resource)
+			continue;
+		for (const out of ext.output) {
+			const value = resource[out.label];
+			if (value == null)
+				continue;
+			let values = Array.isArray(value) ? value : [value];
+			// una etiqueta que apunta a otro elemento de esta API guarda IRIs (de un recurso embebido, su iri)
+			if (targets.has(out.as ?? out.label))
+				values = values.map(v => v != null && typeof v === "object" ? v.iri : v).filter(v => v != null);
+			if (values.length > 0)
+				ent[out.as ?? out.label] = values;
+		}
+	}
+	return { numberOfQueries, allQueries };
+}
+
+// dic-26 (fase 3): elemento delegado en otro elemento de otra API: su recurso, tal cual
+async function processDelegation(work, source, api, qinfo) {
+	if (work.iris.length === 0)
+		return { numberOfQueries: 0, allQueries: 0 };
+	const { resources, numberOfQueries, allQueries } = await composition.fetchResources(
+		api, source.endpoint, source.element, work.iris, qinfo);
+	for (const iri of work.iris) {
+		const ent = work.get(iri);
+		const resource = resources.get(iri);
+		if (ent && resource)
+			ent[REMOTE] = resource;
+	}
+	return { numberOfQueries, allQueries };
+}
+
 async function processExtractors(work, ext, api, qinfo) {
+	if (api.endpointsById[ext.source.endpoint]?.type === "crafts")
+		return processCraftsExtractor(work, ext, api, qinfo);
 	const eviris = work.iris;
 	// expresión regular de las IRIs del recurso (compilada una sola vez)
 	const ire = compiledRegex(ext.match.iriRegex);
@@ -1223,6 +1326,8 @@ function computeExtendedMel(api, mel) {
         melext.types.push(...(melev.types || []));
         melext.extractors.push(...(melev.extractors || []));
         melext.joins.push(...(melev.joins || []));
+        // dic-26 (fase 3): el elemento delegado más cercano en la herencia
+        melext.source ??= melev.source;
 
         if (melev.extends == null)
             break;
