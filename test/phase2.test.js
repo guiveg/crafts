@@ -66,7 +66,7 @@ describe('plantillas SQL completas', () => {
 			queryTemplates: [
 				{ id: 'join', endpoint: 'f', description: 'parcelas con su provincia',
 					template: 'SELECT p.id AS id, v.nombre AS provincia, p.area AS area FROM parcelas p JOIN provincias v ON p.prov = v.prov ' +
-						'WHERE p.area >= $min {{#prov}}AND v.nombre = $prov {{/prov}}ORDER BY p.id LIMIT $limit',
+						'WHERE p.area >= {{min}} {{#prov}}AND v.nombre = {{prov}} {{/prov}}ORDER BY p.id LIMIT {{limit}}',
 					variables: [{ label: 'id', type: 'string' }, { label: 'provincia', type: 'string' }, { label: 'area', type: 'number' }],
 					parameters: [
 						{ label: 'min', type: 'number', default: 0, min: 0 },
@@ -96,17 +96,21 @@ describe('plantillas SQL completas', () => {
 		assert.equal(r.status, 400);
 		assert.match(r.data.message, /greater than 100/);
 	});
-	test('al publicar se rechazan interpolaciones Mustache y parámetros no declarados', async () => {
+	test('al publicar se rechazan huecos dentro de literales y parámetros no declarados', async () => {
 		const base = { schemaVersion: 3, apiId: 'sqlmala', versionCode: 1, endpoints: [{ id: 'f', type: 'files' }], model: [] };
 		const variables = [{ label: 'x', type: 'string' }];
 		const interp = await request(server, 'PUT', '/apis/sqlmala', { auth: ROOT, json: { ...base,
-			queryTemplates: [{ id: 'q', endpoint: 'f', template: "SELECT x FROM t WHERE x = '{{v}}'", variables, parameters: [{ label: 'v', type: 'string' }] }] } });
+			queryTemplates: [{ id: 'q', endpoint: 'f', template: "SELECT x FROM t WHERE x = 'a{{v}}'", variables, parameters: [{ label: 'v', type: 'string' }] }] } });
 		assert.equal(interp.status, 400);
-		assert.match(interp.data.message, /not allowed in SQL templates/);
+		assert.match(interp.data.message, /inside a string literal/);
 		const undeclared = await request(server, 'PUT', '/apis/sqlmala', { auth: ROOT, json: { ...base,
-			queryTemplates: [{ id: 'q', endpoint: 'f', template: 'SELECT x FROM t WHERE x = $otro', variables, parameters: [] }] } });
+			queryTemplates: [{ id: 'q', endpoint: 'f', template: 'SELECT x FROM t WHERE x = {{otro}}', variables, parameters: [] }] } });
 		assert.equal(undeclared.status, 400);
-		assert.match(undeclared.data.message, /"\$otro" is not a parameter/);
+		assert.match(undeclared.data.message, /"otro" is not a parameter/);
+		const dollar = await request(server, 'PUT', '/apis/sqlmala', { auth: ROOT, json: { ...base,
+			queryTemplates: [{ id: 'q', endpoint: 'f', template: 'SELECT x FROM t WHERE x = $otro', variables, parameters: [] }] } });
+		assert.equal(dollar.status, 400);
+		assert.match(dollar.data.message, /"\$otro" is not a parameter/);
 		const syntax = await request(server, 'PUT', '/apis/sqlmala', { auth: ROOT, json: { ...base,
 			queryTemplates: [{ id: 'q', endpoint: 'f', template: 'SELEC x FRM t', variables, parameters: [] }] } });
 		assert.equal(syntax.status, 400);
@@ -224,7 +228,7 @@ describe('OpenAPI por API', () => {
 		model: [{ id: 'Thing', props: [{ label: 'name', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/name' }] },
 			{ id: 'Fixed', writable: false, props: [{ label: 'name', endpoint: 's', proptype: 'datatype', propiri: 'http://ex.org/name' }] }],
 		queryTemplates: [{ id: 'mayores', endpoint: 'f', description: 'Números mayores que un mínimo',
-			template: 'SELECT n FROM nums WHERE n >= $min{{#tope}} AND n <= $tope{{/tope}} ORDER BY n',
+			template: 'SELECT n FROM nums WHERE n >= {{min}}{{#tope}} AND n <= {{tope}}{{/tope}} ORDER BY n',
 			variables: [{ label: 'n', type: 'integer' }],
 			parameters: [{ label: 'min', type: 'integer', min: 0, default: 0 }, { label: 'tope', type: 'integer', optional: true, max: 100 }] }] });
 	let spec;

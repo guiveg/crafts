@@ -1,12 +1,12 @@
 const logger = require('./logger'); // para el logging
-const mustache = require('mustache');
+const queryTemplate = require('./queryTemplate');
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const fsSync = require("node:fs");
 const crypto = require("node:crypto");
 const os = require("node:os");
 const { DuckDBInstance, DuckDBTypeId, StatementType, listValue } = require("@duckdb/node-api");
-const { RAW_MUSTACHE, quoteSqlIdentifier } = require('./util');
+const { quoteSqlIdentifier } = require('./util');
 const config = require('./config');
 
 
@@ -1049,41 +1049,6 @@ async function checkSql(sql) {
 	}
 }
 
-// dic-26 (fase 2): plantillas SQL completas; Mustache sólo decide qué trozos se incluyen
-// (secciones {{#x}}, {{^x}}); los valores nunca se pegan en el texto, van como parámetros $x
-const sqlTemplateChecks = new Map();
-function assertSectionsOnly(template) {
-	if (sqlTemplateChecks.has(template)) {
-		const error = sqlTemplateChecks.get(template);
-		if (error)
-			throw new Error(error);
-		return;
-	}
-	let error = null;
-	const walk = tokens => {
-		for (const token of tokens) {
-			if (token[0] === "#" || token[0] === "^")
-				walk(token[4] ?? []);
-			else if (token[0] !== "text" && token[0] !== "!")
-				error ??= `Mustache "{{${token[0] === "name" ? "" : token[0]}${token[1]}}}" is not allowed in SQL templates; use bound parameters ($${token[1]}) and sections`;
-		}
-	};
-	try {
-		walk(mustache.parse(template));
-	} catch (err) {
-		error = `Wrong Mustache syntax: ${err.message}`;
-	}
-	if (sqlTemplateChecks.size > 1000)
-		sqlTemplateChecks.clear();
-	sqlTemplateChecks.set(template, error);
-	if (error)
-		throw new Error(error);
-}
-function renderSqlTemplate(template, values) {
-	assertSectionsOnly(template);
-	return mustache.render(template, values, {}, RAW_MUSTACHE);
-}
-
 // dic-26: conversión de valores DuckDB a JSON según el tipo de columna (antes, una fecha salía como {"days":N})
 function convertRows(reader) {
 	const columnTypes = reader.columnTypes();
@@ -1120,14 +1085,14 @@ function convertValue(value, typeId) {
 }
 
 // consulta parametrizada por fichero
-// dic-26: los parámetros llegan validados y escapados para SQL; Mustache no escapa (antes escapaba HTML)
+// dic-26: plantilla completa (FROM/JOIN entre ficheros); cada hueco {{x}} pasa a un parámetro
+// enlazado ($x) y su valor (ya validado) va aparte, nunca en el texto (ver queryTemplate.js)
 async function queryFile(qtemp, aux, qinfo) {
-	// dic-26 (fase 2): plantilla completa (FROM/JOIN entre ficheros) con parámetros enlazados
-	const query = renderSqlTemplate(qtemp.template, aux);
+	const { sql: query, params } = queryTemplate.toSql(qtemp, aux);
 	logger.debug({ reqId: qinfo.quuid, apiId: qinfo.apiId, endpoint: qtemp.endpoint, query });
 
 	// ejecuto la consulta
-	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, { params: aux });
+	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, { params });
 
 	// si no hay variables, simplemente devuelvo las filas
 	if (!qtemp.variables)
@@ -1281,8 +1246,6 @@ module.exports = {
 	getFile,
 	deleteFile,
 	queryFile,
-	renderSqlTemplate,
-	assertSectionsOnly,
 	checkSql,
 	executeQuery,
 	validateAlias,

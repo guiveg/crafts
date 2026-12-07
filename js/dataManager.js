@@ -5,6 +5,7 @@ const queryTemplates = require('../data/queryTemplates'); // para preparar las c
 const util = require('./util'); // para el hash de las consultas
 const logger = require('./logger'); // para el logging
 const mustache = require('mustache');
+const queryTemplate = require('./queryTemplate');
 const { LRUCache } = require('lru-cache');
 
 
@@ -192,9 +193,14 @@ async function answerQuery(api, qtemp, aux, qinfo) {
 		// recupero los datos
 		// dic-26: todo lo que no es un endpoint de ficheros es SPARQL (los endpoints de
 		// actualización y las configuraciones v2 no tienen "type"; antes acababan en DuckDB)
+		// dic-26: la plantilla se rellena aquí (queryTemplate): cada hueco {{x}} es un término SPARQL
+		// completo, y la consulta ya hecha se manda sin pasar otra vez por Mustache (pars null); las
+		// actualizaciones de resourceUpdater (sin parámetros) ya vienen hechas y van tal cual
 		salida.data = endpoint.type === "files"
 			? await duckdbManager.queryFile(qtemp, aux, qinfo)
-			: await sparqlClient.queryEndpoint(endpoint, qtemp.template, aux, qtemp.define, qinfo);
+			: await sparqlClient.queryEndpoint(endpoint,
+				qtemp.parameters == null ? qtemp.template : queryTemplate.toSparql(qtemp, aux),
+				null, qtemp.define, qinfo);
 		// si no devuelve datos hay un problema
 		if (!salida.data)
 			return null;

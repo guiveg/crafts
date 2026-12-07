@@ -129,9 +129,10 @@ describe('inyección SPARQL (S2)', () => {
 		assert.equal(r.status, 200, JSON.stringify(r.data));
 		assert.match(mock.queries.at(-1), /"L\\'Hospitalet & \\"Co\\""/);
 	});
-	test('"<" y ">" no se admiten en parámetros de texto SPARQL', async () => {
-		const r = await request(server, 'GET', '/apis/demo/query?' + qs({ id: 'byName', n: 'a> }' }), { auth: ROOT });
-		assert.equal(r.status, 400);
+	test('"<", ">" y llaves en un parámetro de texto quedan dentro del literal', async () => {
+		const r = await request(server, 'GET', '/apis/demo/query?' + qs({ id: 'byName', n: 'a> } {{x}}' }), { auth: ROOT });
+		assert.equal(r.status, 200, JSON.stringify(r.data));
+		assert.match(mock.queries.at(-1), /name "a> \} \{\{x\}\}" \}/);
 	});
 });
 
