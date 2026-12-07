@@ -19,7 +19,9 @@ const config = require('./js/config');
 const logger = require('./js/logger');
 const userStore = require('./js/userStore');
 const apiRegistry = require('./js/apiRegistry');
+const secretStore = require('./js/secretStore');
 const duckdbManager = require('./js/duckdbManager');
+const apiOpenapi = require('./js/apiOpenapi');
 const { loadSpec } = require('./js/openapi');
 const requestLog = require('./js/http/requestLog');
 const rateLimits = require('./js/http/rateLimits');
@@ -54,6 +56,9 @@ function createApp() {
 	// cuerpos de las peticiones; las subidas de ficheros no pasan por aquí (se reciben en flujo a disco)
 	app.use(bodyParser.urlencoded({ extended: true, limit: '1mb', type: req => !isFileUpload(req) && Boolean(req.is('application/x-www-form-urlencoded')) }));
 	app.use(bodyParser.json({ limit: '10mb', type: req => !isFileUpload(req) && Boolean(req.is(['application/json', 'application/json-patch+json', 'application/*+json'])) }));
+
+	// dic-26 (fase 2): /apis/{apiId}/query/{queryId} y /resource(s)/{elementId} -> ?id=
+	app.use(apiOpenapi.rewriteAliases);
 
 	// documentación (sin logging)
 	app.use('/docs/', swaggerUi.serve, swaggerUi.setup(loadSpec(), {
@@ -151,6 +156,7 @@ function createApp() {
 	app.use(require('./js/routes/files'));
 	app.use(require('./js/routes/resources'));
 	app.use(require('./js/routes/queries'));
+	app.use(require('./js/routes/secrets'));
 
 	// manejador de errores (validador OpenAPI, /logs y errores no capturados)
 	app.use((err, req, res, next) => {
@@ -184,6 +190,7 @@ function startServer(app) {
 async function start() {
 	// usuarios y APIs
 	await userStore.load();
+	await secretStore.load();
 	await apiRegistry.loadAll();
 	startServer(createApp());
 }

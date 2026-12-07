@@ -413,6 +413,45 @@ function iriTerm(iri) {
 	}
 	return `<${iri}>`;
 }
+// dic-26 (fase 2): tipo declarado en la propiedad (datatype); se comprueba la forma léxica
+// de los tipos habituales y se rechaza con 400 un valor que no encaja
+const LEXICAL = {
+	integer: v => /^[+-]?\d+$/.test(v),
+	decimal: v => /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(v),
+	double: v => /^([+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?|[+-]?INF|NaN)$/.test(v),
+	boolean: v => /^(true|false|1|0)$/.test(v),
+	date: v => /^-?\d{4,}-\d{2}-\d{2}(Z|[+-]\d{2}:\d{2})?$/.test(v) && !Number.isNaN(Date.parse(v.slice(0, 10))),
+	dateTime: v => util.isIsoDateTime(v),
+	anyURI: v => util.isValidIri(v, config.maxIriLength)
+};
+function datatypeIri(datatype) {
+	return datatype.startsWith('xsd:') ? XSD + datatype.slice(4) : datatype;
+}
+function typedLiteralTerm(valor, datatype) {
+	if (typeof valor === "object" && valor != null) // las cadenas con idioma no cambian
+		return literalTerm(valor);
+	if (typeof valor !== "string" && typeof valor !== "number" && typeof valor !== "boolean") {
+		const err = new Error('Invalid literal in resource data');
+		err.status = 400;
+		throw err;
+	}
+	const text = String(valor);
+	const iri = datatypeIri(datatype);
+	if (iri === XSD + 'string')
+		return util.sparqlLiteral(text);
+	const check = iri.startsWith(XSD) ? LEXICAL[iri.slice(XSD.length)] : null;
+	if (check != null && !check(text)) {
+		const err = new Error(`Invalid value for ${datatype} in resource data: ${JSON.stringify(text).slice(0, 100)}`);
+		err.status = 400;
+		throw err;
+	}
+	if (!util.isValidIri(iri, config.maxIriLength)) {
+		const err = new Error(`Invalid datatype: ${datatype}`);
+		err.status = 400;
+		throw err;
+	}
+	return util.sparqlLiteral(text, { datatype: iri });
+}
 function literalTerm(valor) {
 	if (typeof valor === "object" && valor != null) { // string con language tag
 		const mikey = Object.keys(valor)[0];
@@ -485,7 +524,7 @@ function getTriple(iri, valor, subel, objcache) {
 		}	
 	}
 	else // caso datatype
-		tripla.o = literalTerm(valor);
+		tripla.o = subel.datatype != null ? typedLiteralTerm(valor, subel.datatype) : literalTerm(valor);
 	return tripla;
 }
 

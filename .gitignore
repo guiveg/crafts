@@ -18,5 +18,9 @@ repoAPIS_V3/
 docs/
 js/duckdbManager_ficheros.js
 
+# Visual code
+.vscode/
+
 # OS files
 .DS_Store
+data/secrets.json

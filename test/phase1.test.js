@@ -169,9 +169,10 @@ describe('caché y extracción', () => {
 		assert.equal((await request(server, 'PUT', '/apis/p1/f/files/medidas', { auth: ROOT, body: csv, contentType: 'text/csv' })).status, 201);
 		const conf = (await request(server, 'GET', '/apis/p1', { auth: ROOT })).data;
 		conf.model.push({ id: 'Medida', notest: true, extractors: [{
-			iriRegex: '^http://ex\\.org/m/(?<id>\\d+)$', labels: ['valor'], endpoint: 'f', file: 'medidas',
-			inputJoin: [{ parameter: 'id', column: 'id', type: 'number' }],
-			output: [{ column: 'valor', variable: 'valor' }],
+			match: { iriRegex: '^http://ex\\.org/m/(?<id>\\d+)$', groups: { id: 'integer' } },
+			source: { endpoint: 'f', file: 'medidas', join: [{ input: 'id', column: 'id' }] },
+			labels: ['valor'],
+			output: [{ column: 'valor', label: 'valor' }],
 			transforms: [{ operation: 'toNumber', source: 'valor', variable: 'valor' }]
 		}] });
 		const put = await request(server, 'PUT', '/apis/p1', { auth: ROOT, json: conf });

@@ -39,8 +39,25 @@ What's new in version 3
   * `GET /apis/{apiId}/{endpoint}/files/{alias}` — download a file
   * `PUT /apis/{apiId}/{endpoint}/files/{alias}` — create or replace a file (`text/csv`, `application/json` or `application/vnd.apache.parquet`)
   * `DELETE /apis/{apiId}/{endpoint}/files/{alias}` — delete a file
-* **Extractors over files.** Resource models can include extractors bound to a files endpoint. An extractor joins IRI parameters with file columns (`inputJoin`), maps columns to output variables (`output`), and applies the usual transforms and targets. CRAFTS translates it into SQL queries over DuckDB, so a single resource can combine data from SPARQL and file endpoints.
-* **Parametrized SQL queries.** Query templates over a files endpoint are written in SQL (DuckDB dialect) with Mustache parameters, just like SPARQL query templates.
+* **Extractors over files.** Resource models can include extractors bound to a files endpoint. An extractor takes values from the IRI of a resource (named groups of `match.iriRegex`, with their types) or builds them with templates (`inputs`), joins them with file columns (`source.join`), maps columns to output labels with an XSD datatype (`output`), and applies the usual transforms and targets. CRAFTS translates it into SQL queries over DuckDB, so a single resource can combine data from SPARQL and file endpoints.
+* **Parametrized SQL queries.** A query template over a files endpoint is one SQL statement (DuckDB dialect). Files are referenced by their alias (`FROM parcelas JOIN arboles USING (…)`). The statement is checked when the API is published.
+* **The same placeholders in SPARQL and SQL templates.** In every query template, `{{name}}` stands for the whole value of the parameter `name`, written according to its type, so the template never adds quotes or angle brackets:
+  * in SPARQL, an `iri` becomes `<http://…>`, a `string` an escaped literal `"…"` (a language tag or datatype can follow: `{{name}}@es`), numbers and booleans are written as such, and a list gives its values separated by spaces (`VALUES ?taxon { {{taxa}} }`). Inside an IRI (`<https://example.org/{{inventory}}/Tree>`) the value is percent-encoded as part of the IRI;
+  * in SQL, it becomes a bound parameter (`$name`, also for lists, e.g. `list_contains({{ids}}, plotId)`): values are never inserted in the text.
+
+  Sections include or leave out a part of the template: `{{#name}}…{{/name}}` only if the parameter has a value (given in the request or by default; `true` for a boolean; a non-empty list) and `{{^name}}…{{/name}}` otherwise; they do not iterate. A placeholder may not be inside a literal or a quoted identifier (use `CONCAT` or `||`), and `{{{name}}}`, `{{&name}}`, `{{.}}`, partials and names that are not parameters are rejected when the API is published. An optional parameter without a value leaves an empty placeholder in SPARQL and is `NULL` in SQL. For example:
+
+  ```
+  SELECT ?plot WHERE { ?plot <http://ex.org/inProvince> {{province}} . {{#minArea}}FILTER (?area >= {{minArea}}){{/minArea}} }
+  SELECT plotId FROM parcelas WHERE province = {{province}} {{#minArea}}AND area >= {{minArea}}{{/minArea}}
+  ```
+* **Query parameters with constraints.** Parameters of query templates (SPARQL or SQL) have a type (`iri`, `string`, `number`, `integer`, `boolean`, or lists such as `integer[]`) and may declare `default`, `min`, `max`, `enum`, `pattern` and `maxItems`. Wrong values are rejected with 400 before running the query.
+* **Declared files.** A files endpoint may declare its files (`files`: alias, format, column types, primary key and CSV options). Uploads are then read with the declared types (a code such as `"01"` stays a string) and rejected with 422 if columns are missing, values do not fit their type, the primary key is repeated or empty, or the format differs. The primary key is also declared in DuckDB (`PRIMARY KEY`, with its index), which speeds up lookups by key. Undeclared files keep automatic type detection.
+* **Datasets.** Files endpoints with the same `dataset` name in APIs of the same owner share their files: they are uploaded once, counted once in the quota, and the caches of every API using them are cleaned on upload. A dataset is deleted when no API uses it.
+* **Secrets.** Credentials of SPARQL endpoints are no longer written in API configurations: an endpoint references a secret (`"auth": {"secret": "name"}`, also in `sparqlUpdate`). Secrets are kept in `data/secrets.json` (not tracked by git) and managed by root with `GET /secrets` and `PUT`/`DELETE /secrets/{name}`; each secret lists the users that may use it. `GET /apis/{apiId}` never returns credentials.
+* **OpenAPI per API.** `GET /apis/{apiId}/openapi.json` returns an OpenAPI 3.0 specification generated from the configuration of the API: each query template is an operation with its parameters and constraints, and each model element has its read (and, if writable, write) operations and a schema of its resources. These operations use the paths `/apis/{apiId}/query/{queryId}`, `/apis/{apiId}/resource/{elementId}` and `/apis/{apiId}/resources/{elementId}`, equivalent to the ones with `?id=`.
+* **Datatypes of written values.** A datatype property may declare `datatype` (e.g. `xsd:date`, `xsd:integer` or `xsd:string`): written values get that datatype and are rejected with 400 if they do not fit. Without it, the datatype is inferred from the JSON value (only complete ISO 8601 strings become `xsd:dateTime`).
+* **API options.** `options.maxIris` lowers the number of IRIs per call to `/resources` for an API; `options.cache.storeEmpty` also caches resources without data; `writable: false` makes a model element read-only (PUT, PATCH and DELETE return 405).
 * **Graceful shutdown.** On `SIGTERM`/`SIGINT` the server stops accepting requests, waits for ongoing ones and closes the DuckDB instances.
 * **Removed:** dumps (`/apis/{apiId}/dumps`) are no longer supported.
 * **Any registered user can publish APIs**, within per-user quotas (number of APIs, file storage, upload size, DuckDB memory, threads, query time and rows). Root can raise them with `PATCH /users/{login}/quotas`; root's own APIs have no quotas.
@@ -50,6 +67,8 @@ What's new in version 3
 * **Robustness and performance.** Resources are built per request and only complete ones are cached; pages of IRIs are requested in parallel under a concurrency limit shared by every API on the same SPARQL endpoint; idle DuckDB instances are closed; responses are compressed.
 
 Files endpoints are read-only beyond whole-file replacement: row-level updates are not supported yet.
+
+The JSON schema of API configurations is `Api` in the OpenAPI specification of CRAFTS (`/docs`); configurations are validated against it when published.
 
 
 Installation
@@ -123,11 +142,19 @@ Upgrading from version 2
 * `data/config.js` is no longer tracked by git. Before pulling version 3, back up your `data/config.js`; afterwards, compare it with `data/config.example.js`.
 * The `dumpsPath` and `listDumpFileEnding` configuration parameters are no longer used, and the `dumps/` directory can be removed.
 * Run `npm install` to get the new dependencies.
-* API configurations of version 2 are migrated automatically when the server loads them (endpoints get `type: "sparql"`; joins move to the new `input`/`transforms` format). The previous file is kept as `apis/{apiId}.json.v2.bak`. To check or migrate a folder of configurations beforehand:
+* API configurations are migrated automatically to schema 3 (`"schemaVersion": 3`) when the server loads them, and when they are published with `PUT /apis/{apiId}`:
+  * endpoints get `type: "sparql"`; joins move to the `input`/`transforms` format;
+  * credentials (`authInfo`) move to secrets in `data/secrets.json`, named `{apiId}-{endpoint}` (`-update` for `sparqlUpdate`) and usable by the owner of the API; endpoints with the same credentials share a secret;
+  * extractors move to `match`/`inputs`/`source`/`output.label`;
+  * SQL query templates (`selectTemplate` + `whereTemplate`) become a single `template`;
+  * placeholders take the current form: `<{{{iri}}}>`, `"{{text}}"`, `{{{name}}}` and `'{{text}}'` (SQL) become `{{name}}`, and sections over lists (`{{#iris}} <{{{.}}}>{{/iris}}`) become `{{#iris}} {{iris}}{{/iris}}`. Strings that were pasted without quotes outside an IRI are reported, since they now give a quoted literal;
+  * variables of query templates become objects (`{"label": …}`).
+
+  The previous file is kept as `apis/{apiId}.json.v2.bak` (a previous backup is never overwritten). Migrated configurations no longer contain passwords, but the backups do: delete them once everything works. To check or migrate a folder of configurations beforehand (with `--write`, stop the service first):
 
 ```console
 $ npm run migrate -- path/to/apis            # report only
-$ npm run migrate -- path/to/apis --write    # migrate, keeping .v2.bak copies
+$ npm run migrate -- path/to/apis --write    # migrate, keeping .v2.bak copies and storing secrets
 ```
 
 * If your APIs are owned by users other than root and use triple stores on private addresses, add those hosts to `trustedHosts`.
