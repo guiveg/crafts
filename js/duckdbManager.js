@@ -497,6 +497,9 @@ async function checkDeclaration(connection, table, declaration) {
 		const examples = rows.map(row => key.map(c => String(row[c])).join("/")).join(", ");
 		throw new InvalidFileContentError(`The primary key (${key.join(", ")}) has repeated values, e.g. ${examples}`);
 	}
+	// dic-26: la clave se declara también en DuckDB (índice ART): las búsquedas por clave de los
+	// extractores y de las plantillas no recorren toda la tabla, y la restricción queda en el esquema
+	await connection.run(`ALTER TABLE ${quoteIdentifier(table)} ADD PRIMARY KEY (${cols})`);
 }
 
 async function putFile(apiId, endpoint, alias, representation, mediaType, declaration = null) {
