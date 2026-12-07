@@ -8,6 +8,8 @@ const dataManager = require('./dataManager');
 const duckdbManager = require('./duckdbManager');
 const sparqlClient = require('./sparqlClient');
 const configMigrator = require('./configMigrator');
+const configSchema = require('./configSchema');
+const secretStore = require('./secretStore');
 
 const dirApiPath = './' + config.apisPath + '/';
 
@@ -37,13 +39,14 @@ async function loadAll() {
 				let apiConfig = await util.loadFile(path);
 				if (apiConfig.apiId == null || apiConfig.apiId !== apiId)
 					throw new Error('The configuration has a wrong apiId');
-				// dic-26: migración de configuraciones antiguas (v2) al esquema actual
+				// dic-26: migración de configuraciones antiguas (v2 y anteriores al esquema 3)
 				const migration = configMigrator.migrate(apiConfig);
 				if (migration.changed) {
-					await util.saveFile(`${path}.v${migration.fromVersion}.bak`, apiConfig);
+					await storeMigratedSecrets(migration, login);
+					await util.saveFile(await backupPath(path, migration.fromVersion), apiConfig);
 					await util.saveFile(path, migration.config);
 					logger.warn({ apiId, notes: migration.notes,
-						info: `API configuration migrated from v${migration.fromVersion}; previous version kept as backup` });
+						info: `API configuration migrated to schema ${configMigrator.CURRENT_VERSION}; previous version kept as backup` });
 					apiConfig = migration.config;
 				}
 				// no se vuelve a validar el modelo: se validó al publicarlo
@@ -54,6 +57,46 @@ async function loadAll() {
 		}
 	}
 	logger.info('The initialization of the APIs has finished');
+}
+
+// copia de seguridad sin pisar otra anterior (p.ej. la de la migración de la fase 0)
+async function backupPath(path, fromVersion) {
+	const base = `${path}.v${fromVersion}`;
+	if (!await util.checkFile(`${base}.bak`))
+		return `${base}.bak`;
+	return `${base}-${new Date().toISOString().replace(/[:.]/g, '-')}.bak`;
+}
+
+// guarda los secretos que salen de una migración y actualiza sus nombres en la configuración
+async function storeMigratedSecrets(migration, owner) {
+	if (migration.secrets.length === 0)
+		return [];
+	const names = secretStore.storeMigrated(migration.secrets, owner);
+	for (const ep of migration.config.endpoints) {
+		for (const target of [ep, ep.sparqlUpdate]) {
+			if (target?.auth?.secret != null && names[target.auth.secret] != null)
+				target.auth.secret = names[target.auth.secret];
+		}
+	}
+	await secretStore.save();
+	return Object.values(names);
+}
+
+// PREPARACIÓN DE UNA CONFIGURACIÓN PUBLICADA (PUT): migración, esquema y secretos
+// devuelve la configuración en el esquema actual; lanza un error si no es válida
+async function prepareConfig(body, owner) {
+	const migration = configMigrator.migrate(body);
+	configSchema.validateConfig(migration.config);
+	await storeMigratedSecrets(migration, owner);
+	// los secretos referenciados tienen que existir y el dueño poder usarlos
+	for (const ep of migration.config.endpoints) {
+		for (const target of [ep, ep.sparqlUpdate]) {
+			const name = target?.auth?.secret;
+			if (name != null && !secretStore.canUse(name, owner))
+				throw new Error(`endpoint "${ep.id}": secret "${name}" does not exist or cannot be used by "${owner}"`);
+		}
+	}
+	return { config: migration.config, notes: migration.notes };
 }
 
 // CREACIÓN DE UNA API CONFIGURADA (producción o test)
@@ -79,15 +122,30 @@ function create(apiConf, test, owner) {
 	for (const qt of api.config.queryTemplates)
 		api.qtempsById[qt.id] = qt;
 	api.endpointsById = Object.create(null);
+	// credenciales de un secreto; no enumerables, así que no aparecen en hashes ni en logs
+	const withAuth = (runtimeEp, auth) => {
+		if (auth?.secret == null)
+			return;
+		const credentials = secretStore.credentials(auth.secret);
+		if (credentials == null)
+			logger.error({ apiId: apiConfig.apiId, endpoint: runtimeEp.id, info: `secret "${auth.secret}" not found` });
+		else
+			Object.defineProperty(runtimeEp, 'authInfo', { value: credentials });
+	};
 	for (const ep of api.config.endpoints) {
 		// copia de ejecución; _netGuard no es enumerable, así que no cambia los hashes de caché
-		const runtimeEp = { ...ep };
+		const { sparqlUpdate, auth, ...rest } = ep;
+		const runtimeEp = { ...rest };
+		if (sparqlUpdate != null)
+			runtimeEp.sparqlUpdate = sparqlUpdate;
 		Object.defineProperty(runtimeEp, '_netGuard', { value: netGuard && ep.type !== 'files' });
+		withAuth(runtimeEp, auth);
 		api.endpointsById[ep.id] = runtimeEp;
 		// endpoint de actualización normalizado, con type "sparql"
-		if (ep.sparqlUpdate) {
+		if (sparqlUpdate) {
+			const { auth: updateAuth, ...updateRest } = sparqlUpdate;
 			const epu = {
-				...ep.sparqlUpdate,
+				...updateRest,
 				id: ep.id + '_update',
 				type: 'sparql'
 			};
@@ -96,7 +154,7 @@ function create(apiConf, test, owner) {
 			epu.sparqlURI ??= ep.sparqlURI;
 			epu.graphURI ??= ep.graphURI;
 			epu.httpMethod ??= ep.httpMethod;
-			epu.authInfo ??= ep.authInfo;
+			withAuth(epu, updateAuth ?? auth);
 			api.endpointsById[epu.id] = epu;
 		}
 	}
@@ -130,13 +188,14 @@ async function deploy(api) {
 		dataManager.cleanAPICache(apiId);
 		sparqlClient.removeLimiters(apiId);
 	}
-	// endpoints de ficheros nuevos (con los límites de su propietario) y eliminados
+	// endpoints de ficheros eliminados y nuevos (con los límites de su propietario)
+	// dic-26 (fase 2): un endpoint que cambia de dataset cuenta como eliminado y nuevo
 	const changes = getFilesEndpointChanges(apis[apiId], api);
+	for (const ep of changes.removed)
+		await duckdbManager.removeEndpoint(apiId, ep.id);
 	const limits = userStore.getDuckdbLimits(api.owner);
-	for (const epid of changes.added)
-		await duckdbManager.initializeEndpoint(apiId, epid, limits);
-	for (const epid of changes.removed)
-		await duckdbManager.removeEndpoint(apiId, epid);
+	for (const ep of changes.added)
+		await duckdbManager.initializeEndpoint(apiId, ep.id, limits, { dataset: ep.dataset, owner: api.owner });
 	apis[apiId] = api;
 	logger.info(`API "${apiId}" has been deployed`);
 }
@@ -156,40 +215,48 @@ async function remove(api, owner) {
 	dataManager.cleanAPICache(apiId);
 	sparqlClient.removeLimiters(apiId);
 	const changes = getFilesEndpointChanges(api, null);
-	await duckdbManager.deleteAPI(apiId, changes.removed);
+	await duckdbManager.deleteAPI(apiId, changes.removed.map(ep => ep.id));
 	delete apis[apiId];
 	logger.info(`API "${apiId}" has been deleted`);
 }
 
 function getFilesEndpointChanges(previousApi, nextApi) {
-	const filesIds = api => new Set((api?.config?.endpoints ?? [])
-		.filter(ep => ep.type === 'files').map(ep => ep.id));
-	const previous = filesIds(previousApi);
-	const next = filesIds(nextApi);
+	const filesEps = api => new Map((api?.config?.endpoints ?? [])
+		.filter(ep => ep.type === 'files')
+		.map(ep => [`${ep.id}|${ep.dataset ?? ''}`, ep]));
+	const previous = filesEps(previousApi);
+	const next = filesEps(nextApi);
 	return {
-		added: [...next].filter(epid => !previous.has(epid)),
-		removed: [...previous].filter(epid => !next.has(epid)),
-		unchanged: [...next].filter(epid => previous.has(epid))
+		added: [...next].filter(([key]) => !previous.has(key)).map(([, ep]) => ep),
+		removed: [...previous].filter(([key]) => !next.has(key)).map(([, ep]) => ep),
+		unchanged: [...next].filter(([key]) => previous.has(key)).map(([, ep]) => ep)
 	};
 }
 
-// ENDPOINTS DE FICHEROS DE UN USUARIO
+// ENDPOINTS DE FICHEROS DE UN USUARIO (uno por almacenamiento: un dataset cuenta una vez)
 function filesEndpointsOf(owner) {
 	const result = [];
+	const seen = new Set();
 	for (const apiId of userStore.apisOf(owner)) {
 		for (const ep of apis[apiId]?.config.endpoints ?? []) {
-			if (ep.type === 'files')
-				result.push({ apiId, endpoint: ep.id });
+			if (ep.type !== 'files')
+				continue;
+			const storage = duckdbManager.storageKeyOf(apiId, ep.id);
+			if (storage == null || seen.has(storage))
+				continue;
+			seen.add(storage);
+			result.push({ apiId, endpoint: ep.id, storage });
 		}
 	}
 	return result;
 }
 // espacio ocupado por los ficheros de un usuario (sin contar el fichero que se va a reemplazar)
 async function usedBytes(owner, replacing) {
+	const replacingStorage = replacing ? duckdbManager.storageKeyOf(replacing.apiId, replacing.endpoint) : null;
 	let total = 0;
-	for (const { apiId, endpoint } of filesEndpointsOf(owner)) {
+	for (const { apiId, endpoint, storage } of filesEndpointsOf(owner)) {
 		for (const file of await duckdbManager.listFiles(apiId, endpoint)) {
-			if (replacing && apiId === replacing.apiId && endpoint === replacing.endpoint && file.alias === replacing.alias)
+			if (storage === replacingStorage && file.alias === replacing.alias)
 				continue;
 			total += Number(file.uploadedSize);
 		}
@@ -203,10 +270,18 @@ async function reconfigureFilesEndpoints(owner) {
 		await duckdbManager.reconfigureEndpoint(apiId, endpoint, limits);
 }
 
+// APIs que usan un secreto
+function usingSecret(name) {
+	return ids().filter(apiId => apis[apiId].config.endpoints.some(ep =>
+		ep.auth?.secret === name || ep.sparqlUpdate?.auth?.secret === name));
+}
+
 module.exports = {
 	get,
 	ids,
 	loadAll,
+	prepareConfig,
+	usingSecret,
 	create,
 	save,
 	deploy,

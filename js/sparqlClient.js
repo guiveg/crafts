@@ -147,7 +147,8 @@ async function doFetch(endpoint, url, options) {
 async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
 	// preparo consulta
 	// dic-26: sin escapado HTML; los parámetros llegan validados y escapados para SPARQL
-	let	query = mustache.render(querytemp, pars, {}, RAW_MUSTACHE);
+	// con pars null, la consulta ya viene hecha (plantillas de las APIs, ver queryTemplate.js)
+	let	query = pars == null ? querytemp : mustache.render(querytemp, pars, {}, RAW_MUSTACHE);
 	// preparo los prefijos
 	query = includePrefixes(query);
 	// oct-26: si hay define en la plantilla, lo incluyo al principio de la consulta

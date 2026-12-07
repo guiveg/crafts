@@ -22,6 +22,15 @@ function noteStats(res, datos) {
 		res.insertedTriples = datos.insertedTriples;
 }
 const qinfo = req => ({ quuid: req.quuid, apiId: req.params.apiId });
+
+// dic-26 (fase 2): elementos del modelo de sólo lectura (writable: false)
+const requireWritable = (req, res, next) => {
+	if (res.locals.mel.writable === false) {
+		res.errorMessage = `The model element "${res.locals.mel.id}" is read-only`;
+		return res.status(405).json({ status: 405, message: res.errorMessage });
+	}
+	next();
+};
 const writeInfo = req => ({ ...qinfo(req), nocache: true });
 
 // UN RECURSO
@@ -46,8 +55,10 @@ router.get('/apis/:apiId/resources', access.requireReadToken, access.loadApi, ac
 		}
 		// dic-26 (fase 1): número máximo de IRIs distintas por llamada
 		const unique = [...new Set(iris)];
-		if (unique.length > config.maxIrisPerRequest)
-			throw new HttpError(400, `Invalid request: too many "iris" (${unique.length}, max. ${config.maxIrisPerRequest})`);
+		// dic-26 (fase 2): cada API puede bajar el máximo (options.maxIris)
+		const maxIris = Math.min(config.maxIrisPerRequest, res.locals.api.config.options?.maxIris ?? Infinity);
+		if (unique.length > maxIris)
+			throw new HttpError(400, `Invalid request: too many "iris" (${unique.length}, max. ${maxIris})`);
 		if (!unique.every(iri => util.isValidIri(iri, config.maxIriLength)))
 			throw new HttpError(400, 'Invalid request: some of the "iris" are not well-formatted. Invalid IRI');
 		const datos = await dataManager.getData({ api: res.locals.api, id: req.query.id, iris: unique }, qinfo(req));
@@ -58,7 +69,7 @@ router.get('/apis/:apiId/resources', access.requireReadToken, access.loadApi, ac
 	}));
 
 // CREACIÓN O REEMPLAZO
-router.put('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement,
+router.put('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	route('Resource create or replace error', async (req, res) => {
 		const { iri } = req.query;
 		const { api, mel } = res.locals;
@@ -85,7 +96,7 @@ router.put('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, a
 	}));
 
 // ACTUALIZACIÓN PARCIAL (JSON Patch)
-router.patch('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement,
+router.patch('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	access.requireValidIri, route('Resource update error', async (req, res) => {
 		const { api, mel } = res.locals;
 		try {
@@ -102,7 +113,7 @@ router.patch('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi,
 	}));
 
 // BORRADO
-router.delete('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement,
+router.delete('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	access.requireValidIri, route('Resource delete error', async (req, res) => {
 		const { api, mel } = res.locals;
 		const datos = await resourceUpdater.deleteResource(req.query.iri, mel, api, writeInfo(req));

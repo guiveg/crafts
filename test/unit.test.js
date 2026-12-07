@@ -1,5 +1,5 @@
 // Pruebas unitarias de las validaciones y escapados de la fase 0
-const { test } = require('node:test');
+const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -129,23 +129,72 @@ test('migración de configuraciones v2', () => {
 	assert.equal(migrate(config).changed, false, 'idempotente');
 });
 
-test('validateQuery convierte y escapa según el destino (S2)', () => {
+test('validateQuery convierte los valores a su tipo sin escaparlos', () => {
 	const qt = { id: 'q', parameters: [
 		{ label: 's', type: 'string' }, { label: 'i', type: 'iri', optional: true },
 		{ label: 'n', type: 'integer[]', optional: true }, { label: 'b', type: 'boolean', optional: true }
 	] };
-	const sparql = { s: `L'Hospitalet & "Co"`, n: ['1', '2'], b: 'TRUE' };
-	modelValidator.validateQuery(qt, sparql, 'sparql');
-	assert.equal(sparql.s, `L\\'Hospitalet & \\"Co\\"`);
-	assert.deepEqual(sparql.n, [1, 2]);
-	assert.equal(sparql.b, true);
-	const sql = { s: `L'Hospitalet` };
-	modelValidator.validateQuery(qt, sql, 'files');
-	assert.equal(sql.s, `L''Hospitalet`);
-	assert.throws(() => modelValidator.validateQuery(qt, { s: 'a > b' }, 'sparql'), /not a valid "string"/);
-	assert.throws(() => modelValidator.validateQuery(qt, { s: 'x', i: 'http://e.org/a> }' }, 'sparql'), /not a valid "iri"/);
-	assert.throws(() => modelValidator.validateQuery(qt, { s: 'x', n: ['1', 'abc'] }, 'sparql'), /not a valid "integer\[\]"/);
-	assert.throws(() => modelValidator.validateQuery(qt, {}, 'sparql'), /requires query parameter "s"/);
+	const values = { s: `L'Hospitalet & "Co" <a>`, n: ['1', '2'], b: 'TRUE' };
+	modelValidator.validateQuery(qt, values);
+	assert.equal(values.s, `L'Hospitalet & "Co" <a>`);
+	assert.deepEqual(values.n, [1, 2]);
+	assert.equal(values.b, true);
+	assert.throws(() => modelValidator.validateQuery(qt, { s: 'x', i: 'http://e.org/a> }' }), /not a valid "iri"/);
+	assert.throws(() => modelValidator.validateQuery(qt, { s: 'x', n: ['1', 'abc'] }), /not a valid "integer\[\]"/);
+	assert.throws(() => modelValidator.validateQuery(qt, {}), /requires query parameter "s"/);
+});
+
+describe('plantillas de consultas: {{x}} es el valor completo (SPARQL y SQL)', () => {
+	const queryTemplate = require('../js/queryTemplate');
+	const parameters = [
+		{ label: 'iri', type: 'iri' }, { label: 'name', type: 'string', optional: true },
+		{ label: 'ids', type: 'iri[]', optional: true }, { label: 'min', type: 'number', optional: true },
+		{ label: 'ifn', type: 'string', optional: true }, { label: 'all', type: 'boolean', optional: true }
+	];
+	test('SPARQL: términos completos según el tipo, trozos de IRI y secciones', () => {
+		const qt = { parameters, template: 'SELECT * WHERE { {{iri}} rdfs:label {{name}}@es . VALUES ?x { {{ids}} } ' +
+			'?x a <http://d.org/{{ifn}}/Tree> {{#min}}FILTER (?v >= {{min}}){{/min}}{{^all}} LIMIT 10{{/all}} }' };
+		assert.equal(queryTemplate.toSparql(qt, { iri: 'http://e.org/a', name: `L'H "x"`, ids: ['http://e.org/1', 'http://e.org/2'], min: 0, ifn: 'ifn 3' }),
+			`SELECT * WHERE { <http://e.org/a> rdfs:label "L\\'H \\"x\\""@es . VALUES ?x { <http://e.org/1> <http://e.org/2> } ` +
+			'?x a <http://d.org/ifn%203/Tree> FILTER (?v >= 0) LIMIT 10 }');
+		assert.equal(queryTemplate.toSparql(qt, { iri: 'http://e.org/a', all: true }),
+			'SELECT * WHERE { <http://e.org/a> rdfs:label @es . VALUES ?x {  } ?x a <http://d.org//Tree>  }');
+	});
+	test('SPARQL: no se admiten huecos dentro de literales, IRIs entre "<" y ">" ni otras etiquetas', () => {
+		const render = template => queryTemplate.toSparql({ parameters, template }, { iri: 'http://e.org/a', name: 'x', ids: ['http://e.org/1'] });
+		assert.throws(() => render('SELECT * WHERE { ?s ?p "a {{name}}" }'), /inside a literal/);
+		assert.throws(() => render('SELECT * WHERE { <{{iri}}> ?p ?o }'), /without "<" and ">"/);
+		assert.throws(() => render('SELECT * WHERE { <http://e/{{ids}}> ?p ?o }'), /is a list/);
+		assert.throws(() => render('SELECT * WHERE { {{{iri}}} ?p ?o }'), /not allowed; use \{\{iri\}\}/);
+		assert.throws(() => render('{{#ids}}{{.}}{{/ids}}'), /do not iterate/);
+		assert.throws(() => render('{{otro}}'), /not a parameter/);
+		assert.throws(() => render('{{>parcial}}'), /partials/);
+	});
+	test('SQL: cada hueco es un parámetro enlazado; nunca dentro de literales', () => {
+		const qt = { parameters, template: "SELECT a FROM t WHERE x = {{name}} {{#min}}AND v >= {{min}}{{/min}} AND k IN (SELECT unnest({{ids}})) -- {{name}}" };
+		assert.deepEqual(queryTemplate.toSql(qt, { name: "x' OR 1=1", ids: ['a'] }), {
+			sql: 'SELECT a FROM t WHERE x = $name  AND k IN (SELECT unnest($ids)) -- $name',
+			params: { name: "x' OR 1=1", ids: ['a'] }
+		});
+		assert.throws(() => queryTemplate.toSql({ parameters, template: "SELECT a FROM t WHERE x = 'p{{name}}'" }, {}), /inside a string literal/);
+		assert.throws(() => queryTemplate.toSql({ parameters, template: 'SELECT "{{name}}" FROM t' }, {}), /quoted identifier/);
+		assert.throws(() => queryTemplate.toSql({ parameters, template: 'SELECT a FROM t WHERE x = $name' }, {}), /write \{\{name\}\}/);
+	});
+	test('la migración pasa los huecos antiguos al formato actual y es idempotente', () => {
+		const config = { schemaVersion: 3, apiId: 'm', endpoints: [{ id: 's', type: 'sparql' }, { id: 'f', type: 'files' }], model: [],
+			queryTemplates: [
+				{ id: 'a', endpoint: 's', variables: [], parameters,
+					template: 'SELECT * WHERE { <{{{iri}}}> ?p "{{name}}" . VALUES ?x { {{#ids}} <{{{.}}}>{{/ids}} } {{#min}}FILTER (?v > {{.}}){{/min}} }' },
+				{ id: 'b', endpoint: 'f', variables: [], parameters, template: "SELECT a FROM t WHERE v >= $min AND c = '$min'" }
+			] };
+		const r = migrate(config);
+		assert.equal(r.changed, true);
+		assert.equal(r.fromVersion, 3);
+		assert.equal(r.config.queryTemplates[0].template,
+			'SELECT * WHERE { {{iri}} ?p {{name}} . VALUES ?x { {{#ids}} {{ids}}{{/ids}} } {{#min}}FILTER (?v > {{min}}){{/min}} }');
+		assert.equal(r.config.queryTemplates[1].template, "SELECT a FROM t WHERE v >= {{min}} AND c = '$min'");
+		assert.equal(migrate(r.config).changed, false);
+	});
 });
 
 test('sqlColumnPath entrecomilla cada nombre y sólo admite índices enteros', () => {
@@ -155,4 +204,52 @@ test('sqlColumnPath entrecomilla cada nombre y sólo admite índices enteros', (
 	assert.equal(sqlColumnPath('Año x'), '"Año x"');
 	assert.equal(sqlColumnPath('a"b'), '"a""b"');
 	assert.equal(sqlColumnPath('x[1]; DROP'), '"x[1]; DROP"');
+});
+
+test('validateQuery aplica valores por defecto y restricciones (fase 2)', () => {
+	const qt = { id: 'q', parameters: [
+		{ label: 'limit', type: 'integer', default: 100, min: 1, max: 1000 },
+		{ label: 'orden', type: 'string', enum: ['asc', 'desc'], optional: true },
+		{ label: 'prov', type: 'string', pattern: '^\\d{2}$', optional: true },
+		{ label: 'ids', type: 'integer[]', maxItems: 3, optional: true }
+	] };
+	const a = {};
+	modelValidator.validateQuery(qt, a, 'files');
+	assert.equal(a.limit, 100);
+	assert.throws(() => modelValidator.validateQuery(qt, { limit: '5000' }, 'files'), /greater than 1000/);
+	assert.throws(() => modelValidator.validateQuery(qt, { limit: '0' }, 'files'), /lower than 1/);
+	assert.throws(() => modelValidator.validateQuery(qt, { orden: 'x' }, 'files'), /allowed values/);
+	assert.throws(() => modelValidator.validateQuery(qt, { prov: '1a' }, 'files'), /pattern/);
+	assert.throws(() => modelValidator.validateQuery(qt, { ids: ['1', '2', '3', '4'] }, 'files'), /more than 3 items/);
+	const b = { orden: 'desc', prov: '47', ids: ['1', '2'] };
+	modelValidator.validateQuery(qt, b, 'files');
+	assert.deepEqual(b, { orden: 'desc', prov: '47', ids: [1, 2], limit: 100 });
+});
+
+test('la migración al esquema 3 es idempotente y convierte extractores y plantillas SQL', () => {
+	const { migrate } = require('../js/configMigrator');
+	const v2 = {
+		apiId: 'm', versionCode: 1,
+		endpoints: [{ id: 's', sparqlURI: 'http://e.org/sparql', authInfo: { user: 'u', password: 'p', type: 'digest' },
+			sparqlUpdate: { sparqlURI: 'http://e.org/sparql-auth', authInfo: { user: 'u', password: 'p', type: 'digest' } } },
+			{ id: 'f', type: 'files' }],
+		model: [{ id: 'P', extractors: [{ iriRegex: '^x/(?<a>\\d+)$', labels: ['v'], endpoint: 'f', file: 't',
+			inputJoin: [{ parameter: 'a', column: 'A', type: 'number' }], output: [{ column: 'V', variable: 'v' }] }] }],
+		queryTemplates: [
+			{ id: 'q1', endpoint: 's', template: 'SELECT ?x WHERE {}', variables: ['x'], parameters: [] },
+			{ id: 'q2', endpoint: 'f', file: 't', selectTemplate: 'SELECT V', whereTemplate: "WHERE N = '{{n}}'{{#lim}} LIMIT {{lim}}{{/lim}}",
+				variables: [{ label: 'V', type: 'string' }], parameters: [{ label: 'n', type: 'string' }, { label: 'lim', type: 'integer', optional: true }] }
+		]
+	};
+	const r = migrate(v2);
+	assert.equal(r.config.schemaVersion, 3);
+	assert.deepEqual(r.secrets.map(s => s.name), ['m-s'], 'las mismas credenciales comparten secreto');
+	assert.deepEqual(r.config.endpoints[0].auth, { secret: 'm-s' });
+	assert.deepEqual(r.config.endpoints[0].sparqlUpdate.auth, { secret: 'm-s' });
+	assert.equal(JSON.stringify(r.config).includes('"password"'), false);
+	assert.deepEqual(r.config.model[0].extractors[0].match, { iriRegex: '^x/(?<a>\\d+)$', groups: { a: 'number' } });
+	assert.deepEqual(r.config.model[0].extractors[0].source, { endpoint: 'f', file: 't', join: [{ input: 'a', column: 'A' }] });
+	assert.deepEqual(r.config.queryTemplates[0].variables, [{ label: 'x' }]);
+	assert.equal(r.config.queryTemplates[1].template, 'SELECT V\nFROM "t"\nWHERE N = {{n}}{{#lim}} LIMIT {{lim}}{{/lim}}');
+	assert.equal(migrate(r.config).changed, false);
 });

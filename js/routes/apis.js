@@ -11,6 +11,7 @@ const modelValidator = require('../modelValidator');
 const { HttpError, route } = require('../http/errors');
 const { requireReadToken, requireApiAdmin, loadApi } = require('../http/access');
 
+const apiOpenapi = require('../apiOpenapi');
 const router = express.Router();
 
 const apiPath = apiId => config.prepath + '/' + config.apisPath + '/' + apiId;
@@ -22,36 +23,21 @@ router.get('/apis', route('APIs error', (req, res) => {
 }));
 
 // CONFIGURACIÓN DE UNA API
-// las credenciales de los endpoints sólo se muestran al dueño y a root (sin token)
+// dic-26 (fase 2): las credenciales ya no están en la configuración (sólo el nombre del secreto)
 router.get('/apis/:apiId', requireReadToken, loadApi, route('API error', (req, res) => {
-	const apiId = req.params.apiId;
-	const apiConfig = res.locals.api.config;
-	if (req.token == null && (req.login === 'root' || userStore.ownerOf(apiId) === req.login))
-		return res.json(apiConfig);
-	res.json({
-		...apiConfig,
-		endpoints: apiConfig.endpoints.map(endpoint => {
-			const { authInfo, ...ep } = endpoint;
-			if (ep.sparqlUpdate) {
-				const { authInfo, ...sparqlUpdate } = ep.sparqlUpdate;
-				ep.sparqlUpdate = sparqlUpdate;
-			}
-			return ep;
-		})
-	});
+	res.json(res.locals.api.config);
 }));
 
 // CREACIÓN O ACTUALIZACIÓN
 router.put('/apis/:apiId', route('API error', async (req, res) => {
 	const apiId = req.params.apiId;
-	const apiconf = req.body;
 	// si la API no existe, su dueño será quien la publica
 	const owner = userStore.ownerOf(apiId) ?? req.login;
 	if (!util.isSafeId(apiId))
 		throw new HttpError(400, 'Invalid API identifier');
 	if (req.login !== 'root' && owner !== req.login)
 		throw new HttpError(403, 'Forbidden');
-	if (apiconf.apiId == null || apiconf.apiId !== apiId)
+	if (req.body.apiId == null || req.body.apiId !== apiId)
 		throw new HttpError(400, 'Invalid API configuration: the configuration has a wrong apiId');
 
 	// cuota de APIs del usuario (sólo al crear una API nueva)
@@ -59,6 +45,14 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 	if (quotas != null && apiRegistry.get(apiId) == null) {
 		if (userStore.apisOf(owner).length >= quotas.maxApis)
 			throw new HttpError(403, `Quota exceeded: user "${owner}" can publish at most ${quotas.maxApis} APIs`);
+	}
+
+	// dic-26 (fase 2): migración al esquema actual, validación del esquema y secretos
+	let apiconf;
+	try {
+		({ config: apiconf } = await apiRegistry.prepareConfig(req.body, owner));
+	} catch (err) {
+		throw new HttpError(400, `Invalid API configuration: ${err.message}`);
 	}
 
 	// valido una API de prueba creada con la configuración
@@ -91,6 +85,11 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 }));
 
 // NUEVOS TOKENS DE ACCESO
+// dic-26 (fase 2): especificación OpenAPI de la API, generada desde su configuración
+router.get('/apis/:apiId/openapi.json', requireReadToken, loadApi, route('API error', (req, res) => {
+	res.json(apiOpenapi.buildSpec(res.locals.api));
+}));
+
 router.post('/apis/:apiId/tokens', requireApiAdmin, loadApi, route('Regenerate API tokens error', async (req, res) => {
 	userStore.regenerateTokens(req.params.apiId);
 	await userStore.save();
