@@ -19,10 +19,9 @@ router.get('/apis/:apiId/query', requireReadToken, loadApi, route('Query error',
 		if (req.query[par.label] != null)
 			aux[par.label] = req.query[par.label];
 	}
-	// validación, conversión y escapado según el tipo de endpoint de la plantilla
+	// validación y conversión de los valores (el escapado depende del hueco: ver queryTemplate.js)
 	try {
-		const target = api.endpointsById[qtemp.endpoint]?.type === 'files' ? 'files' : 'sparql';
-		modelValidator.validateQuery(qtemp, aux, target);
+		modelValidator.validateQuery(qtemp, aux);
 	} catch (err) {
 		throw new HttpError(400, 'Invalid request: ' + err.message);
 	}

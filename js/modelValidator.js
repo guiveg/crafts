@@ -1,5 +1,6 @@
 const dataManager = require('./dataManager');
 const mustache = require('mustache');
+const queryTemplate = require('./queryTemplate');
 const safeRegex = require('safe-regex2');
 const config = require('./config');
 const util = require('./util');
@@ -272,9 +273,12 @@ async function validateApi(api, qinfo) {
 		// dic-26 (fase 2): restricciones coherentes en los parámetros
 		checkParameters(qt, i);
 
-		// dic-26 (fase 2): plantillas SQL sobre ficheros: secciones Mustache sin interpolaciones,
-		// parámetros declarados y sintaxis de una sola sentencia SELECT (sin ejecutarla: los
-		// ficheros pueden subirse después)
+		// dic-26: plantilla (SPARQL o SQL) bien formada: huecos y secciones de parámetros declarados,
+		// ningún hueco dentro de un literal y, en SPARQL, IRIs sin "<" y ">" alrededor
+		checkTemplate(qt, i, ep.type === "files" ? "files" : "sparql");
+
+		// dic-26 (fase 2): plantillas SQL sobre ficheros: sintaxis de una sola sentencia SELECT
+		// (sin ejecutarla: los ficheros pueden subirse después)
 		if (ep.type === "files") {
 			for (const [j, variable] of qt.variables.entries()) {
 				if (variable.type == null)
@@ -311,8 +315,8 @@ async function validateApi(api, qinfo) {
 			continue;
 		}
 		try {
-			validateQuery(qt, qobjtodos, "sparql");
-			validateQuery(qt, qobjobli, "sparql");
+			validateQuery(qt, qobjtodos);
+			validateQuery(qt, qobjobli);
 		} catch (err) {
 			throw new Error(`Error testing queryTemplates[${i}] (${qt.id}): ${err.message}`);
 		}
@@ -685,12 +689,8 @@ function validatePatch(patch, mel, api) {
 
 
 // VALIDACIÓN DE LAS CONSULTAS PARAMETRIZADAS
-// dic-26 (fase 0): los valores se convierten a su tipo y se escapan para el destino de la plantilla
-// - "sparql": las cadenas se escapan como literal SPARQL y no admiten "<", ">" ni caracteres de control
-//   (así no pueden cerrar una IRI ni abrir otra); las IRIs se validan de forma estricta
-// - "files": las cadenas se escapan como literal SQL (comillas simples duplicadas)
-// Mustache ya no escapa HTML, así que una plantilla recibe el valor real, p.ej. "L'Hospitalet & Co"
-const SPARQL_STRING_FORBIDDEN = /[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+// dic-26: los valores se convierten a su tipo y se comprueban sus restricciones; el escapado lo hace
+// queryTemplate al poner cada valor en su hueco ({{x}}): término SPARQL completo o parámetro SQL enlazado
 // valor de la petición convertido a su tipo (sin escapar)
 function parseParameterValue(valor, tipo) {
 	switch (tipo) {
@@ -726,15 +726,6 @@ function parseParameterValue(valor, tipo) {
 			throw new Error("Unknown type");
 	}
 }
-// escapado para el destino: en SPARQL las cadenas van como literal (sin "<", ">" ni caracteres
-// de control); en SQL los valores van como parámetros enlazados y no se tocan
-function escapeParameterValue(valor, tipo, target) {
-	if (tipo !== "string" || target === "files")
-		return valor;
-	if (SPARQL_STRING_FORBIDDEN.test(valor))
-		throw new Error("Forbidden characters");
-	return util.escapeSparqlString(valor);
-}
 function checkConstraints(par, valor) {
 	if (par.enum != null && !par.enum.some(allowed => allowed === valor))
 		throw new Error(`not one of the allowed values (${par.enum.join(", ")})`);
@@ -759,8 +750,8 @@ function compiledPattern(pattern) {
 const isOptional = par => par.optional === true || par.default !== undefined;
 
 // dic-26 (fase 2): valores convertidos, restricciones (enum, min, max, pattern, maxItems) y valores por
-// defecto; modifica objpars con los valores listos para la plantilla
-function validateQuery(qtemp, objpars, target = "sparql") {
+// defecto; modifica objpars con los valores listos para la plantilla (iguales para SPARQL y SQL)
+function validateQuery(qtemp, objpars) {
 	for (const par of qtemp.parameters) {
 		const esArray = par.type.endsWith('[]');
 		const tipo = esArray ? par.type.slice(0, -2) : par.type;
@@ -791,12 +782,7 @@ function validateQuery(qtemp, objpars, target = "sparql") {
 			} catch (error) {
 				throw new Error(`The value of parameter "${par.label}" is ${error.message}`);
 			}
-			try {
-				return escapeParameterValue(parsed, tipo, target);
-			} catch (error) {
-				throw new Error('The value of parameter "' + par.label + '" is not a valid "' + par.type + '"' +
-					' (the characters "<", ">" and control characters are not allowed)');
-			}
+			return parsed;
 		});
 		objpars[par.label] = esArray ? salida : salida[0];
 	}
@@ -822,7 +808,7 @@ function checkParameters(qt, i) {
 		}
 		if (par.default !== undefined) {
 			try {
-				validateQuery({ id: qt.id, parameters: [par] }, { [par.label]: par.default }, "files");
+				validateQuery({ id: qt.id, parameters: [par] }, { [par.label]: par.default });
 			} catch (err) {
 				throw new Error(`Wrong "default" in ${where}: ${err.message}`);
 			}
@@ -863,30 +849,48 @@ function testValue(par) {
 	return esArray ? [value] : value;
 }
 
-// plantilla SQL: secciones, parámetros declarados y sintaxis
-async function checkSqlTemplate(qt, i) {
-	const duckdbManager = require('./duckdbManager');
-	const where = `queryTemplates[${i}] (${qt.id})`;
-	try {
-		duckdbManager.assertSectionsOnly(qt.template);
-	} catch (err) {
-		throw new Error(`Wrong template in ${where}: ${err.message}`);
-	}
-	const declared = new Set(qt.parameters.map(par => par.label));
-	// dos variantes: con todos los parámetros y sólo con los obligatorios
+// valores de prueba de una plantilla: con todos los parámetros y sólo con los obligatorios
+function templateTestValues(qt) {
 	const all = {};
 	const required = {};
 	for (const par of qt.parameters) {
-		all[par.label] = testValue(par) ?? (par.type.startsWith("string") ? testcad : 1);
+		const esArray = par.type.endsWith("[]");
+		const tipo = par.type.replace("[]", "");
+		const fallback = tipo === "iri" ? testiri : tipo === "string" ? testcad : tipo === "boolean" ? true : 1;
+		all[par.label] = testValue(par) ?? (esArray ? [fallback] : fallback);
 		if (!isOptional(par))
 			required[par.label] = all[par.label];
 	}
-	for (const values of [all, required]) {
-		const sql = duckdbManager.renderSqlTemplate(qt.template, values);
-		for (const [, name] of sql.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
-			if (!declared.has(name))
-				throw new Error(`Wrong template in ${where}: "$${name}" is not a parameter of the template`);
+	return [all, required];
+}
+
+// dic-26: plantilla bien formada (igual para SPARQL y SQL): se comprueba la sintaxis y se genera la
+// consulta con valores de prueba, con todos los parámetros y sólo con los obligatorios
+function checkTemplate(qt, i, target) {
+	const where = `queryTemplates[${i}] (${qt.id})`;
+	const labels = new Set(qt.parameters.map(par => par.label));
+	try {
+		for (const name of queryTemplate.names(qt.template)) {
+			if (!labels.has(name))
+				throw new Error(`"${name}" is not a parameter of the template`);
 		}
+		for (const values of templateTestValues(qt)) {
+			if (target === "files")
+				queryTemplate.toSql(qt, values);
+			else
+				queryTemplate.toSparql(qt, values);
+		}
+	} catch (err) {
+		throw new Error(`Wrong template in ${where}: ${err.message}`);
+	}
+}
+
+// plantilla SQL: sintaxis de una sola sentencia SELECT
+async function checkSqlTemplate(qt, i) {
+	const duckdbManager = require('./duckdbManager');
+	const where = `queryTemplates[${i}] (${qt.id})`;
+	for (const values of templateTestValues(qt)) {
+		const { sql } = queryTemplate.toSql(qt, values);
 		try {
 			await duckdbManager.checkSql(sql);
 		} catch (err) {

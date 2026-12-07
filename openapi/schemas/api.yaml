@@ -658,7 +658,7 @@ components:
     QueryTemplate:
       type: object
       additionalProperties: false
-      description: SPARQL template (Mustache) for a sparql endpoint, or SQL template for a files endpoint. In SQL, values are bound parameters ($name) and Mustache is only allowed for sections ({{#name}}...{{/name}})
+      description: SPARQL template for a sparql endpoint, or SQL template (one SELECT statement) for a files endpoint. In both, {{name}} is the whole value of a parameter according to its type (SPARQL <iri>, "string" or number; SQL bound parameter) and {{#name}}...{{/name}} or {{^name}}...{{/name}} include a part only if the parameter has (or has not) a value
       properties:
         id:
           type: string

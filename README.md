@@ -40,7 +40,17 @@ What's new in version 3
   * `PUT /apis/{apiId}/{endpoint}/files/{alias}` — create or replace a file (`text/csv`, `application/json` or `application/vnd.apache.parquet`)
   * `DELETE /apis/{apiId}/{endpoint}/files/{alias}` — delete a file
 * **Extractors over files.** Resource models can include extractors bound to a files endpoint. An extractor takes values from the IRI of a resource (named groups of `match.iriRegex`, with their types) or builds them with templates (`inputs`), joins them with file columns (`source.join`), maps columns to output labels with an XSD datatype (`output`), and applies the usual transforms and targets. CRAFTS translates it into SQL queries over DuckDB, so a single resource can combine data from SPARQL and file endpoints.
-* **Parametrized SQL queries.** A query template over a files endpoint is one SQL statement (DuckDB dialect) whose parameters are written as `$name` and sent to DuckDB as bound values, never inserted in the text; Mustache is only used for sections that add or remove optional parts (`{{#name}}…{{/name}}`). Files are referenced by their alias (`FROM parcelas JOIN arboles USING (…)`). The statement is checked when the API is published.
+* **Parametrized SQL queries.** A query template over a files endpoint is one SQL statement (DuckDB dialect). Files are referenced by their alias (`FROM parcelas JOIN arboles USING (…)`). The statement is checked when the API is published.
+* **The same placeholders in SPARQL and SQL templates.** In every query template, `{{name}}` stands for the whole value of the parameter `name`, written according to its type, so the template never adds quotes or angle brackets:
+  * in SPARQL, an `iri` becomes `<http://…>`, a `string` an escaped literal `"…"` (a language tag or datatype can follow: `{{name}}@es`), numbers and booleans are written as such, and a list gives its values separated by spaces (`VALUES ?taxon { {{taxa}} }`). Inside an IRI (`<https://example.org/{{inventory}}/Tree>`) the value is percent-encoded as part of the IRI;
+  * in SQL, it becomes a bound parameter (`$name`, also for lists, e.g. `list_contains({{ids}}, plotId)`): values are never inserted in the text.
+
+  Sections include or leave out a part of the template: `{{#name}}…{{/name}}` only if the parameter has a value (given in the request or by default; `true` for a boolean; a non-empty list) and `{{^name}}…{{/name}}` otherwise; they do not iterate. A placeholder may not be inside a literal or a quoted identifier (use `CONCAT` or `||`), and `{{{name}}}`, `{{&name}}`, `{{.}}`, partials and names that are not parameters are rejected when the API is published. An optional parameter without a value leaves an empty placeholder in SPARQL and is `NULL` in SQL. For example:
+
+  ```
+  SELECT ?plot WHERE { ?plot <http://ex.org/inProvince> {{province}} . {{#minArea}}FILTER (?area >= {{minArea}}){{/minArea}} }
+  SELECT plotId FROM parcelas WHERE province = {{province}} {{#minArea}}AND area >= {{minArea}}{{/minArea}}
+  ```
 * **Query parameters with constraints.** Parameters of query templates (SPARQL or SQL) have a type (`iri`, `string`, `number`, `integer`, `boolean`, or lists such as `integer[]`) and may declare `default`, `min`, `max`, `enum`, `pattern` and `maxItems`. Wrong values are rejected with 400 before running the query.
 * **Declared files.** A files endpoint may declare its files (`files`: alias, format, column types, primary key and CSV options). Uploads are then read with the declared types (a code such as `"01"` stays a string) and rejected with 422 if columns are missing, values do not fit their type, the primary key is repeated or empty, or the format differs. Undeclared files keep automatic type detection.
 * **Datasets.** Files endpoints with the same `dataset` name in APIs of the same owner share their files: they are uploaded once, counted once in the quota, and the caches of every API using them are cleaned on upload. A dataset is deleted when no API uses it.
@@ -136,7 +146,8 @@ Upgrading from version 2
   * endpoints get `type: "sparql"`; joins move to the `input`/`transforms` format;
   * credentials (`authInfo`) move to secrets in `data/secrets.json`, named `{apiId}-{endpoint}` (`-update` for `sparqlUpdate`) and usable by the owner of the API; endpoints with the same credentials share a secret;
   * extractors move to `match`/`inputs`/`source`/`output.label`;
-  * SQL query templates (`selectTemplate` + `whereTemplate`) become a single `template` with `$name` parameters;
+  * SQL query templates (`selectTemplate` + `whereTemplate`) become a single `template`;
+  * placeholders take the current form: `<{{{iri}}}>`, `"{{text}}"`, `{{{name}}}` and `'{{text}}'` (SQL) become `{{name}}`, and sections over lists (`{{#iris}} <{{{.}}}>{{/iris}}`) become `{{#iris}} {{iris}}{{/iris}}`. Strings that were pasted without quotes outside an IRI are reported, since they now give a quoted literal;
   * variables of query templates become objects (`{"label": …}`).
 
   The previous file is kept as `apis/{apiId}.json.v2.bak` (a previous backup is never overwritten). Migrated configurations no longer contain passwords, but the backups do: delete them once everything works. To check or migrate a folder of configurations beforehand (with `--write`, stop the service first):

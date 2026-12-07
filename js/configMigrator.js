@@ -10,6 +10,11 @@
 // - plantillas SQL (selectTemplate + file + whereTemplate): pasan a una sola "template" con FROM
 //   y con los valores como parámetros enlazados ($nombre); las secciones Mustache se conservan
 // - variables de las plantillas como texto: pasan a objetos {label}
+// - huecos de las plantillas de consultas (dic-26, también en configuraciones del esquema 3): un
+//   {{x}} es el término completo en SPARQL y en SQL (ver queryTemplate.js), así que
+//   {{{x}}} y {{&x}} pasan a {{x}}; en SPARQL, <{{x}}> (IRI) y "{{x}}" (cadena) pasan a {{x}} y las
+//   secciones que recorren listas ({{#l}} <{{.}}>{{/l}}) pasan a {{#l}} {{l}}{{/l}}; en SQL, $x pasa a {{x}}.
+//   Sólo cambia lo que ya no es válido, así que se puede aplicar las veces que haga falta
 
 const CURRENT_VERSION = 3;
 
@@ -118,13 +123,94 @@ function migrateSqlTemplate(qt, notes, where) {
 	return { ...rest, template };
 }
 
+// huecos de una plantilla de consulta al formato actual
+const SLOT = String.raw`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`;
+const DOT = String.raw`\{\{\s*\.\s*\}\}`;
+// reemplazo fuera de literales, identificadores entre comillas y comentarios SQL
+function replaceInSqlCode(text, pattern, replacer) {
+	const skip = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g;
+	let out = '';
+	let last = 0;
+	for (const m of text.matchAll(skip)) {
+		out += text.slice(last, m.index).replace(pattern, replacer) + m[0];
+		last = m.index + m[0].length;
+	}
+	return out + text.slice(last).replace(pattern, replacer);
+}
+function migrateSlots(qt, target, notes, where, legacy) {
+	if (typeof qt.template !== 'string')
+		return qt;
+	const types = new Map((qt.parameters ?? []).map(par => [par.label, par.type ?? '']));
+	const base = name => (types.get(name) ?? '').replace('[]', '');
+	let t = qt.template
+		.replace(/\{\{\{\s*([^{}]+?)\s*\}\}\}/g, '{{$1}}')
+		.replace(/\{\{&\s*([^{}]+?)\s*\}\}/g, '{{$1}}');
+	if (target === 'files') {
+		t = replaceInSqlCode(t, /\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, name) => types.has(name) ? `{{${name}}}` : m);
+		t = t.replace(new RegExp(`'${SLOT}'`, 'g'), (m, name) => types.has(name) ? `{{${name}}}` : m);
+	} else {
+		// secciones con {{.}}: el hueco pasa a ser el del parámetro de la sección
+		t = t.replace(new RegExp(String.raw`\{\{#\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}([\s\S]*?)\{\{/\s*\1\s*\}\}`, 'g'), (m, name, body) => {
+			if (!new RegExp(DOT).test(body) || !types.has(name))
+				return m;
+			const item = String.raw`<${DOT}>|"${DOT}"|'${DOT}'|${DOT}`;
+			if (types.get(name).endsWith('[]')) {
+				const single = body.match(new RegExp(String.raw`^(\s*)(?:${item})(\s*)$`));
+				if (single == null) {
+					notes.push(`${where}: the section {{#${name}}} repeats more than a value for each item; sections no longer iterate, review it`);
+					return m;
+				}
+				return `{{#${name}}}${single[1]}{{${name}}}${single[2]}{{/${name}}}`;
+			}
+			return `{{#${name}}}${body.replace(new RegExp(item, 'g'), `{{${name}}}`)}{{/${name}}}`;
+		});
+		t = t.replace(new RegExp(`<${SLOT}>`, 'g'), (m, name) => base(name) === 'iri' ? `{{${name}}}` : m);
+		t = t.replace(new RegExp(`(["'])${SLOT}\\1`, 'g'), (m, quote, name) => base(name) === 'string' ? `{{${name}}}` : m);
+	}
+	// en una configuración del esquema 3 sin nada que cambiar, la plantilla ya está en el formato actual
+	if (t === qt.template && !legacy)
+		return qt;
+	if (target !== 'files') {
+		// una cadena que antes se pegaba sin comillas (fuera de una IRI) ahora es un literal
+		try {
+			const { sparqlSlotContexts } = require('./queryTemplate');
+			const before = qt.template
+				.replace(/\{\{\{\s*([^{}]+?)\s*\}\}\}/g, '{{$1}}')
+				.replace(/\{\{&\s*([^{}]+?)\s*\}\}/g, '{{$1}}');
+			for (const { name, context } of sparqlSlotContexts(before, types.keys())) {
+				if (context === 'term' && base(name) === 'string')
+					notes.push(`${where}: "{{${name}}}" was pasted as is and now gives a quoted literal ("..."); review it`);
+			}
+		} catch {
+			// plantilla antigua que no se puede analizar (p. ej. con {{.}}): sin aviso
+		}
+	}
+	if (t === qt.template)
+		return qt;
+	notes.push(`${where}: placeholders updated ({{x}} is now the whole value: <iri>, "string", number or bound SQL parameter)`);
+	return { ...qt, template: t };
+}
+function migrateTemplates(config, notes, legacy) {
+	const targets = new Map((config.endpoints ?? []).map(ep => [ep.id, ep.type === 'files' ? 'files' : 'sparql']));
+	let changed = false;
+	config.queryTemplates = (config.queryTemplates ?? []).map(qt => {
+		const migrated = migrateSlots(qt, targets.get(qt.endpoint) ?? 'sparql', notes, `queryTemplates.${qt.id}`, legacy);
+		changed ||= migrated !== qt;
+		return migrated;
+	});
+	return changed;
+}
+
 function migrate(original) {
 	const config = structuredClone(original);
 	const notes = [];
 	const secrets = [];
 	const fromVersion = config.schemaVersion ?? 2;
-	if (fromVersion >= CURRENT_VERSION)
-		return { config, changed: false, fromVersion: null, notes, secrets };
+	if (fromVersion >= CURRENT_VERSION) {
+		// dic-26: huecos de las plantillas de las configuraciones del esquema 3 anteriores
+		const changed = migrateTemplates(config, notes, false);
+		return { config, changed, fromVersion: changed ? fromVersion : null, notes, secrets };
+	}
 
 	for (const ep of config.endpoints ?? []) {
 		ep.type ??= 'sparql';
@@ -147,6 +233,7 @@ function migrate(original) {
 			migrated = { ...migrated, variables: migrated.variables.map(v => typeof v === 'string' ? { label: v } : v) };
 		return migrated;
 	});
+	migrateTemplates(config, notes, true);
 	const { schemaVersion, ...rest } = config;
 	return {
 		config: { schemaVersion: CURRENT_VERSION, ...rest },
