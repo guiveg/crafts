@@ -130,7 +130,8 @@ describe('ficheros declarados', () => {
 				match: { iriRegex: '^http://ex\\.org/plot/(?<prov>\\d{2})-(?<num>\\d+)$', groups: { num: 'integer' } },
 				source: { endpoint: 'f', file: 'parcelas', join: [{ input: 'prov', column: 'prov' }, { input: 'num', column: 'estadillo' }] },
 				labels: ['area'], output: [{ column: 'area', label: 'area', datatype: 'xsd:decimal' }] }] }],
-			queryTemplates: [] };
+			queryTemplates: [{ id: 'claves', endpoint: 'f', parameters: [], variables: [{ label: 'tabla', type: 'string' }, { label: 'columnas', type: 'string' }],
+				template: "SELECT table_name AS tabla, array_to_string(constraint_column_names, ',') AS columnas FROM duckdb_constraints() WHERE constraint_type = 'PRIMARY KEY' AND table_name = 'parcelas'" }] };
 		const r = await request(server, 'PUT', '/apis/decl', { auth: ROOT, json: api });
 		assert.equal(r.status, 201, JSON.stringify(r.data));
 	});
@@ -143,6 +144,14 @@ describe('ficheros declarados', () => {
 		// sin la declaración, "01" se habría leído como 1 y no encajaría con el grupo "01"
 		const one = await request(server, 'GET', '/apis/decl/resource?' + qs({ id: 'Plot', iri: 'http://ex.org/plot/1-7' }), { auth: ROOT });
 		assert.deepEqual(one.data, { iri: 'http://ex.org/plot/1-7' }, 'la IRI no encaja con la regex (\\d{2})');
+	});
+	test('la clave primaria declarada queda como PRIMARY KEY en DuckDB, también al reemplazar el fichero', async () => {
+		const constraints = async () => (await request(server, 'GET', '/apis/decl/query?id=claves', { auth: ROOT }))
+			.data.results.bindings.map(b => [b.tabla.value, b.columnas.value]);
+		assert.deepEqual(await constraints(), [['parcelas', 'prov,estadillo']]);
+		const csv = 'prov;estadillo;area\n01;7;2.5\n47;7;4\n05;3;1\n';
+		assert.equal((await request(server, 'PUT', '/apis/decl/f/files/parcelas', { auth: ROOT, body: csv, contentType: 'text/csv' })).status, 200);
+		assert.equal((await constraints()).length, 1);
 	});
 	test('clave primaria repetida o vacía, columnas que faltan, tipos y formato erróneos: 422', async () => {
 		const put = (alias, body, contentType = 'text/csv') => request(server, 'PUT', `/apis/decl/f/files/${alias}`, { auth: ROOT, body, contentType });
@@ -161,7 +170,7 @@ describe('ficheros declarados', () => {
 		assert.match(format.data.message, /declared as csv/);
 		// el fichero anterior sigue intacto
 		const list = await request(server, 'GET', '/apis/decl/f/files', { auth: ROOT });
-		assert.equal(list.data.find(f => f.alias === 'parcelas').rowCount, 2);
+		assert.equal(list.data.find(f => f.alias === 'parcelas').rowCount, 3);
 	});
 	test('en JSON los tipos declarados se imponen con CAST', async () => {
 		const ok = await request(server, 'PUT', '/apis/decl/f/files/puntos', { auth: ROOT, body: '[{"id": 1, "x": "2.5"}]', contentType: 'application/json' });
