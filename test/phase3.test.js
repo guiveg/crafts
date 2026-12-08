@@ -125,6 +125,11 @@ describe('composición de APIs del mismo servidor', () => {
 		// las operaciones apuntan a la API, no a la página de documentación
 		assert.deepEqual((await get('/apis/comp/openapi.json')).data.servers, [{ url: '/apis/comp' }]);
 		assert.equal((await get('/apis/noexiste/docs/')).status, 404);
+		// y la documentación de CRAFTS sigue teniendo la suya
+		const crafts = await get('/docs/swagger-ui-init.js');
+		assert.equal(crafts.status, 200);
+		assert.match(String(crafts.data), /\/apis\/\{apiId\}\/docs\//);
+		assert.doesNotMatch(String(crafts.data), /\/query\/todas/);
 	});
 
 	test('no se borra una API que usan otras', async () => {
