@@ -4,6 +4,7 @@ const express = require('express');
 const config = require('../config');
 const util = require('../util');
 const dataManager = require('../dataManager');
+const composition = require('../composition');
 const resourceUpdater = require('../resourceUpdater');
 const modelValidator = require('../modelValidator');
 const { HttpError, route } = require('../http/errors');
@@ -21,7 +22,8 @@ function noteStats(res, datos) {
 	if (datos.insertedTriples != null)
 		res.insertedTriples = datos.insertedTriples;
 }
-const qinfo = req => ({ quuid: req.quuid, apiId: req.params.apiId });
+// dic-26 (fase 3): depth viene de otro CRAFTS que compone esta API (cabecera X-Crafts-Depth)
+const qinfo = req => ({ quuid: req.quuid, apiId: req.params.apiId, depth: composition.depthOf(req) });
 
 // dic-26 (fase 2): elementos del modelo de sólo lectura (writable: false, o delegados en otra API)
 const requireWritable = (req, res, next) => {

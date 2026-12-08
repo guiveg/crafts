@@ -117,7 +117,11 @@ async function doFetch(endpoint, url, options) {
 				fetchOptions.dispatcher = netGuard.guardedAgent;
 		}
 		let response;
-		if (endpoint.authInfo) {
+		if (endpoint.authInfo?.type === "bearer") {
+			fetchOptions.headers = { ...fetchOptions.headers, Authorization: `Bearer ${endpoint.authInfo.password}` };
+			response = await fetch(currentUrl, fetchOptions);
+		}
+		else if (endpoint.authInfo) {
 			const client = new DigestClient(endpoint.authInfo.user, endpoint.authInfo.password,
 				{ basic: endpoint.authInfo.type === "basic" });
 			response = await client.fetch(currentUrl, fetchOptions);
