@@ -13,6 +13,7 @@ const DigestClient = require('digest-fetch').default ?? require('digest-fetch');
 const pLimit = require('p-limit').default;
 const util = require('./util');
 const config = require('./config');
+const secretStore = require('./secretStore');
 const netGuard = require('./netGuard');
 const { version } = require('../package.json');
 
@@ -106,8 +107,11 @@ function remoteUrl(endpoint, path, params) {
 async function remoteGet(endpoint, url, qinfo) {
 	const headers = { 'Accept': 'application/json', 'User-Agent': USER_AGENT, [DEPTH_HEADER]: String((qinfo.depth ?? 0) + 1) };
 	const auth = endpoint.authInfo;
+	// dic-26: las credenciales sólo van a las URLs de su secreto
+	if (auth != null && !secretStore.urlAllowed(auth.urls, url))
+		throw new CompositionError(`Endpoint "${endpoint.id}": ${url} is not in the urls of its secret`);
 	if (auth?.type === 'bearer')
-		headers.Authorization = `Bearer ${auth.password}`;
+		headers.Authorization = `Bearer ${auth.token}`;
 	const options = { headers, redirect: 'manual', signal: AbortSignal.timeout(endpoint.timeoutMs ?? config.defaultOptions.endpoints.timeoutMs) };
 	if (endpoint._netGuard === true) {
 		const { trusted } = netGuard.assertUrlAllowed(url);

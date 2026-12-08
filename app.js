@@ -166,12 +166,14 @@ function createApp() {
 	});
 
 	// rutas por área
+	// (dic-26: los secretos antes que los usuarios, para que /users/{login}/secrets no se tome por
+	// /users/{login}/{actKey})
+	app.use(require('./js/routes/secrets'));
 	app.use(require('./js/routes/users'));
 	app.use(require('./js/routes/apis'));
 	app.use(require('./js/routes/files'));
 	app.use(require('./js/routes/resources'));
 	app.use(require('./js/routes/queries'));
-	app.use(require('./js/routes/secrets'));
 
 	// manejador de errores (validador OpenAPI, /logs y errores no capturados)
 	app.use((err, req, res, next) => {

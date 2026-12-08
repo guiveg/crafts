@@ -3,6 +3,7 @@ const pLimit = require('p-limit').default;
 const DigestClient = require('digest-fetch').default;
 const mustache = require('mustache');
 const logger = require('./logger'); // para el logging
+const secretStore = require('./secretStore');
 const netGuard = require('./netGuard');
 const { RAW_MUSTACHE } = require('./util');
 const { version } = require('../package.json');
@@ -116,9 +117,15 @@ async function doFetch(endpoint, url, options) {
 			if (!trusted)
 				fetchOptions.dispatcher = netGuard.guardedAgent;
 		}
+		// dic-26 (fase 3): las credenciales sólo van a las URLs de su secreto (también tras una redirección)
+		if (endpoint.authInfo != null && !secretStore.urlAllowed(endpoint.authInfo.urls, currentUrl)) {
+			const error = new Error(`Endpoint "${endpoint.id}" redirected to a URL that is not in the urls of its secret`);
+			error.code = 502;
+			throw error;
+		}
 		let response;
 		if (endpoint.authInfo?.type === "bearer") {
-			fetchOptions.headers = { ...fetchOptions.headers, Authorization: `Bearer ${endpoint.authInfo.password}` };
+			fetchOptions.headers = { ...fetchOptions.headers, Authorization: `Bearer ${endpoint.authInfo.token}` };
 			response = await fetch(currentUrl, fetchOptions);
 		}
 		else if (endpoint.authInfo) {

@@ -7,6 +7,7 @@ const config = require('../config');
 const logger = require('../logger');
 const util = require('../util');
 const userStore = require('../userStore');
+const secretStore = require('../secretStore');
 const apiRegistry = require('../apiRegistry');
 const { HttpError, route } = require('../http/errors');
 const { requireRoot, requireSelfOrRoot } = require('../http/access');
@@ -123,6 +124,12 @@ router.delete('/users/:login', route('User deletion error', async (req, res) => 
 		throw new HttpError(403, 'Forbidden');
 	if (userStore.get(login) == null)
 		throw new HttpError(404, 'User not found');
+	// dic-26 (fase 3): sus secretos no pueden estar en uso por APIs de otros usuarios
+	const ownApis = new Set(userStore.apisOf(login));
+	const usedByOthers = secretStore.listOf(login).flatMap(secret => apiRegistry.usingSecret(login, secret.name)
+		.filter(apiId => !ownApis.has(apiId)).map(apiId => `${secret.name} (${apiId})`));
+	if (usedByOthers.length > 0)
+		throw new HttpError(409, `Secrets of "${login}" are used by APIs of other users: ${usedByOthers.join(', ')}`);
 	// borro sus APIs; una que no llegó a cargarse sólo se quita del usuario
 	for (const apiId of userStore.apisOf(login)) {
 		const api = apiRegistry.get(apiId);
@@ -133,6 +140,9 @@ router.delete('/users/:login', route('User deletion error', async (req, res) => 
 	}
 	userStore.remove(login);
 	await userStore.save();
+	// y sus secretos (también deja de estar en los sharedWith de los de otros)
+	if (secretStore.removeUser(login))
+		await secretStore.save();
 	logger.info(`User "${login}" has been deleted`);
 	res.status(200).json({ status: 200, message: 'User deleted' });
 }));

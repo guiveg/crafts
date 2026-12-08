@@ -29,6 +29,7 @@ const config = {
 	// with PATCH /users/{login}/quotas
 	defaultQuotas: {
 		maxApis: 3,
+		maxSecrets: 10, // secrets (credentials of endpoints) per user
 		maxFilesBytes: 200 * 1024 * 1024, // 200 MB of files per user
 		maxUploadBytes: 50 * 1024 * 1024, // 50 MB per upload
 		duckdbMemoryMB: 256, // memory of each DuckDB instance (files endpoint)

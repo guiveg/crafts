@@ -536,11 +536,18 @@ components:
     EndpointAuth:
       type: object
       additionalProperties: false
-      description: Credentials of the endpoint, stored on the server as a named secret (see /secrets)
+      description: >-
+        Credentials of the endpoint, stored on the server as a named secret (see /users/{login}/secrets).
+        Without owner, the secret is looked up among those of the owner of the API and then among those
+        of root. The secret must be usable by the owner of the API (its own, or shared with it) and the
+        URL of the endpoint must be in the urls of the secret
       properties:
         secret:
           type: string
           pattern: ^[A-Za-z0-9_.-]{1,64}$
+        owner:
+          type: string
+          description: Owner of the secret, when it is not the owner of the API (a secret shared with it)
       required:
         - secret
     FileDeclaration:
