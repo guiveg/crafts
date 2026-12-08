@@ -115,6 +115,16 @@ describe('composición de APIs del mismo servidor', () => {
 		assert.deepEqual(Object.keys(spec.data.components.schemas.Mezcla.properties), ['iri', 'superficie', 'superficieAnterior', 'prov']);
 	});
 
+	test('cada API tiene su documentación interactiva en /apis/{apiId}/docs/', async () => {
+		const page = await get('/apis/comp/docs/');
+		assert.equal(page.status, 200);
+		assert.match(String(page.data), /swagger-ui/);
+		const init = await get('/apis/comp/docs/swagger-ui-init.js');
+		assert.equal(init.status, 200);
+		assert.match(String(init.data), /\/query\/todas/);
+		assert.equal((await get('/apis/noexiste/docs/')).status, 404);
+	});
+
 	test('no se borra una API que usan otras', async () => {
 		const r = await request(server, 'DELETE', '/apis/base2', { auth: ROOT });
 		assert.equal(r.status, 409);
