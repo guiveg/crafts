@@ -197,8 +197,9 @@ function buildSpec(api) {
 			version: String(conf.versionCode ?? 1),
 			description: conf.description ?? `Operations of the CRAFTS API "${conf.apiId}", generated from its configuration.`
 		},
-		// relativa al documento: /apis/{apiId}/openapi.json -> /apis/{apiId}
-		servers: [{ url: '.' }],
+		// ruta absoluta de la API (con el prepath del proxy): la especificación se usa en
+		// /apis/{apiId}/openapi.json y en /apis/{apiId}/docs/, y una relativa dependería de dónde se lee
+		servers: [{ url: `${config.prepath ?? ''}/apis/${conf.apiId}` }],
 		tags: [{ name: 'queries' }, { name: 'resources' }, { name: 'files' }].filter(tag =>
 			Object.values(paths).some(item => Object.values(item).some(op => op.tags?.includes(tag.name)))),
 		paths,
