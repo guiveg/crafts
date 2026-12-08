@@ -64,7 +64,7 @@ function createApp() {
 	// dic-26: con serveFiles, que guarda la especificación en su propio swagger-ui-init.js; con
 	// swaggerUi.serve el fichero es global y la documentación de cada API lo sobrescribía
 	const craftsSpec = loadSpec();
-	app.use('/docs/', swaggerUi.serveFiles(craftsSpec), swaggerUi.setup(craftsSpec, {
+	app.use('/docs/', swaggerUi.serveFiles(apiOpenapi.swaggerSafe(craftsSpec)), swaggerUi.setup(apiOpenapi.swaggerSafe(craftsSpec), {
 		customSiteTitle: 'CRAFTS Service',
 		customCss: '.topbar { display: none }'
 	}));
@@ -74,7 +74,7 @@ function createApp() {
 		const api = apiRegistry.get(req.params.apiId);
 		if (api == null)
 			return res.status(404).json({ status: 404, message: `API not found: "${req.params.apiId}"` });
-		req.swaggerDoc = apiOpenapi.buildSpec(api);
+		req.swaggerDoc = apiOpenapi.swaggerSafe(apiOpenapi.buildSpec(api));
 		next();
 	}, swaggerUi.serveFiles(), swaggerUi.setup(null, {
 		customSiteTitle: 'CRAFTS API',
