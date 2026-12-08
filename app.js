@@ -61,7 +61,10 @@ function createApp() {
 	app.use(apiOpenapi.rewriteAliases);
 
 	// documentación (sin logging)
-	app.use('/docs/', swaggerUi.serve, swaggerUi.setup(loadSpec(), {
+	// dic-26: con serveFiles, que guarda la especificación en su propio swagger-ui-init.js; con
+	// swaggerUi.serve el fichero es global y la documentación de cada API lo sobrescribía
+	const craftsSpec = loadSpec();
+	app.use('/docs/', swaggerUi.serveFiles(craftsSpec), swaggerUi.setup(craftsSpec, {
 		customSiteTitle: 'CRAFTS Service',
 		customCss: '.topbar { display: none }'
 	}));
