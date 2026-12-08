@@ -122,6 +122,8 @@ describe('composición de APIs del mismo servidor', () => {
 		const init = await get('/apis/comp/docs/swagger-ui-init.js');
 		assert.equal(init.status, 200);
 		assert.match(String(init.data), /\/query\/todas/);
+		// las operaciones apuntan a la API, no a la página de documentación
+		assert.deepEqual((await get('/apis/comp/openapi.json')).data.servers, [{ url: '/apis/comp' }]);
 		assert.equal((await get('/apis/noexiste/docs/')).status, 404);
 	});
 
