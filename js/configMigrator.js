@@ -40,15 +40,18 @@ function migrateJoin(join, notes, where) {
 	return migrated;
 }
 
-// credenciales -> secreto (si dos endpoints usan las mismas, comparten secreto)
-function moveAuth(target, name, secrets) {
+// credenciales -> secreto (si dos endpoints usan las mismas, comparten secreto); url es la del
+// endpoint, que pasa a las urls del secreto (dic-26, fase 3)
+function moveAuth(target, name, secrets, url) {
 	if (target?.authInfo == null)
 		return false;
 	const { user, password, type } = target.authInfo;
 	const same = secrets.find(s => s.user === user && s.password === password && s.type === (type ?? 'digest'));
 	const secretName = same?.name ?? name;
 	if (same == null)
-		secrets.push({ name: secretName, user, password, type: type ?? 'digest' });
+		secrets.push({ name: secretName, user, password, type: type ?? 'digest', urls: url != null ? [url] : [] });
+	else if (url != null && !same.urls.includes(url))
+		same.urls.push(url);
 	delete target.authInfo;
 	target.auth = { secret: secretName };
 	return true;
@@ -214,9 +217,9 @@ function migrate(original) {
 
 	for (const ep of config.endpoints ?? []) {
 		ep.type ??= 'sparql';
-		if (moveAuth(ep, `${config.apiId}-${ep.id}`, secrets))
+		if (moveAuth(ep, `${config.apiId}-${ep.id}`, secrets, ep.sparqlURI))
 			notes.push(`endpoints.${ep.id}: credentials moved to secret "${ep.auth.secret}"`);
-		if (moveAuth(ep.sparqlUpdate, `${config.apiId}-${ep.id}-update`, secrets))
+		if (moveAuth(ep.sparqlUpdate, `${config.apiId}-${ep.id}-update`, secrets, ep.sparqlUpdate?.sparqlURI ?? ep.sparqlURI))
 			notes.push(`endpoints.${ep.id}.sparqlUpdate: credentials moved to secret "${ep.sparqlUpdate.auth.secret}"`);
 	}
 	for (const mel of config.model ?? []) {

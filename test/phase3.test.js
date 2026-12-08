@@ -200,7 +200,8 @@ describe('composición con APIs de otro servidor (endpoint "crafts" con baseURL)
 		assert.equal((await request(otro, 'PUT', '/apis/base/f/files/parcelas',
 			{ auth: ROOT, body: 'id,area,prov\na,2.5,47\nb,10,47\nc,7,5\n', contentType: 'text/csv' })).status, 201);
 		// la lectura pide credenciales: un usuario del otro servidor (o un token de la API, con type bearer)
-		assert.equal((await put('/secrets/otro-servidor', { user: 'root', password: 'changeme', type: 'basic' })).status, 201);
+		// (dic-26: el secreto dice a qué URLs se puede mandar)
+		assert.equal((await put('/users/root/secrets/otro-servidor', { user: 'root', password: 'changeme', type: 'basic', urls: [`${otro.base}/apis`] })).status, 201);
 	});
 	after(async () => {
 		await otro?.cleanup();
