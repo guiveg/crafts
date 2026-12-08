@@ -66,12 +66,22 @@ async function validateApi(api, qinfo) {
 		throw new Error('Some endpoint is not working: ' + err.message);
 	}	
 	
-	// dic-26 (fase 3): APIs usadas por los endpoints "crafts": existen, sin ciclos ni cadenas largas
+	// dic-26 (fase 3): APIs usadas por los endpoints "crafts": existen, sin ciclos ni cadenas largas;
+	// de las remotas se lee su configuración para comprobar elementos y plantillas
 	try {
 		composition.checkDependencies(apiconfig);
 	} catch (err) {
 		throw new Error(`Wrong "crafts" endpoints: ${err.message}`);
 	}
+	const remotes = new Map();
+	for (const ep of apiconfig.endpoints.filter(e => e.type === "crafts" && e.baseURL != null)) {
+		try {
+			remotes.set(ep.id, await composition.remoteConfig(api.endpointsById[ep.id]));
+		} catch (err) {
+			throw new Error(`Wrong "crafts" endpoint "${ep.id}": cannot read the API at ${ep.baseURL} (${err.message})`);
+		}
+	}
+	remoteConfigs.set(api, remotes);
 
 	// preparo un objeto para consultas de comprobación
 	const objr = { api }; // me quedo con la api
@@ -964,11 +974,23 @@ function validateExtractors(api, mel, i) {
 }
 
 // dic-26 (fase 3): COMPOSICIÓN
-// elemento de otra API al que apunta un endpoint "crafts" (la API tiene que estar desplegada)
+// configuraciones de las APIs remotas leídas al publicar (por API en validación y endpoint)
+const remoteConfigs = new WeakMap();
+// identificadores de elementos o plantillas de una configuración remota (null si no los da)
+const remoteIds = (conf, key) => Array.isArray(conf?.[key]) ? new Set(conf[key].map(item => item?.id)) : null;
+// elemento de otra API al que apunta un endpoint "crafts": la API local (desplegada) o, si es
+// remota, { remote: configuración }
 function craftsTarget(api, endpointId, elementId, where) {
 	const ep = api.endpointsById[endpointId];
 	if (ep == null || ep.type !== "crafts")
 		throw new Error(`Wrong "endpoint" in ${where}: it must be a "crafts" endpoint`);
+	if (ep.baseURL != null) {
+		const conf = remoteConfigs.get(api)?.get(endpointId);
+		const ids = remoteIds(conf, "model");
+		if (elementId != null && ids != null && !ids.has(elementId))
+			throw new Error(`Wrong "element" in ${where}: "${elementId}" does not exist in the API at ${ep.baseURL}`);
+		return { remote: conf ?? {} };
+	}
 	const target = require('./apiRegistry').get(ep.api);
 	if (target == null)
 		throw new Error(`Wrong "endpoint" in ${where}: the API "${ep.api}" does not exist on this server`);
@@ -986,7 +1008,8 @@ function labelsOf(api, mel) {
 		else
 			labels.push(...(ext.labels ?? ext.output.map(out => out.as ?? out.label)));
 	}
-	if (melext.source != null) {
+	// de un elemento delegado en una API remota no se conocen las etiquetas
+	if (melext.source != null && api.endpointsById[melext.source.endpoint]?.baseURL == null) {
 		const target = require('./apiRegistry').get(api.endpointsById[melext.source.endpoint]?.api);
 		const targetMel = target?.modelById[melext.source.element];
 		if (targetMel != null)
@@ -1017,11 +1040,16 @@ function validateCraftsExtractor(api, ext, where) {
 				throw new Error(`Wrong "source.iri" in ${where}: "${token[1]}" is neither "iri", a named group of "iriRegex" nor an input`);
 		}
 	}
+	if (target.remote != null)
+		return validateTargets(api, ext, where);
 	const remoteLabels = new Set(labelsOf(target, target.modelById[ext.source.element]));
 	for (const out of ext.output) {
 		if (!remoteLabels.has(out.label))
 			throw new Error(`Wrong "output" in ${where}: "${out.label}" is not a label of ${ext.source.element} in the API "${target.config.apiId.replace(/_testing$/, "")}"`);
 	}
+	validateTargets(api, ext, where);
+}
+function validateTargets(api, ext, where) {
 	for (const tgt of ext.targets ?? []) {
 		if (api.modelById[tgt.targetId] == null)
 			throw new Error(`Wrong "targets" in ${where}: "${tgt.targetId}" does not exist in the model`);
@@ -1050,7 +1078,12 @@ function validateCalls(api, qt, i) {
 	for (const [k, call] of qt.calls.entries()) {
 		const where = `queryTemplates[${i}].calls[${k}] (${qt.id})`;
 		const target = craftsTarget(api, call.endpoint, null, where);
-		if (target.qtempsById[call.query] == null)
+		if (target.remote != null) {
+			const ids = remoteIds(target.remote, "queryTemplates");
+			if (ids != null && !ids.has(call.query))
+				throw new Error(`Wrong "query" in ${where}: "${call.query}" does not exist in the API at ${api.endpointsById[call.endpoint].baseURL}`);
+		}
+		else if (target.qtempsById[call.query] == null)
 			throw new Error(`Wrong "query" in ${where}: "${call.query}" does not exist in the API "${target.config.apiId.replace(/_testing$/, "")}"`);
 		for (const [name, value] of Object.entries(call.args ?? {})) {
 			if (typeof value !== "string" || !value.includes("{{"))

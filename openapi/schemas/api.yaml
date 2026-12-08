@@ -138,7 +138,18 @@ components:
                   - type
               - type: object
                 additionalProperties: false
-                description: Another CRAFTS API of the same server, used as a source (composition)
+                description: Another CRAFTS or SCRAPI API used as a source (composition), on this server ("api") or on another one ("baseURL")
+                oneOf:
+                  - required:
+                      - api
+                    not:
+                      required:
+                        - baseURL
+                  - required:
+                      - baseURL
+                    not:
+                      required:
+                        - api
                 properties:
                   id:
                     type: string
@@ -151,14 +162,34 @@ components:
                     type: string
                     pattern: ^[A-Za-z0-9_-]{1,64}$
                     description: Identifier of the API on this server
+                  baseURL:
+                    type: string
+                    pattern: ^https?://
+                    description: URL of an API of another server, e.g. https://scrapi.gsic.uva.es/v2/apis/worldclim
+                  auth:
+                    type: object
+                    additionalProperties: false
+                    description: Secret with the credentials for an API of another server (type basic, digest or bearer, i.e. a token)
+                    properties:
+                      secret:
+                        type: string
+                    required:
+                      - secret
                   resourcePage:
                     type: integer
                     minimum: 1
-                    description: IRIs per call to the other API
+                    description: IRIs per call to the other API (default 100, or 50 for an API of another server)
+                  maxConcurrentQueries:
+                    type: integer
+                    minimum: 1
+                    description: Simultaneous requests to the server of the other API (default 4)
+                  timeoutMs:
+                    type: integer
+                    minimum: 1
+                    description: Time limit of each request to an API of another server
                 required:
                   - id
                   - type
-                  - api
         model:
           type: array
           items:

@@ -33,7 +33,8 @@ function sendError(req, res, error, prefix) {
 	const body = { status };
 	if (typeof error?.code === 'string')
 		body.code = error.code;
-	if (status >= 500 && status !== 502 && status !== 504 && !(error instanceof HttpError)) {
+	// dic-26 (fase 3): los errores de composición (otra API, cadenas demasiado largas) se explican
+	if (status >= 500 && status !== 502 && status !== 504 && !(error instanceof HttpError) && error?.name !== 'CompositionError') {
 		logger.error({ reqId: req.quuid, apiId: req.params?.apiId, error: error?.message, stack: error?.stack });
 		body.message = `${prefix ?? 'Error'}: internal error (reference ${req.quuid})`;
 	}

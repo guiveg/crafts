@@ -167,3 +167,66 @@ describe('composición de APIs del mismo servidor', () => {
 		assert.deepEqual(x.data, { iri: 'http://ex.org/p1/b', area: 10, prov: 47 });
 	});
 });
+
+describe('composición con APIs de otro servidor (endpoint "crafts" con baseURL)', () => {
+	let otro;
+	const remotaApi = baseURL => ({ schemaVersion: 3, apiId: 'remota', versionCode: 1,
+		endpoints: [{ id: 'r', type: 'crafts', baseURL, resourcePage: 2, auth: { secret: 'otro-servidor' } }],
+		model: [
+			{ id: 'Copia', source: { endpoint: 'r', element: 'Plot' } },
+			{ id: 'Area', extractors: [{ source: { endpoint: 'r', element: 'Plot' }, output: [{ label: 'area', as: 'superficie' }] }] }
+		],
+		queryTemplates: [{ id: 'grandes', calls: [{ endpoint: 'r', query: 'grandes', args: { min: '{{min}}' } }],
+			variables: [{ label: 'plot', type: 'iri' }, { label: 'source', type: 'string' }],
+			parameters: [{ label: 'min', type: 'number', optional: true }] }]
+	});
+	before(async () => {
+		otro = await startCrafts({ users: structuredClone(USERS) });
+		const r = await request(otro, 'PUT', '/apis/base', { auth: ROOT, json: filesApi('base', 'p1') });
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+		assert.equal((await request(otro, 'PUT', '/apis/base/f/files/parcelas',
+			{ auth: ROOT, body: 'id,area,prov\na,2.5,47\nb,10,47\nc,7,5\n', contentType: 'text/csv' })).status, 201);
+		// la lectura pide credenciales: un usuario del otro servidor (o un token de la API, con type bearer)
+		assert.equal((await put('/secrets/otro-servidor', { user: 'root', password: 'changeme', type: 'basic' })).status, 201);
+	});
+	after(async () => {
+		await otro?.cleanup();
+	});
+
+	test('elementos delegados, extractores y plantillas sobre una API de otro servidor', async () => {
+		const r = await put('/apis/remota', remotaApi(`${otro.base}/apis/base`));
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+		const iris = ['http://ex.org/p1/a', 'http://ex.org/p1/b', 'http://ex.org/p1/c', 'http://ex.org/p1/z'];
+		const copy = await get('/apis/remota/resources?' + qs([['id', 'Copia'], ...iris.map(iri => ['iris', iri])]));
+		assert.equal(copy.status, 200, JSON.stringify(copy.data));
+		// como en cualquier API, la IRI sin datos devuelve sólo { iri }
+		assert.deepEqual(copy.data.map(res => [res.iri, res.area]), [['http://ex.org/p1/a', 2.5], ['http://ex.org/p1/b', 10], ['http://ex.org/p1/c', 7], ['http://ex.org/p1/z', undefined]]);
+		const area = await get('/apis/remota/resource?' + qs({ id: 'Area', iri: 'http://ex.org/p1/b' }));
+		assert.deepEqual(area.data, { iri: 'http://ex.org/p1/b', superficie: 10 });
+		const q = await get('/apis/remota/query?' + qs({ id: 'grandes', min: 5 }));
+		assert.equal(q.status, 200, JSON.stringify(q.data));
+		assert.deepEqual(q.data.results.bindings.map(b => [b.plot.value, b.source.value]), [['http://ex.org/p1/b', 'r'], ['http://ex.org/p1/c', 'r']]);
+	});
+
+	test('al publicar se comprueban los elementos y plantillas de la API remota', async () => {
+		const bad = async (change, pattern) => {
+			const conf = remotaApi(`${otro.base}/apis/base`);
+			change(conf);
+			const r = await put('/apis/remota', conf);
+			assert.equal(r.status, 400, JSON.stringify(r.data));
+			assert.match(r.data.message, pattern);
+		};
+		await bad(c => { c.model[0].source.element = 'Tree'; }, /"Tree" does not exist in the API at/);
+		await bad(c => { c.queryTemplates[0].calls[0].query = 'otra'; }, /"otra" does not exist in the API at/);
+		await bad(c => { c.endpoints[0].baseURL = `${otro.base}/apis/noexiste`; }, /cannot read the API/);
+		await bad(c => { c.endpoints[0].api = 'base'; }, /must match exactly one schema|baseURL/);
+	});
+
+	test('las cadenas de APIs se cortan con la cabecera X-Crafts-Depth', async () => {
+		// (una IRI que no está en la caché)
+		const r = await request(server, 'GET', '/apis/remota/resource?' + qs({ id: 'Copia', iri: 'http://ex.org/p1/y' }),
+			{ auth: ROOT, headers: { 'X-Crafts-Depth': '3' } });
+		assert.equal(r.status, 508, JSON.stringify(r.data));
+		assert.match(r.data.message, /Too many nested API calls/);
+	});
+});
