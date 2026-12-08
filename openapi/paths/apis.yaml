@@ -168,6 +168,35 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/docs/:
+    get:
+      summary: Interactive documentation of an API (Swagger UI)
+      description: |
+        Swagger UI page of the specification of `/apis/{apiId}/openapi.json`, where every query
+        template and model element of the API can be tried. Open it in a browser (the trailing slash is needed)
+      tags:
+        - api
+      operationId: getApiDocs
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      responses:
+        "200":
+          description: HTML page
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
   /apis/{apiId}/openapi.json:
     get:
       summary: Get the OpenAPI specification of an API
@@ -177,7 +206,8 @@ paths:
         operations (and write operations if it is writable), with a schema of its resources.
         The operations use the paths `/apis/{apiId}/query/{queryId}`, `/apis/{apiId}/resource/{elementId}`
         and `/apis/{apiId}/resources/{elementId}`, equivalent to the ones with the `id` query parameter.
-        The specification can be opened with any OpenAPI tool (e.g. Swagger UI) or used to generate clients
+        The specification can be opened with any OpenAPI tool or used to generate clients;
+        `/apis/{apiId}/docs/` shows it with Swagger UI, like this page for CRAFTS
       security:
         - BasicAuth: []
         - BearerAuth: []
