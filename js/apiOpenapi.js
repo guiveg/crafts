@@ -242,4 +242,18 @@ function rewriteAliases(req, res, next) {
 	next();
 }
 
-module.exports = { buildSpec, rewriteAliases };
+// copia de una especificación para swagger-ui-express, que la mete en swagger-ui-init.js con
+// String.replace: en la cadena de reemplazo "$`", "$'" y "$&" insertan trozos de la plantilla, y una
+// descripción con "$`" (p. ej. un patrón entre comillas invertidas) rompería el JavaScript. Con cada
+// "$" doblado, el replace deja el texto original
+function swaggerSafe(value) {
+	if (typeof value === 'string')
+		return value.split('$').join('$$');
+	if (Array.isArray(value))
+		return value.map(swaggerSafe);
+	if (value != null && typeof value === 'object')
+		return Object.fromEntries(Object.entries(value).map(([k, v]) => [swaggerSafe(k), swaggerSafe(v)]));
+	return value;
+}
+
+module.exports = { buildSpec, rewriteAliases, swaggerSafe };

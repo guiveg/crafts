@@ -48,11 +48,22 @@ const composedApi = () => ({ schemaVersion: 3, apiId: 'comp', versionCode: 1,
 				output: [{ label: 'area', as: 'superficieAnterior' }, { label: 'prov' }] }
 		] }
 	],
-	queryTemplates: [{ id: 'todas',
+	queryTemplates: [{ id: 'todas', description: 'Parcelas de las dos APIs (IRIs con el patrón `^http://ex\\.org/p[12]/[a-z0-9]+$`)',
 		calls: [{ endpoint: 'b', query: 'grandes', args: { min: '{{min}}' } }, { endpoint: 'b2', query: 'grandes', args: { min: '{{min}}' } }],
 		variables: [{ label: 'plot', type: 'iri' }, { label: 'area', type: 'number' }, { label: 'source', type: 'string' }],
 		parameters: [{ label: 'min', type: 'number', optional: true }] }]
 });
+
+// especificación que swagger-ui-init.js da a Swagger UI: se ejecuta el fichero con un SwaggerUIBundle
+// de mentira (falla si el JavaScript no es válido)
+function swaggerUiSpec(js) {
+	let received = null;
+	const bundle = Object.assign(options => { received = options; return {}; }, { presets: { apis: {} }, plugins: { DownloadUrl: {} } });
+	const context = { window: { location: { search: '', origin: 'http://localhost' } }, SwaggerUIBundle: bundle, SwaggerUIStandalonePreset: {} };
+	require('node:vm').runInNewContext(js, context);
+	context.window.onload();
+	return JSON.parse(JSON.stringify(received?.spec));
+}
 
 describe('composición de APIs del mismo servidor', () => {
 	before(async () => {
@@ -122,6 +133,8 @@ describe('composición de APIs del mismo servidor', () => {
 		const init = await get('/apis/comp/docs/swagger-ui-init.js');
 		assert.equal(init.status, 200);
 		assert.match(String(init.data), /\/query\/todas/);
+		// el JavaScript generado es válido y lleva la especificación tal cual, con el "$`" de la descripción
+		assert.deepEqual(swaggerUiSpec(String(init.data)), (await get('/apis/comp/openapi.json')).data);
 		// las operaciones apuntan a la API, no a la página de documentación
 		assert.deepEqual((await get('/apis/comp/openapi.json')).data.servers, [{ url: '/apis/comp' }]);
 		assert.equal((await get('/apis/noexiste/docs/')).status, 404);
