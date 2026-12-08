@@ -65,6 +65,18 @@ function createApp() {
 		customSiteTitle: 'CRAFTS Service',
 		customCss: '.topbar { display: none }'
 	}));
+	// dic-26: documentación de cada API, como la de CRAFTS, con la especificación de GET /apis/{apiId}/openapi.json;
+	// cuelga de la API (/apis/{apiId}/docs/), una ruta que no usa ninguna otra operación
+	app.use('/apis/:apiId/docs', (req, res, next) => {
+		const api = apiRegistry.get(req.params.apiId);
+		if (api == null)
+			return res.status(404).json({ status: 404, message: `API not found: "${req.params.apiId}"` });
+		req.swaggerDoc = apiOpenapi.buildSpec(api);
+		next();
+	}, swaggerUi.serveFiles(), swaggerUi.setup(null, {
+		customSiteTitle: 'CRAFTS API',
+		customCss: '.topbar { display: none }'
+	}));
 
 	// registro de peticiones y analíticas
 	app.use(requestLog.middleware);
