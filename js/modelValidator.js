@@ -401,7 +401,8 @@ function checkCycles(api, mel) {
                 ...evelext.props,
                 ...evelext.types,
                 ...evelext.joins,
-                ...evelext.extractors.flatMap(ext => ext.targets ?? [])
+                ...evelext.extractors.flatMap(ext => ext.targets ?? []),
+                ...evelext.targets
             ];
             for (const prop of embedded) {
                 if (prop.embed && prop.targetId != null) {
@@ -1059,6 +1060,7 @@ function validateComposition(api, mel, i, melext) {
 	const where = `model[${i}] (${mel.id})`;
 	if (mel.source != null)
 		craftsTarget(api, mel.source.endpoint, mel.source.element, `${where}.source`);
+	validateDelegatedTargets(api, melext, where);
 	// sin etiquetas repetidas entre fuentes (hay que renombrar con "as")
 	const usesOtherApis = melext.source != null || melext.extractors.some(ext => ext.source.element != null);
 	if (!usesOtherApis)
@@ -1071,6 +1073,60 @@ function validateComposition(api, mel, i, melext) {
 			throw new Error(`Duplicate label "${label}" in ${where}: rename it with "as"`);
 		seen.add(label);
 	}
+}
+// dic-26 (fase 3): targets de un elemento delegado: etiquetas del elemento de la otra API
+// (o campos de uno de sus containers) que guardan recursos de un elemento de esta API
+function validateDelegatedTargets(api, melext, where) {
+	if (melext.targets.length === 0)
+		return;
+	if (melext.source == null)
+		throw new Error(`Wrong "targets" in ${where}: only for a delegated element (with "source")`);
+	const target = craftsTarget(api, melext.source.endpoint, melext.source.element, `${where}.source`);
+	const local = target.remote == null;
+	const remoteMel = local ? target.modelById[melext.source.element] : null;
+	const remoteName = local ? `${melext.source.element} in the API "${target.config.apiId.replace(/_testing$/, "")}"` : null;
+	const remoteLabels = local ? new Set(labelsOf(target, remoteMel)) : null;
+	const seen = new Set();
+	for (const tgt of melext.targets) {
+		const key = `${tgt.container ?? ""}/${tgt.label}`;
+		const name = tgt.container == null ? `"${tgt.label}"` : `"${tgt.container}.${tgt.label}"`;
+		if (seen.has(key))
+			throw new Error(`Wrong "targets" in ${where}: ${name} is repeated`);
+		seen.add(key);
+		if (api.modelById[tgt.targetId] == null)
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.targetId}" does not exist in the model`);
+		if (!local)
+			continue; // de una API de otro servidor no se conocen las etiquetas
+		if (tgt.container == null) {
+			if (!remoteLabels.has(tgt.label))
+				throw new Error(`Wrong "targets" in ${where}: "${tgt.label}" is not a label of ${remoteName}`);
+			continue;
+		}
+		const fields = containerFields(target, remoteMel, tgt.container);
+		if (fields == null)
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.container}" is not a container of ${remoteName}`);
+		if (!fields.has(tgt.label))
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.label}" is not a label of the container "${tgt.container}" of ${remoteName}`);
+	}
+}
+// etiquetas de las filas de un container de un elemento (null si no lo tiene)
+function containerFields(api, mel, container) {
+	const melext = dataManager.getExtendedMel(api, mel);
+	let fields = null;
+	for (const ext of melext.extractors) {
+		if (ext.container !== container)
+			continue;
+		fields ??= new Set();
+		for (const label of ext.labels ?? ext.output.map(out => out.as ?? out.label))
+			fields.add(label);
+	}
+	if (fields == null && melext.source != null && api.endpointsById[melext.source.endpoint]?.baseURL == null) {
+		const target = require('./apiRegistry').get(api.endpointsById[melext.source.endpoint]?.api);
+		const targetMel = target?.modelById[melext.source.element];
+		if (targetMel != null)
+			return containerFields(target, targetMel, container);
+	}
+	return fields;
 }
 // plantilla con "calls": endpoints "crafts", plantillas existentes y argumentos con parámetros declarados
 function validateCalls(api, qt, i) {

@@ -381,6 +381,28 @@ components:
                 required:
                   - endpoint
                   - element
+              targets:
+                type: array
+                description: >-
+                  Only with "source" (here or inherited). Labels of the delegated element whose values are
+                  resources of an element of this API (an embedded resource of the other API counts as its IRI);
+                  with embed, they are embedded with that element. With container, the label of each row of that
+                  container of the other API
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    label:
+                      type: string
+                    container:
+                      type: string
+                    targetId:
+                      type: string
+                    embed:
+                      type: boolean
+                  required:
+                    - label
+                    - targetId
               notest:
                 type: boolean
               writable:

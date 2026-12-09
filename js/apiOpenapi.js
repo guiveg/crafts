@@ -110,6 +110,16 @@ function elementSchema(mel) {
 	const schema = { type: 'object', properties, required: ['iri'], additionalProperties: true };
 	if (mel.source != null)
 		schema.description = `Resources of ${mel.source.element} (endpoint ${mel.source.endpoint}), with the labels of that element`;
+	for (const tgt of mel.targets ?? []) {
+		const description = `Resources of ${tgt.targetId}${tgt.embed ? ' (embedded)' : ''}`;
+		if (tgt.container == null)
+			properties[tgt.label] = { description };
+		else {
+			properties[tgt.container] ??= { type: 'object', properties: {} };
+			properties[tgt.container].properties ??= {};
+			properties[tgt.container].properties[tgt.label] = { description };
+		}
+	}
 	return schema;
 }
 
