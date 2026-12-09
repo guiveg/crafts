@@ -3,6 +3,7 @@ const express = require('express');
 
 const config = require('../config');
 const logger = require('../logger');
+const telemetry = require('../telemetry');
 const util = require('../util');
 const userStore = require('../userStore');
 const apiRegistry = require('../apiRegistry');
@@ -59,7 +60,7 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 	// valido una API de prueba creada con la configuración
 	const apitest = apiRegistry.create(apiconf, true, owner);
 	try {
-		await modelValidator.validateApi(apitest, { quuid: req.quuid, apiId: apitest.config.apiId });
+		await modelValidator.validateApi(apitest, telemetry.qinfoOf(req, { apiId: apitest.config.apiId }));
 	} catch (err) {
 		throw new HttpError(400, `Invalid API configuration: ${err.message}`);
 	}
@@ -94,7 +95,7 @@ router.get('/apis/:apiId/openapi.json', requireReadToken, loadApi, route('API er
 router.post('/apis/:apiId/tokens', requireApiAdmin, loadApi, route('Regenerate API tokens error', async (req, res) => {
 	userStore.regenerateTokens(req.params.apiId);
 	await userStore.save();
-	logger.info(`Access tokens of API "${req.params.apiId}" has been regenerated`);
+	logger.info(`Access tokens of API "${req.params.apiId}" has been regenerated`, { event: 'api' });
 	res.status(200).json({ status: 200, message: 'API tokens regenerated' });
 }));
 
@@ -107,7 +108,7 @@ router.get('/apis/:apiId/cache', requireApiAdmin, loadApi, route('Cache usage er
 router.post('/apis/:apiId/cleanCache', requireApiAdmin, loadApi, route('Clean cache error', (req, res) => {
 	dataManager.cleanAPICache(req.params.apiId);
 	const body = { status: 200, message: `The cache of API "${req.params.apiId}" has been cleaned` };
-	logger.info(body.message);
+	logger.info(body.message, { event: 'api' });
 	res.json(body);
 }));
 

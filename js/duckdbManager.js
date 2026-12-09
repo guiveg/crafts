@@ -1,4 +1,5 @@
 const logger = require('./logger'); // para el logging
+const telemetry = require('./telemetry');
 const queryTemplate = require('./queryTemplate');
 const path = require("node:path");
 const fs = require("node:fs/promises");
@@ -101,8 +102,8 @@ function startSweeper() {
 		for (const [key, context] of openContexts) {
 			if (!context.closing && context.active === 0 && now - context.lastUsed > idleMs) {
 				closeContext(key, context)
-					.then(() => logger.debug({ storage: key, info: 'Idle DuckDB instance closed' }))
-					.catch(error => logger.warn({ storage: key, error: error.message, info: 'Could not close an idle DuckDB instance' }));
+					.then(() => logger.debug('Idle DuckDB instance closed', { event: 'storage', storage: key }))
+					.catch(error => logger.warn('Could not close an idle DuckDB instance', { event: 'storage', storage: key, error: error.message }));
 			}
 		}
 	}, Math.max(1000, Math.min(60 * 1000, Math.floor(idleMs / 2))));
@@ -149,7 +150,7 @@ async function initializeEndpoint(apiId, endpoint, limits, options = {}) {
 		await unregisterEndpoint(apiId, endpoint);
 		throw error;
 	}
-	logger.info(`File endpoint "${endpointKey}" initialized` + (storage.shared ? ` (dataset ${storage.key})` : ''));
+	logger.info(`File endpoint "${endpointKey}" initialized` + (storage.shared ? ` (dataset ${storage.key})` : ''), { event: 'storage' });
 }
 
 // toma una instancia (abriéndola si hace falta); hay que soltarla con release
@@ -339,7 +340,7 @@ async function unregisterEndpoint(apiId, endpoint) {
 	storages.delete(storage.key);
 	await closeStorage(storage.key);
 	await removeDatabaseFiles(storage.databasePath);
-	logger.info(`DuckDB storage "${storage.key}" removed`);
+	logger.info(`DuckDB storage "${storage.key}" removed`, { event: 'storage' });
 	return true;
 }
 
@@ -381,7 +382,7 @@ async function deleteAPI(apiId, endpoints) {
         recursive: true,
         force: true
     });
-    logger.info(`File API "${apiId}" removed`);
+    logger.info(`File API "${apiId}" removed`, { event: 'storage' });
 }
 
 
@@ -956,7 +957,7 @@ function translateQueryError(error, alias) {
 		return new FileQueryError(403, "NOT_ALLOWED", "The query tries to access resources outside its endpoint", { cause: error });
 	if (CLIENT_ERROR_TYPES.has(errorType))
 		return new FileQueryError(400, "INVALID_QUERY", firstLine, { cause: error });
-	logger.error({ info: "DuckDB query error", alias, error: message });
+	logger.error("DuckDB query error", { event: 'storage', alias, error: message });
 	return new FileQueryError(500, "QUERY_FAILED", "The query on the files endpoint failed", { cause: error });
 }
 
@@ -965,8 +966,13 @@ function translateQueryError(error, alias) {
 // - sólo se admite una sentencia SELECT
 // - como mucho maxQueryRows filas (si hay más, error) y queryTimeoutMs de tiempo
 // - los valores se devuelven convertidos a tipos JSON
+// dic-26: con options.qinfo, la consulta se cuenta y se mide en la telemetría de la petición
 async function executeQuery(apiId, endpoint, sql, options = {}) {
-	return withEndpoint(apiId, endpoint, context => runQuery(context, sql, options));
+	const run = () => withEndpoint(apiId, endpoint, context => runQuery(context, sql, options));
+	if (options.qinfo == null)
+		return run();
+	telemetry.log(options.qinfo).debug({ event: 'files', endpoint, query: sql });
+	return telemetry.measure(options.qinfo, 'files', { endpoint, query: sql }, run);
 }
 async function runQuery(context, sql, { params, alias } = {}) {
 	const { queryTimeoutMs, maxQueryRows } = context.limits;
@@ -1092,10 +1098,9 @@ function convertValue(value, typeId) {
 // enlazado ($x) y su valor (ya validado) va aparte, nunca en el texto (ver queryTemplate.js)
 async function queryFile(qtemp, aux, qinfo) {
 	const { sql: query, params } = queryTemplate.toSql(qtemp, aux);
-	logger.debug({ reqId: qinfo.quuid, apiId: qinfo.apiId, endpoint: qtemp.endpoint, query });
 
 	// ejecuto la consulta
-	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, { params });
+	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, { params, qinfo });
 
 	// si no hay variables, simplemente devuelvo las filas
 	if (!qtemp.variables)

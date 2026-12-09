@@ -61,7 +61,7 @@ router.post('/users', route('User creation error', async (req, res) => {
 
 	userStore.add(userInfo);
 	await userStore.save();
-	logger.info(`User "${userInfo.login}" has been created`);
+	logger.info(`User "${userInfo.login}" has been created`, { event: 'users' });
 
 	res.location(loc);
 	res.loc = loc;
@@ -86,7 +86,7 @@ router.get('/users/:login/:actKey', route('User activation error', async (req, r
 	delete user.activationKey;
 	user.activated = new Date().toISOString();
 	await userStore.save();
-	logger.info(`User "${login}" has been activated`);
+	logger.info(`User "${login}" has been activated`, { event: 'users' });
 	res.status(200).json({ status: 200, message: 'User activated' });
 }));
 
@@ -113,7 +113,7 @@ router.put('/users/:login', requireSelfOrRoot, route('User update error', async 
 	user.lastName = userInfo.lastName;
 	user.email = userInfo.email;
 	await userStore.save();
-	logger.info(`User "${login}" has been updated`);
+	logger.info(`User "${login}" has been updated`, { event: 'users' });
 	res.status(200).json({ status: 200, message: 'User updated' });
 }));
 
@@ -143,7 +143,7 @@ router.delete('/users/:login', route('User deletion error', async (req, res) => 
 	// y sus secretos (también deja de estar en los sharedWith de los de otros)
 	if (secretStore.removeUser(login))
 		await secretStore.save();
-	logger.info(`User "${login}" has been deleted`);
+	logger.info(`User "${login}" has been deleted`, { event: 'users' });
 	res.status(200).json({ status: 200, message: 'User deleted' });
 }));
 
@@ -158,7 +158,7 @@ router.patch('/users/:login/quotas', route('Quotas update error', async (req, re
 	await userStore.save();
 	// las nuevas cuotas de DuckDB se aplican reabriendo los endpoints de ficheros del usuario
 	await apiRegistry.reconfigureFilesEndpoints(login);
-	logger.info(`Quotas of user "${login}" have been updated`);
+	logger.info(`Quotas of user "${login}" have been updated`, { event: 'users' });
 	res.status(200).json({ status: 200, message: 'Quotas updated', quotas: userStore.getQuotas(login) });
 }));
 

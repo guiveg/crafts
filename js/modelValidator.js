@@ -62,7 +62,7 @@ async function validateApi(api, qinfo) {
 		// espero a que terminen todas las promesas
 		await Promise.all(promesas);
 	} catch(err) {
-		logger.warn({ apiId: qinfo.apiId, error: err.message, info: 'endpoint test failed' });
+		logger.warn('endpoint test failed', { event: 'publish', apiId: qinfo.apiId, error: err.message });
 		throw new Error('Some endpoint is not working: ' + err.message);
 	}	
 	
@@ -345,7 +345,7 @@ async function validateApi(api, qinfo) {
 				qobjobli[par.label] = value;
 		}
 		if (!testable) {
-			logger.warn({ apiId: qinfo.apiId, template: qt.id, info: 'template not tested: no test value satisfies the "pattern" of a parameter' });
+			logger.warn('template not tested: no test value satisfies the "pattern" of a parameter', { event: 'publish', apiId: qinfo.apiId, template: qt.id });
 			continue;
 		}
 		try {

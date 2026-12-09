@@ -4,6 +4,7 @@ const sparqlClient = require('./sparqlClient');
 const queryTemplates = require('../data/queryTemplates'); // para preparar las consultas
 const util = require('./util'); // para el hash de las consultas
 const logger = require('./logger'); // para el logging
+const telemetry = require('./telemetry');
 const mustache = require('mustache');
 const queryTemplate = require('./queryTemplate');
 const composition = require('./composition');
@@ -103,13 +104,7 @@ function cleanOwnCache(apiId, onlyQT) {
 	}
 	// log
 	const elapsed = Date.now() - start;
-	logger.debug({
-		apiId,
-		nents: ne,
-		nqueries: nq,
-		elapsed,
-		info: 'API cache cleaned'
-	});
+	logger.debug({ event: 'cache', apiId, resources: ne, queries: nq, ms: elapsed, message: 'API cache cleaned' });
 }
 
 // USO DE LA CACHÉ POR API (recursos y consultas guardados, y su tamaño)
@@ -226,9 +221,10 @@ async function answerQuery(api, qtemp, aux, qinfo) {
 	const getOptions = api.config.options?.cache?.querySliding == null ? 
 		{} : { updateAgeOnGet: api.config.options.cache.querySliding };
 	const salida = {
-		data: qinfo.nocache? null : cache.get(key, getOptions),
-		cached : true
+		data: qinfo.nocache ? null : cache.get(key, getOptions)
 	};
+	if (!qinfo.nocache)
+		telemetry.cacheLookup(qinfo, salida.data != null);
 	
 	// si no está en la caché, hay que hacer la consulta
 	if (!salida.data) {
@@ -248,7 +244,6 @@ async function answerQuery(api, qtemp, aux, qinfo) {
 			return null;
 		// actualizo la caché
 		if (!qinfo.nocache) {
-			salida.cached = false;
 			const setOptions = api.config.options?.cache?.queryTTL == null 
 				? {}
 				: { ttl: api.config.options.cache.queryTTL };
@@ -271,14 +266,14 @@ async function answerCallsQuery(api, qtemp, aux, qinfo) {
 	const setOptions = api.config.options?.cache?.queryTTL == null
 		? {}
 		: { ttl: api.config.options.cache.queryTTL };
-	let allCached = true;
 	const remoteCall = async (endpointId, queryId, args, run) => {
 		const hash = util.getHash({ ep: api.endpointsById[endpointId], call: queryId, args });
 		const key = `${api.config.apiId}|__Q__|${hash}`;
 		const cached = qinfo.nocache ? null : cache.get(key, getOptions);
+		if (!qinfo.nocache)
+			telemetry.cacheLookup(qinfo, cached != null);
 		if (cached)
 			return cached;
-		allCached = false;
 		const data = await run();
 		if (data != null && !qinfo.nocache) {
 			cache.set(key, data, setOptions);
@@ -288,7 +283,7 @@ async function answerCallsQuery(api, qtemp, aux, qinfo) {
 		return data;
 	};
 	const data = await composition.answerCalls(api, qtemp, aux, qinfo, remoteCall);
-	return data == null ? null : { data, cached: allCached && qtemp.calls.every(call => api.endpointsById[call.endpoint]?.baseURL != null) };
+	return data == null ? null : { data };
 }
 
 
@@ -309,14 +304,14 @@ async function getData(obj, qinfo, writeonlytoo) {
 	// construidas ahora); la representación se hace desde aquí, no desde la caché, así que no le
 	// afecta que el LRU expulse entradas entre la extracción y el formateo (F7)
 	const ctx = { ents: new Map(), views: new Map() };
-	const salida = await extractResources(obj.iris, mel, obj.api, qinfo, writeonlytoo, ctx);
-	salida.data = [];
+	await extractResources(obj.iris, mel, obj.api, qinfo, writeonlytoo, ctx);
+	const data = [];
 	for (const iri of obj.iris) {
 		const ent = formatResource(iri, mel, obj.api, writeonlytoo, ctx);
 		if (ent != null)
-			salida.data.push(ent);
+			data.push(ent);
 	}
-	return salida;
+	return { data };
 }
 
 
@@ -517,6 +512,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			continue;
 		}
 		const cached = cache.get(key, getOptions);
+		telemetry.cacheLookup(qinfo, cached != null);
 		if (cached) {
 			ctx.ents.set(key, cached);
 			continue;
@@ -553,9 +549,6 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 	const types = melext.types.filter(el => writeonlytoo || !el.writeonly);
 	const props = melext.props.filter(el => writeonlytoo || !el.writeonly);
 
-	const resps = [];
-	const respJoins = [];
-	// (también sin IRIs pendientes, para contar las consultas que se ahorra la caché)
 	{
 		// divido en singles y groups (por endpoint)
 		const singles = [];
@@ -589,10 +582,10 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			promesas.push(processExtractors(viewWork, ext, api, qinfo));
 		if (localDelegation)
 			promesas.push(processDelegation(viewWork, melext.source, melext.targets, api, qinfo));
-		resps.push(...await Promise.all(promesas));
+		await Promise.all(promesas);
 
 		// los joins, una vez extraídos tipos y props (pueden usar sus valores como entrada)
-		respJoins.push(...await Promise.all(melext.joins.map(join => extractJoin(work, join, api, qinfo))));
+		await Promise.all(melext.joins.map(join => extractJoin(work, join, api, qinfo)));
 
 		// a la caché sólo los recursos con datos (los vacíos devuelven {iri} sin ocupar la caché),
 		// salvo que la API pida guardarlos también (options.cache.storeEmpty)
@@ -662,18 +655,10 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			}
 		}
 	}
-	const respRetargets = await Promise.all([...retargets.values()]
+	await Promise.all([...retargets.values()]
 		.filter(({ iris: targetIris }) => targetIris.size > 0)
 		.map(({ mel: targetMel, iris: targetIris }) =>
 			extractResources([...targetIris], targetMel, api, qinfo, writeonlytoo, ctx)));
-
-	// consultas hechas y las que habría sin caché
-	const nc = { numberOfQueries: 0, allQueries: 0 };
-	for (const resp of [...resps, ...respJoins, ...respRetargets]) {
-		nc.numberOfQueries += resp.numberOfQueries;
-		nc.allQueries += resp.allQueries;
-	}
-	return nc;
 }
 
 // páginas de IRIs (o de entradas) que se piden en paralelo; el limitador del punto SPARQL
@@ -694,10 +679,6 @@ async function extractSingleElement(work, el, api, qinfo) {
 	// de los recursos de la página)
 	const perSubject = el.limit != null || el.offset != null;
 	const pagina = perSubject ? 1 : getResourcePage(endpoint);
-	const nc = {
-		numberOfQueries: 0,
-		allQueries: Math.ceil(work.allCount / pagina)
-	};
 	const qtpred = queryTemplates.queryTemplates.find(qt => qt.id === "genPredicate");
 	const qtemp = queryTemplates.queryTemplates.find(qt => qt.id === "objects");
 	const baseAux = {
@@ -726,7 +707,6 @@ async function extractSingleElement(work, el, api, qinfo) {
 				if (value != null)
 					objaux[miiri].push(value);
 			}
-			nc.numberOfQueries++;
 			aux.offset = (aux.offset ?? 0) + aux.limit;
 		} while (iterar && datos.results.bindings.length === aux.limit);
 
@@ -737,7 +717,6 @@ async function extractSingleElement(work, el, api, qinfo) {
 			work.get(iri)[el.label] = values;
 		}
 	}));
-	return nc;
 }
 
 
@@ -746,10 +725,6 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 	// todos los elementos del grupo son del mismo endpoint
 	const endpoint = api.endpointsById[allels[0].endpoint];
 	const pagina = getResourcePage(endpoint);
-	const nc = {
-		numberOfQueries: 0,
-		allQueries: Math.ceil(work.allCount / pagina)
-	};
 	const qtpred = queryTemplates.queryTemplates.find(qt => qt.id === "genPredicate");
 	const qtunion = queryTemplates.queryTemplates.find(qt => qt.id === "genUnionItem");
 	const qtemp = queryTemplates.queryTemplates.find(qt => qt.id === "multipredobjs");
@@ -788,7 +763,6 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 				if (value != null)
 					objaux[miiri][pl].push(value);
 			}
-			nc.numberOfQueries++;
 			aux.offset = (aux.offset ?? 0) + aux.limit;
 		} while (datos.results.bindings.length === aux.limit);
 
@@ -802,7 +776,6 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 			}
 		}
 	}));
-	return nc;
 }
 
 
@@ -852,8 +825,8 @@ async function extractJoin(work, el, api, qinfo) {
 			// dic-26: la entrada va tal cual a la consulta SPARQL, así que tiene que ser
 			// un término seguro (<iri>, literal entre comillas o número)
 			if (!util.isSafeSparqlTerm(input, config.maxIriLength)) {
-				logger.warn({ reqId: qinfo.quuid, apiId: qinfo.apiId, join: el.label,
-					info: 'join input discarded: not a valid SPARQL term' });
+				telemetry.log(qinfo).warn({ event: 'data', join: el.label,
+					message: 'join input discarded: not a valid SPARQL term' });
 				continue;
 			}
 			// guardo
@@ -874,11 +847,6 @@ async function extractJoin(work, el, api, qinfo) {
 	// tamaño de la página (con limit u offset, una consulta por entrada, como en extractSingleElement)
 	const pagina = el.limit != null || el.offset != null ? 1 : getResourcePage(endpoint);
 	
-	// inicializo respuesta
-	const nc = {
-		numberOfQueries: 0,
-		allQueries: Math.ceil(inputs.length / pagina)
-	};
 	// (sin entradas no hay nada que pedir)
 	
 	// no tiene sentido hacer esto para endpoints "files"
@@ -946,7 +914,6 @@ async function extractJoin(work, el, api, qinfo) {
 			}
 	
 			// incremento consultas
-			nc.numberOfQueries++;
 			// pongo el offset
 			aux.offset = (aux.offset ?? 0) + aux.limit;		
 		} while (iterar && datos.results.bindings.length === aux.limit);
@@ -967,9 +934,6 @@ async function extractJoin(work, el, api, qinfo) {
 			results = transformValues(transform, results, value => ({ [el.label]: value }), qinfo);
 		work.get(iri)[el.label] = results;
 	}
-
-	// devuelvo objeto con las consultas hechas y las totales sin cacheo
-	return nc;
 }
 
 
@@ -1096,8 +1060,8 @@ async function processCraftsExtractor(work, ext, api, qinfo) {
 			remoteIriOf.set(iri, remoteIri);
 	}
 	if (remoteIriOf.size === 0)
-		return { numberOfQueries: 0, allQueries: 0 };
-	const { resources, numberOfQueries, allQueries } = await composition.fetchResources(
+		return;
+	const resources = await composition.fetchResources(
 		api, ext.source.endpoint, ext.source.element, [...new Set(remoteIriOf.values())], qinfo);
 	const targets = new Set((ext.targets ?? []).map(target => target.label));
 	for (const [iri, remoteIri] of remoteIriOf) {
@@ -1117,14 +1081,13 @@ async function processCraftsExtractor(work, ext, api, qinfo) {
 				ent[out.as ?? out.label] = values;
 		}
 	}
-	return { numberOfQueries, allQueries };
 }
 
 // dic-26 (fase 3): elemento delegado en otro elemento de otra API: su recurso, tal cual
 async function processDelegation(work, source, targets, api, qinfo) {
 	if (work.iris.length === 0)
-		return { numberOfQueries: 0, allQueries: 0 };
-	const { resources, numberOfQueries, allQueries } = await composition.fetchResources(
+		return;
+	const resources = await composition.fetchResources(
 		api, source.endpoint, source.element, work.iris, qinfo);
 	for (const iri of work.iris) {
 		const ent = work.get(iri);
@@ -1132,7 +1095,6 @@ async function processDelegation(work, source, targets, api, qinfo) {
 		if (ent && resource)
 			ent[REMOTE] = targets.length > 0 ? remoteWithTargets(resource, targets) : resource;
 	}
-	return { numberOfQueries, allQueries };
 }
 // IRIs de un target de un elemento delegado en sus datos remotos (ya normalizados)
 function delegatedTargetValues(remote, tgt) {
@@ -1198,7 +1160,7 @@ async function processExtractors(work, ext, api, qinfo) {
 		mapaux.set(iri, objvals);
 	}
 	if (mapaux.size === 0)
-		return { numberOfQueries: 0, allQueries: 0 };
+		return;
 
 	// filas de entrada: los valores de la unión, tipados, y la IRI
 	const joins = ext.source.join;
@@ -1221,7 +1183,7 @@ async function processExtractors(work, ext, api, qinfo) {
 		valueRows.push(`(${row.map(value => { params.push(value); return `$${params.length}`; }).join(", ")})`);
 	}
 	if (valueRows.length === 0)
-		return { numberOfQueries: 0, allQueries: 0 };
+		return;
 
 	const q = util.quoteSqlIdentifier;
 	// las columnas pueden ser rutas a campos de estructuras o listas (p.ej. geometry.coordinates[1] en un GeoJSON)
@@ -1244,9 +1206,7 @@ JOIN ( VALUES
 ${valueRows.join(",\n")}
 ) AS i( ${inputCols} )
 ON ${joinCondition}`;
-	logger.debug({ reqId: qinfo.quuid, apiId: qinfo.apiId, endpoint: ext.source.endpoint, query: sql });
-
-	const rows = await duckdbManager.executeQuery(qinfo.apiId, ext.source.endpoint, sql, { params, alias: ext.source.file });
+	const rows = await duckdbManager.executeQuery(qinfo.apiId, ext.source.endpoint, sql, { params, alias: ext.source.file, qinfo });
 
 	// proceso cada fila
 	for (const row of rows) {
@@ -1337,8 +1297,6 @@ ON ${joinCondition}`;
 			}
 		}
 	}
-		
-	return { numberOfQueries: 1, allQueries: 1 };
 }
 function getNamedGroupNames(regex) {
   const source = regex instanceof RegExp ? regex.source : String(regex);
@@ -1414,11 +1372,11 @@ function namedGroups(re) {
 
 // avisos que se repetirían por cada valor: uno por API y transformación cada hora
 const warned = new LRUCache({ max: 5000, ttl: 60 * 60 * 1000 });
-function warnOnce(key, details) {
+function warnOnce(key, qinfo, details) {
 	if (warned.has(key))
 		return;
 	warned.set(key, true);
-	logger.warn(details);
+	telemetry.log(qinfo).warn({ event: 'data', ...details });
 }
 
 // transforma los valores de una lista; los que dan null (p.ej. un toNumber que no encaja) se quitan
@@ -1441,9 +1399,9 @@ function transformValue(transform, value, context, qinfo = null) {
 			const result = Number(value);
 			if (!Number.isFinite(result)) {
 				// dic-26 (fase 1): un valor raro ya no tumba la petición entera; se descarta con un aviso
-				warnOnce(`${qinfo?.apiId}|${transform.source}|toNumber`, {
-					apiId: qinfo?.apiId, reqId: qinfo?.quuid, source: transform.source, value: String(value).slice(0, 100),
-					info: 'toNumber transform: value discarded (not a number)'
+				warnOnce(`${qinfo?.apiId}|${transform.source}|toNumber`, qinfo, {
+					source: transform.source, value: String(value).slice(0, 100),
+					message: 'toNumber transform: value discarded (not a number)'
 				});
 				return null;
 			}

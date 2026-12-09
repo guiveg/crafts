@@ -2,7 +2,7 @@ const config = require('./config');
 const pLimit = require('p-limit').default;
 const DigestClient = require('digest-fetch').default;
 const mustache = require('mustache');
-const logger = require('./logger'); // para el logging
+const telemetry = require('./telemetry');
 const secretStore = require('./secretStore');
 const netGuard = require('./netGuard');
 const { RAW_MUSTACHE } = require('./util');
@@ -48,7 +48,7 @@ function getLimiter(apiId, endpoint) {
 function updateConcurrency(uri, entry) {
 	const conc = Math.max(...entry.users.values());
 	if (entry.limit.concurrency !== conc) {
-		logger.info(`Limiter for ${uri}: concurrency ${conc}`);
+		telemetry.log().info(`Limiter for ${uri}: concurrency ${conc}`, { event: 'sparql' });
 		entry.limit.concurrency = conc;
 	}
 }
@@ -68,16 +68,15 @@ function removeLimiters(apiId) {
 	}
 }
 
+// dic-26: cada consulta se cuenta y se mide en la telemetría de la petición (sin la espera en la cola)
 async function queryEndpoint(endpoint, querytemp, pars, define, qinfo) {
 	const limit = getLimiter(qinfo.apiId, endpoint);
-	logger.debug(
-		`[${qinfo.apiId}/${endpoint.id}] ` +
-		`${limit.activeCount}/${limit.concurrency} active, ` +
-		`${limit.pendingCount} queued`
-	);
-	return limit(async () => {
-		return sendQuery(endpoint, querytemp, pars, define, qinfo);
-	});
+	if (limit.pendingCount > 0)
+		telemetry.log(qinfo).debug({ event: 'sparql', endpoint: endpoint.id, active: limit.activeCount,
+			concurrency: limit.concurrency, queued: limit.pendingCount, message: 'queued query' });
+	const detail = { endpoint: endpoint.id };
+	return limit(() => telemetry.measure(qinfo, 'sparql', detail,
+		() => sendQuery(endpoint, querytemp, pars, define, qinfo, detail)));
 }
 
 
@@ -155,7 +154,8 @@ async function doFetch(endpoint, url, options) {
 	throw error;
 }
 
-async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
+async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) {
+	const log = telemetry.log(qinfo);
 	// preparo consulta
 	// dic-26: sin escapado HTML; los parámetros llegan validados y escapados para SPARQL
 	// con pars null, la consulta ya viene hecha (plantillas de las APIs, ver queryTemplate.js)
@@ -165,6 +165,7 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
 	// oct-26: si hay define en la plantilla, lo incluyo al principio de la consulta
 	if (define != null)
 		query = `${define}\n${query}`;
+	detail.query = query; // para el aviso de consulta lenta
 
 	// preparo URL de la consulta
 	const pdata = {};
@@ -199,14 +200,8 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
 			response = await doFetch(endpoint, url, options);
 		} catch (err) {
 			// guardia de red, timeout o error de conexión: no se reintenta
-			logger.warn({
-				reqId: qinfo.quuid,
-				apiId: qinfo.apiId,
-				endpoint: endpoint.id,
-				query,
-				error: err.message,
-				info: 'query failed before getting a response'
-			});
+			log.warn({ event: 'sparql', endpoint: endpoint.id, query, error: err.message,
+				message: 'query failed before getting a response' });
 			if (err instanceof netGuard.BlockedDestinationError || err.cause instanceof netGuard.BlockedDestinationError) {
 				const error = new Error(`Endpoint "${endpoint.id}" is not allowed: ${(err.cause ?? err).message}`);
 				error.code = 403;
@@ -222,25 +217,7 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
 		const elapsed = Date.now() - start;
 
 		if (response.ok) {
-			logger.debug({
-				reqId: qinfo.quuid,
-				apiId: qinfo.apiId,
-				endpoint: endpoint.id,
-				query,
-				attempt,
-				elapsed,
-				result: 'success'
-			});
-			if (elapsed > 5000) {
-				logger.warn({
-					reqId: qinfo.quuid,
-					apiId: qinfo.apiId,
-					endpoint: endpoint.id,
-					query,
-					elapsed,
-					info: 'slow query'
-				});
-			}
+			log.debug({ event: 'sparql', endpoint: endpoint.id, query, attempt, ms: elapsed });
 			const json = await response.json();
 			json.query = query;
 			return json;
@@ -251,29 +228,16 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo) {
 			const retryAfter = response.headers.get('retry-after');
 			const delay = getRetryDelay(retryAfter, attempt);
 			await response.body?.cancel();
-			logger.warn({
-				reqId: qinfo.quuid,
-				apiId: qinfo.apiId,
-				endpoint: endpoint.id,
-				status: response.status,
-				attempt,
-				delay,
-				info: `Retrying after HTTP ${response.status}`
-			});
+			log.warn({ event: 'sparql', endpoint: endpoint.id, status: response.status, attempt, delay,
+				message: `retrying after HTTP ${response.status}` });
 			await sleep(delay);
 			continue;
 		}
 
 		// cualquier otro error (la consulta va al log, no al mensaje que llega al cliente)
 		await response.body?.cancel();
-		logger.warn({
-			reqId: qinfo.quuid,
-			apiId: qinfo.apiId,
-			endpoint: endpoint.id,
-			status: response.status,
-			query,
-			info: 'HTTP error from endpoint'
-		});
+		log.warn({ event: 'sparql', endpoint: endpoint.id, status: response.status, query,
+			message: 'HTTP error from endpoint' });
 		const error = new Error(`HTTP error from endpoint "${endpoint.id}" of API "${qinfo.apiId}" (code ${response.status})`);
 		error.code = response.status;
 		error.upstream = true; // error del servidor remoto, no de CRAFTS

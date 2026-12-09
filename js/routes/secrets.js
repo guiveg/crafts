@@ -88,7 +88,7 @@ router.put('/users/:login/secrets/:name', requireSelfOrRoot, route('Secret error
 		await apiRegistry.deploy(apiRegistry.create(api.config, false, api.owner));
 	}
 	const created = existing == null;
-	logger.info(`Secret "${login}/${name}" has been ${created ? 'created' : 'updated'}`);
+	logger.info(`Secret "${login}/${name}" has been ${created ? 'created' : 'updated'}`, { event: 'secrets' });
 	res.status(created ? 201 : 200).json({ status: created ? 201 : 200, message: `Secret "${login}/${name}" has been ${created ? 'created' : 'updated'}` });
 }));
 
@@ -101,7 +101,7 @@ router.delete('/users/:login/secrets/:name', requireSelfOrRoot, route('Secret de
 		throw new HttpError(409, `Secret "${login}/${name}" is used by: ${users.join(', ')}`);
 	secretStore.remove(login, name);
 	await secretStore.save();
-	logger.info(`Secret "${login}/${name}" has been deleted`);
+	logger.info(`Secret "${login}/${name}" has been deleted`, { event: 'secrets' });
 	res.json({ status: 200, message: `Secret "${login}/${name}" has been deleted` });
 }));
 

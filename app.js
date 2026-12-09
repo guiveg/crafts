@@ -9,7 +9,7 @@ const express = require('express');
 const bodyParser = require('body-parser');
 const swaggerUi = require('swagger-ui-express');
 const openApiValidator = require('express-openapi-validator');
-const { v4: uuidv4 } = require('uuid');
+const analytics = require('./js/http/analytics');
 const cors = require('cors');
 const compression = require('compression');
 const onHeaders = require('on-headers');
@@ -159,12 +159,6 @@ function createApp() {
 		}
 	}));
 
-	// identificador de petición para trazar las consultas en el log
-	app.use((req, res, next) => {
-		req.quuid = uuidv4();
-		next();
-	});
-
 	// rutas por área
 	// (dic-26: los secretos antes que los usuarios, para que /users/{login}/secrets no se tome por
 	// /users/{login}/{actKey})
@@ -186,7 +180,7 @@ function createApp() {
 		const status = err.status || 500;
 		let message;
 		if (status >= 500) {
-			logger.error({ reqId: req.quuid, url: req.originalUrl, error: err.message, stack: err.stack });
+			logger.error('Unhandled error', { event: 'error', reqId: req.quuid, url: req.originalUrl, error: err.message, stack: err.stack });
 			message = 'Internal Server Error' + (req.quuid ? ` (reference ${req.quuid})` : '');
 		}
 		else
@@ -200,7 +194,7 @@ function createApp() {
 
 function startServer(app) {
 	server = http.createServer({ maxHeaderSize: config.maxHeaderSize }, app).listen(config.port, () => {
-		logger.info('CRAFTS server started on port ' + config.port);
+		logger.info('CRAFTS server started on port ' + config.port, { event: 'startup' });
 	});
 }
 
@@ -224,15 +218,17 @@ async function shutdown(signal) {
 	if (shuttingDown)
 		return;
 	shuttingDown = true;
-	logger.info(`${signal} received. Shutting down CRAFTS...`);
+	logger.info(`${signal} received. Shutting down CRAFTS...`, { event: 'shutdown' });
 	try {
 		// primero dejo de aceptar conexiones y espero a las peticiones en curso;
 		// después cierro las instancias DuckDB
 		await closeServer();
 		await duckdbManager.closeAll();
-		logger.info('CRAFTS stopped');
+		// las analíticas pendientes
+		await analytics.flush();
+		logger.info('CRAFTS stopped', { event: 'shutdown' });
 	} catch (error) {
-		logger.error({ error: error.message, stack: error.stack, info: 'Error while shutting down CRAFTS' });
+		logger.error('Error while shutting down CRAFTS', { event: 'shutdown', error: error.message, stack: error.stack });
 		process.exitCode = 1;
 	}
 }
@@ -241,6 +237,6 @@ process.once('SIGTERM', () => void shutdown('SIGTERM'));
 process.once('SIGINT', () => void shutdown('SIGINT'));
 
 start().catch(error => {
-	logger.error({ error: error.message, stack: error.stack, info: 'Could not start CRAFTS' });
+	logger.error('Could not start CRAFTS', { event: 'startup', error: error.message, stack: error.stack });
 	process.exitCode = 1;
 });

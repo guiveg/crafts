@@ -35,7 +35,7 @@ function sendError(req, res, error, prefix) {
 		body.code = error.code;
 	// dic-26 (fase 3): los errores de composición (otra API, cadenas demasiado largas) se explican
 	if (status >= 500 && status !== 502 && status !== 504 && !(error instanceof HttpError) && error?.name !== 'CompositionError') {
-		logger.error({ reqId: req.quuid, apiId: req.params?.apiId, error: error?.message, stack: error?.stack });
+		logger.error('Internal error', { event: 'error', reqId: req.quuid, apiId: req.params?.apiId, error: error?.message, stack: error?.stack });
 		body.message = `${prefix ?? 'Error'}: internal error (reference ${req.quuid})`;
 	}
 	else if (error instanceof HttpError || prefix == null)
@@ -53,8 +53,7 @@ function route(prefix, handler) {
 			await handler(req, res, next);
 		} catch (error) {
 			if (res.headersSent) {
-				logger.error({ reqId: req.quuid, error: error?.message, stack: error?.stack,
-					info: 'error after the response was sent' });
+				logger.error('error after the response was sent', { event: 'error', reqId: req.quuid, error: error?.message, stack: error?.stack });
 				return;
 			}
 			sendError(req, res, error, prefix);
