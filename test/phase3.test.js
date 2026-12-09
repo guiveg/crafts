@@ -244,3 +244,112 @@ describe('composición con APIs de otro servidor (endpoint "crafts" con baseURL)
 		assert.match(r.data.message, /Too many nested API calls/);
 	});
 });
+
+// dic-26: targets de un elemento delegado: etiquetas de la otra API (o campos de sus containers)
+// cuyas IRIs se embeben con un elemento de esta API
+describe('targets en elementos delegados', () => {
+	const catalogoApi = () => ({ schemaVersion: 3, apiId: 'tcat', versionCode: 1,
+		endpoints: [{ id: 'f', type: 'files', files: [
+			{ alias: 'provincias', format: 'csv', columns: { id: 'VARCHAR', name: 'VARCHAR' }, primaryKey: ['id'] },
+			{ alias: 'especies', format: 'csv', columns: { id: 'VARCHAR', name: 'VARCHAR' }, primaryKey: ['id'] }] }],
+		model: [
+			{ id: 'Province', notest: true, extractors: [{ match: { iriRegex: '^http://ex\\.org/prov/(?<id>\\d+)$' },
+				source: { endpoint: 'f', file: 'provincias', join: [{ input: 'id', column: 'id' }] },
+				labels: ['name'], output: [{ column: 'name', label: 'name' }] }] },
+			{ id: 'Species', notest: true, extractors: [{ match: { iriRegex: '^http://ex\\.org/sp/(?<id>\\d+)$' },
+				source: { endpoint: 'f', file: 'especies', join: [{ input: 'id', column: 'id' }] },
+				labels: ['name'], output: [{ column: 'name', label: 'name' }] }] }],
+		queryTemplates: [] });
+	// parcelas con su provincia (embebida aquí con un elemento delegado en tcat) y sus especies (container)
+	const parcelasApi = () => ({ schemaVersion: 3, apiId: 'tpl', versionCode: 1,
+		endpoints: [{ id: 'f', type: 'files', files: [
+			{ alias: 'parcelas', format: 'csv', columns: { id: 'VARCHAR', area: 'DOUBLE', prov: 'VARCHAR' }, primaryKey: ['id'] },
+			{ alias: 'pe', format: 'csv', columns: { plot: 'VARCHAR', sp: 'VARCHAR', cover: 'INTEGER' } }] },
+			{ id: 'c', type: 'crafts', api: 'tcat' }],
+		model: [
+			{ id: 'Plot', notest: true, extractors: [
+				{ match: { iriRegex: '^http://ex\\.org/pl/(?<id>[a-z]+)$' },
+					source: { endpoint: 'f', file: 'parcelas', join: [{ input: 'id', column: 'id' }] },
+					labels: ['area', 'province'], output: [{ column: 'area', label: 'area', datatype: 'xsd:decimal' }, { column: 'prov', label: 'province', datatype: 'iri' }],
+					targets: [{ label: 'province', targetId: 'Prov', embed: true }] },
+				{ match: { iriRegex: '^http://ex\\.org/pl/(?<id>[a-z]+)$' },
+					source: { endpoint: 'f', file: 'pe', join: [{ input: 'id', column: 'plot' }] }, container: 'species',
+					labels: ['sp', 'cover'], output: [{ column: 'sp', label: 'sp', datatype: 'iri' }, { column: 'cover', label: 'cover', datatype: 'xsd:integer' }] }] },
+			{ id: 'Prov', source: { endpoint: 'c', element: 'Province' } }],
+		queryTemplates: [] });
+	const usoApi = () => ({ schemaVersion: 3, apiId: 'tuso', versionCode: 1,
+		endpoints: [{ id: 'p', type: 'crafts', api: 'tpl' }, { id: 'c', type: 'crafts', api: 'tcat' }],
+		model: [
+			{ id: 'Parcela', source: { endpoint: 'p', element: 'Plot' }, targets: [
+				{ label: 'province', targetId: 'Provincia', embed: true },
+				{ container: 'species', label: 'sp', targetId: 'Especie', embed: true }] },
+			{ id: 'ParcelaIris', source: { endpoint: 'p', element: 'Plot' }, targets: [{ label: 'province', targetId: 'Provincia' }] },
+			{ id: 'Provincia', extractors: [{ source: { endpoint: 'c', element: 'Province' }, output: [{ label: 'name', as: 'nombre' }] }] },
+			{ id: 'Especie', extractors: [{ source: { endpoint: 'c', element: 'Species' }, output: [{ label: 'name', as: 'nombre' }] }] }],
+		queryTemplates: [] });
+	const P = 'http://ex.org/prov/', S = 'http://ex.org/sp/';
+
+	before(async () => {
+		for (const conf of [catalogoApi(), parcelasApi()]) {
+			const r = await put(`/apis/${conf.apiId}`, conf);
+			assert.equal(r.status, 201, JSON.stringify(r.data));
+		}
+		assert.equal((await upload('tcat', 'provincias', 'id,name\n47,Valladolid\n5,Ávila\n')).status, 201);
+		assert.equal((await upload('tcat', 'especies', 'id,name\n21,Pinus sylvestris\n45,Quercus ilex\n')).status, 201);
+		assert.equal((await upload('tpl', 'parcelas', `id,area,prov\na,2.5,${P}47\nb,10,${P}5\nc,1,\n`)).status, 201);
+		assert.equal((await upload('tpl', 'pe', `plot,sp,cover\na,${S}21,40\na,${S}45,20\nb,${S}45,70\n`)).status, 201);
+		const r = await put('/apis/tuso', usoApi());
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+	});
+
+	test('las IRIs de una etiqueta y de un campo de un container se embeben con elementos de esta API', async () => {
+		// en tpl la provincia ya va embebida (con su elemento Prov)
+		const orig = await get('/apis/tpl/resource?' + qs({ id: 'Plot', iri: 'http://ex.org/pl/a' }));
+		assert.deepEqual(orig.data.province, { iri: `${P}47`, name: 'Valladolid' });
+		const r = await get('/apis/tuso/resources?' + qs([['id', 'Parcela'], ['iris', 'http://ex.org/pl/a'], ['iris', 'http://ex.org/pl/b'], ['iris', 'http://ex.org/pl/c']]));
+		assert.equal(r.status, 200, JSON.stringify(r.data));
+		assert.deepEqual(r.data, [
+			{ iri: 'http://ex.org/pl/a', area: 2.5, province: { iri: `${P}47`, nombre: 'Valladolid' }, species: [
+				{ sp: { iri: `${S}21`, nombre: 'Pinus sylvestris' }, cover: 40 },
+				{ sp: { iri: `${S}45`, nombre: 'Quercus ilex' }, cover: 20 }] },
+			// una sola fila: el container colapsa en un objeto, como en tpl
+			{ iri: 'http://ex.org/pl/b', area: 10, province: { iri: `${P}5`, nombre: 'Ávila' }, species: { sp: { iri: `${S}45`, nombre: 'Quercus ilex' }, cover: 70 } },
+			{ iri: 'http://ex.org/pl/c', area: 1 }
+		]);
+		// igual desde la caché
+		const again = await get('/apis/tuso/resources?' + qs([['id', 'Parcela'], ['iris', 'http://ex.org/pl/a'], ['iris', 'http://ex.org/pl/b'], ['iris', 'http://ex.org/pl/c']]));
+		assert.deepEqual(again.data, r.data);
+	});
+
+	test('sin "embed", la etiqueta guarda las IRIs (también la de un recurso que la otra API embebe)', async () => {
+		const r = await get('/apis/tuso/resource?' + qs({ id: 'ParcelaIris', iri: 'http://ex.org/pl/a' }));
+		assert.equal(r.status, 200, JSON.stringify(r.data));
+		assert.equal(r.data.province, `${P}47`);
+		// el resto, tal cual
+		assert.deepEqual(r.data.species[0], { sp: `${S}21`, cover: 40 });
+	});
+
+	test('los targets salen en la OpenAPI de la API', async () => {
+		const spec = await get('/apis/tuso/openapi.json');
+		const props = spec.data.components.schemas.Parcela.properties;
+		assert.match(props.province.description, /Resources of Provincia \(embedded\)/);
+		assert.match(props.species.properties.sp.description, /Resources of Especie/);
+	});
+
+	test('al publicar se comprueban los targets', async () => {
+		const bad = async (change, pattern) => {
+			const conf = usoApi();
+			change(conf);
+			const r = await put('/apis/tuso', conf);
+			assert.equal(r.status, 400, JSON.stringify(r.data));
+			assert.match(r.data.message, pattern);
+		};
+		await bad(c => { c.model[2].targets = [{ label: 'nombre', targetId: 'Especie' }]; }, /only for a delegated element/);
+		await bad(c => { c.model[0].targets[0].label = 'provincia'; }, /"provincia" is not a label of Plot in the API "tpl"/);
+		await bad(c => { c.model[0].targets[1].container = 'especies'; }, /"especies" is not a container of Plot/);
+		await bad(c => { c.model[0].targets[1].label = 'especie'; }, /"especie" is not a label of the container "species"/);
+		await bad(c => { c.model[0].targets[0].targetId = 'Region'; }, /"Region" does not exist in the model/);
+		await bad(c => { c.model[0].targets.push({ label: 'province', targetId: 'Especie' }); }, /"province" is repeated/);
+		await bad(c => { c.model[0].targets[0].targetId = 'Parcela'; }, /Cycle in the model/);
+	});
+});

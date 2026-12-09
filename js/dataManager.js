@@ -347,6 +347,33 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 		}
 	}
 
+	// dic-26 (fase 3): targets de un elemento delegado (IRIs en los datos remotos)
+	for (const tgt of melext.targets) {
+		if (tgt.container == null) {
+			if (Array.isArray(obj[tgt.label])) {
+				if (obj[tgt.label].length > 0)
+					obj[tgt.label] = formatValues(obj[tgt.label], tgt);
+				else
+					delete obj[tgt.label];
+			}
+			continue;
+		}
+		if (obj[tgt.container] == null)
+			continue;
+		const embedOne = value => {
+			if (!tgt.embed || typeof value !== "string")
+				return value;
+			return formatResource(value, api.modelById[tgt.targetId], api, writeonlytoo, ctx) ?? { iri: value };
+		};
+		const rows = Array.isArray(obj[tgt.container]) ? obj[tgt.container] : [obj[tgt.container]];
+		obj[tgt.container] = collapseIfNeeded(rows.map(row => {
+			if (row == null || typeof row !== "object" || row[tgt.label] == null)
+				return row;
+			const value = row[tgt.label];
+			return { ...row, [tgt.label]: Array.isArray(value) ? value.map(embedOne) : embedOne(value) };
+		}));
+	}
+
 	return obj;
 }
 
@@ -460,7 +487,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 		for (const ext of melext.extractors)
 			promesas.push(processExtractors(work, ext, api, qinfo));
 		if (melext.source != null)
-			promesas.push(processDelegation(work, melext.source, api, qinfo));
+			promesas.push(processDelegation(work, melext.source, melext.targets, api, qinfo));
 		resps.push(...await Promise.all(promesas));
 
 		// los joins, una vez extraídos tipos y props (pueden usar sus valores como entrada)
@@ -499,6 +526,21 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 	for (const ext of melext.extractors) {
 		for (const el of ext.targets ?? [])
 			addCandel(el, ext.container);
+	}
+	// dic-26 (fase 3): targets de un elemento delegado (sus valores están en los datos remotos)
+	for (const el of melext.targets) {
+		if (el.targetId == null || !el.embed)
+			continue;
+		let target = retargets.get(el.targetId);
+		if (!target) {
+			target = { mel: api.modelById[el.targetId], iris: new Set() };
+			retargets.set(el.targetId, target);
+		}
+		for (const iri of iris) {
+			const remote = ctx.ents.get(resourceKey(api, mel.id, iri))?.[REMOTE];
+			for (const value of delegatedTargetValues(remote, el))
+				target.iris.add(value);
+		}
 	}
 	if (candels.length > 0) {
 		for (const iri of iris) {
@@ -978,7 +1020,7 @@ async function processCraftsExtractor(work, ext, api, qinfo) {
 }
 
 // dic-26 (fase 3): elemento delegado en otro elemento de otra API: su recurso, tal cual
-async function processDelegation(work, source, api, qinfo) {
+async function processDelegation(work, source, targets, api, qinfo) {
 	if (work.iris.length === 0)
 		return { numberOfQueries: 0, allQueries: 0 };
 	const { resources, numberOfQueries, allQueries } = await composition.fetchResources(
@@ -987,9 +1029,49 @@ async function processDelegation(work, source, api, qinfo) {
 		const ent = work.get(iri);
 		const resource = resources.get(iri);
 		if (ent && resource)
-			ent[REMOTE] = resource;
+			ent[REMOTE] = targets.length > 0 ? remoteWithTargets(resource, targets) : resource;
 	}
 	return { numberOfQueries, allQueries };
+}
+// IRIs de un target de un elemento delegado en sus datos remotos (ya normalizados)
+function delegatedTargetValues(remote, tgt) {
+	if (remote == null)
+		return [];
+	const flat = value => value == null ? [] : Array.isArray(value) ? value : [value];
+	if (tgt.container == null)
+		return flat(remote[tgt.label]).filter(value => typeof value === "string");
+	return flat(remote[tgt.container])
+		.flatMap(row => row != null && typeof row === "object" ? flat(row[tgt.label]) : [])
+		.filter(value => typeof value === "string");
+}
+// dic-26 (fase 3): en las etiquetas de los targets de un elemento delegado se guardan IRIs
+// (de un recurso que la otra API ya embebe, su iri): un array en una etiqueta y, en las filas
+// de un container, un valor o un array como venga
+function remoteWithTargets(resource, targets) {
+	const toIri = value => value != null && typeof value === "object" ? value.iri : value;
+	const iriOf = value => {
+		const iri = toIri(value);
+		return typeof iri === "string" && util.isValidIri(iri, config.maxIriLength) ? iri : null;
+	};
+	const iris = value => (Array.isArray(value) ? value : [value]).map(iriOf).filter(iri => iri != null);
+	const out = { ...resource };
+	for (const tgt of targets) {
+		if (tgt.container == null) {
+			if (out[tgt.label] != null)
+				out[tgt.label] = iris(out[tgt.label]);
+			continue;
+		}
+		if (out[tgt.container] == null)
+			continue;
+		const rows = Array.isArray(out[tgt.container]) ? out[tgt.container] : [out[tgt.container]];
+		out[tgt.container] = rows.map(row => {
+			if (row == null || typeof row !== "object" || row[tgt.label] == null)
+				return row;
+			const value = Array.isArray(row[tgt.label]) ? iris(row[tgt.label]) : iriOf(row[tgt.label]);
+			return { ...row, [tgt.label]: value };
+		});
+	}
+	return out;
 }
 
 async function processExtractors(work, ext, api, qinfo) {
@@ -1308,7 +1390,8 @@ function computeExtendedMel(api, mel) {
         props: [],
         types: [],
         extractors: [],
-        joins: []
+        joins: [],
+        targets: []
     };
 
     const visited = new Set();
@@ -1326,6 +1409,7 @@ function computeExtendedMel(api, mel) {
         melext.types.push(...(melev.types || []));
         melext.extractors.push(...(melev.extractors || []));
         melext.joins.push(...(melev.joins || []));
+        melext.targets.push(...(melev.targets || []));
         // dic-26 (fase 3): el elemento delegado más cercano en la herencia
         melext.source ??= melev.source;
 
