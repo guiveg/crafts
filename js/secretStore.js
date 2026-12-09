@@ -49,11 +49,11 @@ async function load() {
 			secrets[keyOf('root', name)] = secret;
 			legacy.names.add(name);
 		}
-		logger.info(`Secrets loaded (${keys.length}, previous format: they will be migrated)`);
+		logger.info(`Secrets loaded (${keys.length}, previous format: they will be migrated)`, { event: 'secrets' });
 		return;
 	}
 	secrets = data;
-	logger.info(`Secrets loaded (${keys.length})`);
+	logger.info(`Secrets loaded (${keys.length})`, { event: 'secrets' });
 }
 async function save() {
 	await util.saveFile(secretsFilePath, secrets);
@@ -75,10 +75,10 @@ async function finishLegacyMigration() {
 	for (const name of legacy.names) {
 		const secret = secrets[keyOf('root', name)];
 		if (secret.urls.length === 0)
-			logger.warn(`Secret "${name}" migrated without urls: no API uses it, so it cannot be used until its urls are set (PUT /users/root/secrets/${name})`);
+			logger.warn(`Secret "${name}" migrated without urls: no API uses it, so it cannot be used until its urls are set (PUT /users/root/secrets/${name})`, { event: 'secrets' });
 	}
 	await save();
-	logger.warn(`Secrets migrated to owners and destinations (${legacy.names.size}); previous file kept as ${secretsFilePath}.v1.bak`);
+	logger.warn(`Secrets migrated to owners and destinations (${legacy.names.size}); previous file kept as ${secretsFilePath}.v1.bak`, { event: 'secrets' });
 	legacy = null;
 }
 

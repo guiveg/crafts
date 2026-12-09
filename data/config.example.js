@@ -113,12 +113,17 @@ const config = {
     	 	max: 100000
     	 }
        }
-	}
- 	
- 	// google analytics (optional, uncomment to enable)
- 	//, gaMeasurementId: "YOURID",
- 	//gaApiSecret: "YOURSECRET",
- 	//gaURLbase: "https://www.google-analytics.com/mp/collect"
+	},
+
+	// calls to a source (SPARQL query, query on files, call to an API of another server) that take
+	// longer than this go to the log as warnings (event "slow")
+	slowCallMs: 5000
+
+	// Google Analytics 4 (optional, uncomment to enable): one "api_call" event per request, sent in
+	// batches (Measurement Protocol); see README for the parameters to register in GA4
+	//, gaMeasurementId: "G-XXXXXXXXXX",
+	//gaApiSecret: "YOURSECRET",
+	//gaURLbase: "https://www.google-analytics.com/mp/collect"
 }
 
 module.exports = config

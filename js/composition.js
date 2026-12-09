@@ -21,7 +21,8 @@ const MAX_DEPTH = 3;
 const DEFAULT_RESOURCE_PAGE = 100;
 const DEFAULT_REMOTE_PAGE = 50; // IRIs por petición a una API remota (la URL lleva todas)
 const DEFAULT_REMOTE_CONCURRENCY = 4;
-const DEPTH_HEADER = 'X-Crafts-Depth';
+const telemetry = require('./telemetry');
+const { DEPTH_HEADER } = telemetry;
 const USER_AGENT = `CRAFTS/${version} (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)`;
 
 // carga diferida: apiRegistry y dataManager dependen de este módulo
@@ -104,7 +105,24 @@ function remoteUrl(endpoint, path, params) {
 	return url.toString();
 }
 // GET a una API remota: JSON de la respuesta o CompositionError (502) con su mensaje
+// dic-26: cada llamada se cuenta y se mide en la telemetría de la petición (sin la espera en la cola)
 async function remoteGet(endpoint, url, qinfo) {
+	const detail = { endpoint: endpoint.id, url: logUrl(url) };
+	const log = telemetry.log(qinfo);
+	try {
+		const body = await sendRemote(endpoint, url, qinfo, detail);
+		log.debug({ event: 'remote', ...detail });
+		return body;
+	} catch (err) {
+		log.warn({ event: 'remote', ...detail, error: err.message });
+		throw err;
+	}
+}
+// URL para el registro: sin la consulta si es larga (listas de IRIs)
+function logUrl(url) {
+	return url.length > 300 ? `${url.slice(0, 300)}…` : url;
+}
+async function sendRemote(endpoint, url, qinfo, detail) {
 	const headers = { 'Accept': 'application/json', 'User-Agent': USER_AGENT, [DEPTH_HEADER]: String((qinfo.depth ?? 0) + 1) };
 	const auth = endpoint.authInfo;
 	// dic-26: las credenciales sólo van a las URLs de su secreto
@@ -120,9 +138,10 @@ async function remoteGet(endpoint, url, qinfo) {
 	}
 	let response;
 	try {
-		response = await remoteLimit(endpoint)(() => auth != null && auth.type !== 'bearer'
-			? new DigestClient(auth.user, auth.password, { basic: auth.type === 'basic' }).fetch(url, options)
-			: fetch(url, options));
+		response = await remoteLimit(endpoint)(() => telemetry.measure(qinfo, 'remote', detail, () =>
+			auth != null && auth.type !== 'bearer'
+				? new DigestClient(auth.user, auth.password, { basic: auth.type === 'basic' }).fetch(url, options)
+				: fetch(url, options)));
 	} catch (err) {
 		const blocked = err instanceof netGuard.BlockedDestinationError || err.cause instanceof netGuard.BlockedDestinationError;
 		throw new CompositionError(blocked
@@ -181,7 +200,8 @@ function nestedInfo(qinfo, target) {
 	const depth = (qinfo.depth ?? 0) + 1;
 	if (depth > MAX_DEPTH)
 		throw new CompositionError(`Too many nested API calls (at most ${MAX_DEPTH})`, 508);
-	return { ...qinfo, apiId: target.config.apiId, depth };
+	// (comparte los contadores de la petición; el registro lleva el apiId de la otra API)
+	return { ...qinfo, apiId: target.config.apiId, depth, log: undefined };
 }
 
 // recursos de un elemento de otra API, por lotes: Map iri -> recurso (con el formato de esa API)
@@ -195,19 +215,18 @@ async function fetchResources(api, endpointId, elementId, iris, qinfo) {
 	const size = endpoint.resourcePage ?? DEFAULT_RESOURCE_PAGE;
 	const subinfo = nestedInfo(qinfo, target);
 	const resources = new Map();
-	const counts = { numberOfQueries: 0, allQueries: 0 };
 	const batches = [];
 	for (let i = 0; i < valid.length; i += size)
 		batches.push(valid.slice(i, i + size));
-	const results = await Promise.all(batches.map(batch =>
-		dataManager().getData({ api: target, id: elementId, iris: batch }, subinfo)));
+	const results = await Promise.all(batches.map(batch => {
+		telemetry.countLocal(qinfo);
+		return dataManager().getData({ api: target, id: elementId, iris: batch }, subinfo);
+	}));
 	for (const result of results) {
-		counts.numberOfQueries += result.numberOfQueries;
-		counts.allQueries += result.allQueries;
 		for (const resource of result.data)
 			resources.set(resource.iri, resource);
 	}
-	return { resources, ...counts };
+	return resources;
 }
 
 async function fetchRemoteResources(endpoint, elementId, iris, qinfo) {
@@ -226,7 +245,7 @@ async function fetchRemoteResources(endpoint, elementId, iris, qinfo) {
 			if (resource?.iri != null)
 				resources.set(resource.iri, resource);
 	}
-	return { resources, numberOfQueries: batches.length, allQueries: batches.length };
+	return resources;
 }
 
 // filas de una plantilla de otra API (formato de resultados SPARQL en JSON)
@@ -246,6 +265,7 @@ async function runQuery(api, endpointId, queryId, args, qinfo) {
 	} catch (err) {
 		throw new CompositionError(`Call to "${endpoint.api}/${queryId}": ${err.message}`, 400);
 	}
+	telemetry.countLocal(qinfo);
 	const answer = await dataManager().answerQuery(target, qtemp, values, nestedInfo(qinfo, target));
 	if (answer == null)
 		throw new CompositionError(`The query "${endpoint.api}/${queryId}" returned no data`);
@@ -290,15 +310,9 @@ async function answerCalls(api, qtemp, values, qinfo, remoteCall = null) {
 	};
 }
 
-// profundidad que trae una petición de otro CRAFTS (cabecera X-Crafts-Depth)
-function depthOf(req) {
-	const depth = Number.parseInt(req.get?.(DEPTH_HEADER) ?? '', 10);
-	return Number.isInteger(depth) && depth > 0 && depth <= 100 ? depth : 0;
-}
 
 module.exports = {
 	MAX_DEPTH,
-	depthOf,
 	remoteConfig,
 	CompositionError,
 	ARG_SLOT,

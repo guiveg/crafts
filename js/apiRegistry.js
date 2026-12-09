@@ -48,13 +48,12 @@ async function loadAll() {
 					await storeMigratedSecrets(migration, login);
 					await util.saveFile(await backupPath(path, migration.fromVersion), apiConfig);
 					await util.saveFile(path, migration.config);
-					logger.warn({ apiId, notes: migration.notes,
-						info: `API configuration migrated to schema ${configMigrator.CURRENT_VERSION}; previous version kept as backup` });
+					logger.warn(`API configuration migrated to schema ${configMigrator.CURRENT_VERSION}; previous version kept as backup`, { event: 'api', apiId, notes: migration.notes });
 					apiConfig = migration.config;
 				}
 				loaded.push({ apiId, login, apiConfig });
 			} catch (err) {
-				logger.error('The initialization of the API "' + apiId + '" has failed: ' + err.message);
+				logger.error('The initialization of the API "' + apiId + '" has failed: ' + err.message, { event: 'api' });
 			}
 		}
 	}
@@ -72,10 +71,10 @@ async function loadAll() {
 			// no se vuelve a validar el modelo: se validó al publicarlo
 			await deploy(create(apiConfig, false, login));
 		} catch (err) {
-			logger.error('The initialization of the API "' + apiId + '" has failed: ' + err.message);
+			logger.error('The initialization of the API "' + apiId + '" has failed: ' + err.message, { event: 'api' });
 		}
 	}
-	logger.info('The initialization of the APIs has finished');
+	logger.info('The initialization of the APIs has finished', { event: 'api' });
 }
 
 // endpoints de una configuración que usan un secreto: { ep, where, auth, url }, con la URL a la que
@@ -176,7 +175,7 @@ function create(apiConf, test, owner) {
 			return;
 		const { secret, error } = checkSecret({ auth, url, where: `endpoint "${runtimeEp.id}"` }, owner);
 		if (error != null)
-			logger.error({ apiId: apiConfig.apiId, endpoint: runtimeEp.id, info: error });
+			logger.error('Endpoint initialization failed', { event: 'api', apiId: apiConfig.apiId, endpoint: runtimeEp.id, error: error?.message ?? String(error) });
 		else
 			Object.defineProperty(runtimeEp, 'authInfo', { value: secretStore.credentials(secret) });
 	};
@@ -223,7 +222,7 @@ async function save(apiconf, owner) {
 	} catch (err) {
 		throw new Error(`Error saving the API file: ${err.message}`);
 	}
-	logger.info(`API "${apiconf.apiId}" has been saved`);
+	logger.info(`API "${apiconf.apiId}" has been saved`, { event: 'api' });
 }
 
 // DESPLIEGUE
@@ -245,7 +244,7 @@ async function deploy(api) {
 	for (const ep of changes.added)
 		await duckdbManager.initializeEndpoint(apiId, ep.id, limits, { dataset: ep.dataset, owner: api.owner });
 	apis[apiId] = api;
-	logger.info(`API "${apiId}" has been deployed`);
+	logger.info(`API "${apiId}" has been deployed`, { event: 'api' });
 }
 
 // BORRADO
@@ -265,7 +264,7 @@ async function remove(api, owner) {
 	const changes = getFilesEndpointChanges(api, null);
 	await duckdbManager.deleteAPI(apiId, changes.removed.map(ep => ep.id));
 	delete apis[apiId];
-	logger.info(`API "${apiId}" has been deleted`);
+	logger.info(`API "${apiId}" has been deleted`, { event: 'api' });
 }
 
 function getFilesEndpointChanges(previousApi, nextApi) {

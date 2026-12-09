@@ -27,10 +27,10 @@ function rebuildOwners() {
 // CARGA (o creación con el usuario root si no existe el fichero)
 async function load() {
 	if (await util.checkFile(usersFilePath)) {
-		logger.info('There is a users file');
+		logger.info('There is a users file', { event: 'users' });
 		users = util.toNullProto(await util.loadFile(usersFilePath));
 		rebuildOwners();
-		logger.info('Users loaded');
+		logger.info('Users loaded', { event: 'users' });
 		// dic-26 (fase 1): las contraseñas en claro pasan a hashes scrypt
 		let migrated = 0;
 		for (const login in users) {
@@ -42,11 +42,11 @@ async function load() {
 		}
 		if (migrated > 0) {
 			await save();
-			logger.info(`Passwords of ${migrated} users migrated to scrypt hashes`);
+			logger.info(`Passwords of ${migrated} users migrated to scrypt hashes`, { event: 'users' });
 		}
 		return;
 	}
-	logger.warn('There is NO users file');
+	logger.warn('There is NO users file', { event: 'users' });
 	users = Object.create(null);
 	users.root = {
 		login: 'root',

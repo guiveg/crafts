@@ -22,7 +22,7 @@ function limiter(name, message) {
 		validate: { xForwardedForHeader: false },
 		handler: (req, res) => {
 			res.errorMessage = message;
-			logger.warn({ ip: req.ip, url: req.originalUrl, info: `rate limit "${name}" reached` });
+			logger.warn(`rate limit "${name}" reached`, { event: 'security', ip: req.ip, url: req.originalUrl });
 			res.status(429).json({ status: 429, message });
 		}
 	});
@@ -47,7 +47,7 @@ function recordFailure(ip) {
 	// la ventana se cuenta desde el primer fallo
 	failures.set(ip, count, { noUpdateTTL: count > 1 });
 	if (count === failedAuthSettings.limit)
-		logger.warn({ ip, info: 'too many failed authentications; address blocked for a while' });
+		logger.warn('too many failed authentications; address blocked for a while', { event: 'security', ip });
 }
 
 module.exports = { registration, activation, checkNotBlocked, recordFailure };
