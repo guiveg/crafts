@@ -98,6 +98,11 @@ router.post('/apis/:apiId/tokens', requireApiAdmin, loadApi, route('Regenerate A
 	res.status(200).json({ status: 200, message: 'API tokens regenerated' });
 }));
 
+// USO DE LA CACHÉ
+router.get('/apis/:apiId/cache', requireApiAdmin, loadApi, route('Cache usage error', (req, res) => {
+	res.json(dataManager.cacheUsage(req.params.apiId));
+}));
+
 // LIMPIEZA DE LA CACHÉ
 router.post('/apis/:apiId/cleanCache', requireApiAdmin, loadApi, route('Clean cache error', (req, res) => {
 	dataManager.cleanAPICache(req.params.apiId);

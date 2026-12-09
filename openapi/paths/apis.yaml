@@ -289,6 +289,73 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/cache:
+    get:
+      summary: Space used by the API in the server cache
+      description: >-
+        Resources and query results of the API in the cache, and their size in bytes (JSON). An API that
+        uses another API of this server does not keep copies of its data: they are read from the cache of
+        that API on each request
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: cacheApi
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      responses:
+        "200":
+          description: Use of the cache
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  apiId:
+                    type: string
+                  resources:
+                    type: integer
+                    description: Number of cached resources
+                  queries:
+                    type: integer
+                    description: Number of cached query results
+                  bytes:
+                    type: integer
+                  elements:
+                    type: object
+                    description: Number of cached resources by element
+                    additionalProperties:
+                      type: integer
+                required:
+                  - apiId
+                  - resources
+                  - queries
+                  - bytes
+                  - elements
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
   /apis/{apiId}/cleanCache:
     post:
       summary: Clean the cache of a configured API

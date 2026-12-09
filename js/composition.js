@@ -268,9 +268,15 @@ function callArguments(call, values) {
 }
 
 // plantilla con "calls": une las filas de las llamadas, cada una con la variable "source"
-async function answerCalls(api, qtemp, values, qinfo) {
-	const answers = await Promise.all(qtemp.calls.map(call =>
-		runQuery(api, call.endpoint, call.query, callArguments(call, values), qinfo)));
+// (remoteCall, si se da, guarda en caché las llamadas a APIs de otros servidores)
+async function answerCalls(api, qtemp, values, qinfo, remoteCall = null) {
+	const answers = await Promise.all(qtemp.calls.map(call => {
+		const args = callArguments(call, values);
+		const run = () => runQuery(api, call.endpoint, call.query, args, qinfo);
+		return remoteCall != null && api.endpointsById[call.endpoint]?.baseURL != null
+			? remoteCall(call.endpoint, call.query, args, run)
+			: run();
+	}));
 	const vars = (qtemp.variables ?? []).map(v => v.label);
 	const bindings = [];
 	answers.forEach((data, k) => {

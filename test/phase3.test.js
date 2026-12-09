@@ -115,6 +115,23 @@ describe('composición de APIs del mismo servidor', () => {
 		assert.ok(q.data.results.bindings.some(b => b.plot.value === iri), 'la consulta también se recalcula');
 	});
 
+	test('una API compuesta no guarda copias de los datos de las APIs del mismo servidor', async () => {
+		const iris = ['http://ex.org/p1/a', 'http://ex.org/p1/b'];
+		assert.equal((await get('/apis/comp/resources?' + qs([['id', 'Copia'], ...iris.map(iri => ['iris', iri])]))).status, 200);
+		assert.equal((await get('/apis/comp/resources?' + qs([['id', 'Mezcla'], ...iris.map(iri => ['iris', iri])]))).status, 200);
+		assert.equal((await get('/apis/comp/query?' + qs({ id: 'todas', min: 1 }))).status, 200);
+		const comp = await get('/apis/comp/cache');
+		assert.equal(comp.status, 200, JSON.stringify(comp.data));
+		assert.deepEqual(comp.data, { apiId: 'comp', resources: 0, queries: 0, bytes: 0, elements: {} });
+		// los datos están una sola vez, en la caché de las APIs que los dan
+		const base = await get('/apis/base/cache');
+		assert.ok(base.data.elements.Plot >= 2 && base.data.queries >= 1 && base.data.bytes > 0, JSON.stringify(base.data));
+		assert.ok((await get('/apis/base2/cache')).data.queries >= 1);
+		// sin copias, un cambio en una API se ve en las que la usan sin limpiar sus cachés
+		assert.equal((await upload('base', 'parcelas', 'id,area,prov\na,4.5,47\nb,10,47\nc,7,5\n')).status, 200);
+		assert.equal((await get('/apis/comp/resource?' + qs({ id: 'Mezcla', iri: 'http://ex.org/p1/a' }))).data.superficie, 4.5);
+	});
+
 	test('los elementos delegados son de sólo lectura y salen en la OpenAPI de la API', async () => {
 		const r = await request(server, 'PUT', '/apis/comp/resource?' + qs({ id: 'Copia', iri: 'http://ex.org/p1/a' }),
 			{ auth: ROOT, json: { iri: 'http://ex.org/p1/a' } });
@@ -220,6 +237,11 @@ describe('composición con APIs de otro servidor (endpoint "crafts" con baseURL)
 		const q = await get('/apis/remota/query?' + qs({ id: 'grandes', min: 5 }));
 		assert.equal(q.status, 200, JSON.stringify(q.data));
 		assert.deepEqual(q.data.results.bindings.map(b => [b.plot.value, b.source.value]), [['http://ex.org/p1/b', 'r'], ['http://ex.org/p1/c', 'r']]);
+		// lo que viene de otro servidor sí se guarda en la caché de la API, para no repetir peticiones HTTP
+		const cache = await get('/apis/remota/cache');
+		assert.equal(cache.data.elements.Copia, 3, JSON.stringify(cache.data));
+		assert.equal(cache.data.elements.Area, 1);
+		assert.equal(cache.data.queries, 1);
 	});
 
 	test('al publicar se comprueban los elementos y plantillas de la API remota', async () => {
