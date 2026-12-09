@@ -1,51 +1,55 @@
-// Registro de cada petición y envío opcional de analíticas (GA4, Measurement Protocol)
-// dic-26 (fase 1): extraído de app.js; el token no se guarda (sólo un hash corto),
-// la IP sale de req.ip (respeta trustProxy) y el id anónimo de analíticas usa HMAC con clave diaria
+// Registro de cada petición y su evento de analíticas (dic-26: esquema común con SCRAPI)
+// - una línea "request" por petición, plana: qué se pidió, a quién, cómo acabó, cuántas llamadas
+//   hizo a cada fuente (con su tiempo sumado) y cuántas búsquedas en la caché acertaron
+// - un evento "api_call" para GA4 con los mismos datos, sin los tiempos parciales ni lo personal
+// - el token no se guarda (sólo un hash corto), la IP sale de req.ip (respeta trustProxy) y el id
+//   anónimo de analíticas usa HMAC con clave diaria
 const responseTime = require('response-time');
 
-const config = require('../config');
 const logger = require('../logger');
 const util = require('../util');
+const telemetry = require('../telemetry');
+const analytics = require('./analytics');
 
 let warnedForwarded = false;
 
-// categoría de la llamada para las analíticas (por la ruta de Express, no por la URL)
-function analyticsCategory(req) {
+// tipo de petición, por la ruta de Express (no por la URL); null si no se registra en analíticas
+const KINDS = {
+	'/users': 'users',
+	'/users/:login/:actKey': 'activation',
+	'/users/:login': 'user',
+	'/users/:login/quotas': 'user',
+	'/secrets': 'secrets',
+	'/users/:login/secrets': 'secrets',
+	'/users/:login/secrets/:name': 'secrets',
+	'/apis': 'apis',
+	'/apis/:apiId': 'api',
+	'/apis/:apiId/openapi.json': 'openapi',
+	'/apis/:apiId/tokens': 'tokens',
+	'/apis/:apiId/cache': 'cache',
+	'/apis/:apiId/cleanCache': 'cache',
+	'/apis/:apiId/resource': 'resource',
+	'/apis/:apiId/resources': 'resources',
+	'/apis/:apiId/query': 'query'
+};
+function kindOf(req) {
 	const routePath = req.route?.path;
-	switch (routePath) {
-		case undefined:
-			return req.path === '/' ? 'index' : null;
-		case '/users': return 'users';
-		case '/users/:login/:actKey': return 'actKey';
-		case '/users/:login':
-		case '/users/:login/quotas': return 'user';
-		case '/apis': return 'apis';
-		case '/apis/:apiId': return 'api';
-		case '/apis/:apiId/tokens': return 'apiTokens';
-		case '/apis/:apiId/resource': return 'resource';
-		case '/apis/:apiId/resources': return 'resources';
-		case '/apis/:apiId/query': return 'query';
-		default: return routePath.includes('/files') ? 'file' : null;
-	}
-}
-
-function sendAnalytics(clientId, params) {
-	const url = `${config.gaURLbase}?measurement_id=${config.gaMeasurementId}&api_secret=${config.gaApiSecret}`;
-	fetch(url, {
-		signal: AbortSignal.timeout(1000),
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ client_id: clientId, events: [{ name: 'api_call', params }] })
-	}).catch(() => {
-		// las analíticas nunca afectan al servicio
-	});
+	if (routePath != null)
+		return KINDS[routePath] ?? (routePath.includes('/files') ? 'files' : null);
+	if (req.path === '/')
+		return 'index';
+	// documentación: sólo la página, no sus ficheros
+	if (/^(\/apis\/[^/]+)?\/docs\/?$/.test(req.path))
+		return 'docs';
+	return null;
 }
 
 // la IP se toma al llegar la petición: al responder, el socket puede estar ya cerrado
 function captureIp(req, res, next) {
 	if (!warnedForwarded && !req.app.get('trust proxy') && req.headers['x-forwarded-for'] != null) {
 		warnedForwarded = true;
-		logger.warn('Requests arrive with X-Forwarded-For but "trustProxy" is not configured: the client IP will be the proxy\'s');
+		logger.warn('Requests arrive with X-Forwarded-For but "trustProxy" is not configured: the client IP will be the proxy\'s',
+			{ event: 'startup' });
 	}
 	try {
 		req.clientIp = req.ip?.replace(/^::ffff:/, '');
@@ -61,83 +65,120 @@ const logResponse = responseTime((req, res, time) => {
 		logRequest(req, res, time);
 	} catch (error) {
 		try {
-			logger.error({ error: error.message, info: 'Could not log a request' });
+			logger.error('Could not log a request', { event: 'error', error: error.message });
 		} catch { /* nada más que hacer */ }
 	}
 });
 
-const middleware = [captureIp, logResponse];
+const middleware = [telemetry.middleware, captureIp, logResponse];
 
-function logRequest(req, res, time) {
-	if (req.path === '/favicon.ico')
-		return;
-	const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
+// número de IRIs pedidas
+function irisOf(req, kind) {
+	if (kind === 'resource')
+		return req.query?.iri != null ? 1 : undefined;
+	if (kind === 'resources' && req.query?.iris != null)
+		return Array.isArray(req.query.iris) ? req.query.iris.length : 1;
+	return undefined;
+}
 
-	const logmess = {
+// línea del registro (los contadores a cero no se escriben)
+function requestEntry(req, res, time, kind) {
+	const entry = {
+		event: 'request',
 		method: req.method,
 		url: req.originalUrl,
 		status: res.statusCode
 	};
 	if (req.quuid != null)
-		logmess.reqId = req.quuid;
+		entry.reqId = req.quuid;
 	if (req.login != null)
-		logmess.user = req.login;
+		entry.user = req.login;
 	if (req.token != null)
-		logmess.token = util.shortHash(req.token);
-	const ip = req.clientIp;
-	if (ip != null)
-		logmess.clientIP = ip;
-	if (res.errorMessage != null)
-		logmess.error = res.errorMessage;
-	if (res.loc != null)
-		logmess.location = res.loc;
+		entry.token = util.shortHash(req.token);
+	if (req.clientIp != null)
+		entry.clientIP = req.clientIp;
 	if (req.params?.apiId != null)
-		logmess.apiId = req.params.apiId;
-	// consultas
-	if (res.cached != null)
-		logmess.cached = res.cached;
-	if (res.numberOfQueries != null)
-		logmess.numberOfQueries = res.numberOfQueries;
-	if (res.allQueries != null)
-		logmess.allQueries = res.allQueries;
-	if (res.numberOfQueries != null && res.allQueries != null && res.allQueries > 0)
-		logmess.percCacheHit = Number((100 * (res.allQueries - res.numberOfQueries) / res.allQueries).toFixed(2));
-	// actualizaciones
-	if (res.deletedTriples != null)
-		logmess.deletedTriples = res.deletedTriples;
-	if (res.insertedTriples != null)
-		logmess.insertedTriples = res.insertedTriples;
-	logmess.timeMilliseconds = Number(time.toFixed(2));
-
-	logger.log({ level, message: logmess });
-
-	if (config.gaMeasurementId == null)
-		return;
-	const cat = analyticsCategory(req);
-	if (cat == null)
-		return;
-	// id anónimo: usuario, token + IP o IP; con HMAC de clave diaria, no reversible
-	const ida = req.login != null ? util.anonId(req.login)
-		: req.token != null ? util.anonId(req.token + ip)
-		: util.anonId(ip);
-	const evdata = { cat, method: req.method, status_code: res.statusCode, duration_ms: Number(time.toFixed(0)) };
-	if (logmess.apiId != null)
-		evdata.api_id = logmess.apiId;
-	if (req.query?.id != null)
-		evdata.id = req.query.id;
-	if (cat === 'resources' && req.query?.iris != null)
-		evdata.num_resources = Array.isArray(req.query.iris) ? req.query.iris.length : 1;
-	if (logmess.cached != null)
-		evdata.cached = logmess.cached;
-	if (logmess.numberOfQueries != null)
-		evdata.sent_queries = logmess.numberOfQueries;
-	if (logmess.percCacheHit != null)
-		evdata.cache_hit_pct = logmess.percCacheHit;
-	if (logmess.insertedTriples != null)
-		evdata.inserted_triples = logmess.insertedTriples;
-	if (logmess.deletedTriples != null)
-		evdata.deleted_triples = logmess.deletedTriples;
-	sendAnalytics(ida, evdata);
+		entry.apiId = req.params.apiId;
+	if (kind != null)
+		entry.kind = kind;
+	if (req.query?.id != null && typeof req.query.id === 'string')
+		entry.target = req.query.id;
+	const iris = irisOf(req, kind);
+	if (iris != null)
+		entry.iris = iris;
+	const depth = telemetry.depthOf(req);
+	if (depth > 0)
+		entry.depth = depth;
+	if (res.errorMessage != null)
+		entry.error = res.errorMessage;
+	if (res.loc != null)
+		entry.location = res.loc;
+	const stats = req.stats;
+	if (stats != null) {
+		for (const source of telemetry.SOURCES) {
+			if (stats[source] > 0) {
+				entry[source] = stats[source];
+				entry[`${source}Ms`] = Math.round(stats[`${source}Ms`]);
+			}
+		}
+		if (stats.local > 0)
+			entry.local = stats.local;
+		if (stats.cacheHits + stats.cacheMisses > 0) {
+			entry.cacheHits = stats.cacheHits;
+			entry.cacheMisses = stats.cacheMisses;
+		}
+	}
+	const triples = res.locals?.triples;
+	if (triples?.inserted != null)
+		entry.insertedTriples = triples.inserted;
+	if (triples?.deleted != null)
+		entry.deletedTriples = triples.deleted;
+	entry.timeMilliseconds = Number(time.toFixed(2));
+	return entry;
 }
 
-module.exports = { middleware };
+// evento de GA4 (nombres de parámetros en snake_case; dimensiones: kind, method, api_id, target,
+// status_code; el resto son métricas)
+function analyticsParams(entry) {
+	const params = { kind: entry.kind, method: entry.method, status_code: entry.status, duration_ms: Math.round(entry.timeMilliseconds) };
+	if (entry.apiId != null)
+		params.api_id = entry.apiId;
+	if (entry.target != null)
+		params.target = entry.target.slice(0, 100);
+	const metrics = {
+		num_iris: entry.iris,
+		cache_hits: entry.cacheHits,
+		cache_misses: entry.cacheMisses,
+		sparql_queries: entry.sparql,
+		file_queries: entry.files,
+		remote_calls: entry.remote,
+		local_calls: entry.local,
+		inserted_triples: entry.insertedTriples,
+		deleted_triples: entry.deletedTriples
+	};
+	for (const [name, value] of Object.entries(metrics)) {
+		if (value != null)
+			params[name] = value;
+	}
+	return params;
+}
+
+function logRequest(req, res, time) {
+	if (req.path === '/favicon.ico')
+		return;
+	const kind = kindOf(req);
+	const entry = requestEntry(req, res, time, kind);
+	const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
+	logger.log({ level, ...entry });
+
+	// analíticas: no las peticiones que vienen de otro CRAFTS (las cuenta el que llama)
+	if (kind == null || entry.depth != null || !analytics.enabled())
+		return;
+	// id anónimo: usuario, token + IP o IP; con HMAC de clave diaria, no reversible
+	const clientId = req.login != null ? util.anonId(req.login)
+		: req.token != null ? util.anonId(req.token + req.clientIp)
+		: util.anonId(req.clientIp);
+	analytics.track(clientId, analyticsParams(entry));
+}
+
+module.exports = { middleware, kindOf, requestEntry, analyticsParams };

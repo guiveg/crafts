@@ -38,7 +38,7 @@ router.get(`${FILES}/:alias`, requireReadAccess, loadApi, loadFilesEndpoint, rou
 			return;
 		cleanupStarted = true;
 		file.cleanup().catch(error => {
-			logger.warn({ error: error.message, path: file.path, info: 'Could not remove exported temporary file' });
+			logger.warn('Could not remove exported temporary file', { event: 'files', error: error.message, path: file.path });
 		});
 	};
 	res.once('finish', cleanup);
@@ -105,7 +105,7 @@ router.put(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint, ro
 			throw new HttpError(422, error.message);
 		throw error;
 	} finally {
-		await target.cleanup().catch(error => logger.warn({ error: error.message, info: 'Could not remove an upload' }));
+		await target.cleanup().catch(error => logger.warn('Could not remove an upload', { event: 'files', error: error.message }));
 	}
 	cleanSharingCaches(apiId, endpoint);
 	const location = `${config.prepath}/${config.apisPath}/${apiId}/${endpoint}/files/${alias}`;

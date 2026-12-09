@@ -3,9 +3,11 @@ const express = require('express');
 
 const config = require('../config');
 const logger = require('../logger');
+const telemetry = require('../telemetry');
 const util = require('../util');
 const userStore = require('../userStore');
 const apiRegistry = require('../apiRegistry');
+const composition = require('../composition');
 const dataManager = require('../dataManager');
 const modelValidator = require('../modelValidator');
 const { HttpError, route } = require('../http/errors');
@@ -58,7 +60,7 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 	// valido una API de prueba creada con la configuración
 	const apitest = apiRegistry.create(apiconf, true, owner);
 	try {
-		await modelValidator.validateApi(apitest, { quuid: req.quuid, apiId: apitest.config.apiId });
+		await modelValidator.validateApi(apitest, telemetry.qinfoOf(req, { apiId: apitest.config.apiId }));
 	} catch (err) {
 		throw new HttpError(400, `Invalid API configuration: ${err.message}`);
 	}
@@ -93,21 +95,30 @@ router.get('/apis/:apiId/openapi.json', requireReadToken, loadApi, route('API er
 router.post('/apis/:apiId/tokens', requireApiAdmin, loadApi, route('Regenerate API tokens error', async (req, res) => {
 	userStore.regenerateTokens(req.params.apiId);
 	await userStore.save();
-	logger.info(`Access tokens of API "${req.params.apiId}" has been regenerated`);
+	logger.info(`Access tokens of API "${req.params.apiId}" has been regenerated`, { event: 'api' });
 	res.status(200).json({ status: 200, message: 'API tokens regenerated' });
+}));
+
+// USO DE LA CACHÉ
+router.get('/apis/:apiId/cache', requireApiAdmin, loadApi, route('Cache usage error', (req, res) => {
+	res.json(dataManager.cacheUsage(req.params.apiId));
 }));
 
 // LIMPIEZA DE LA CACHÉ
 router.post('/apis/:apiId/cleanCache', requireApiAdmin, loadApi, route('Clean cache error', (req, res) => {
 	dataManager.cleanAPICache(req.params.apiId);
 	const body = { status: 200, message: `The cache of API "${req.params.apiId}" has been cleaned` };
-	logger.info(body.message);
+	logger.info(body.message, { event: 'api' });
 	res.json(body);
 }));
 
 // BORRADO
 router.delete('/apis/:apiId', requireApiAdmin, loadApi, route('API deletion error', async (req, res) => {
 	const apiId = req.params.apiId;
+	// dic-26 (fase 3): no se borra una API que usan otras (endpoints "crafts")
+	const users = apiRegistry.ids().filter(id => composition.dependenciesOf(apiRegistry.get(id).config).has(apiId));
+	if (users.length > 0)
+		throw new HttpError(409, `The API "${apiId}" is used by ${users.map(id => `"${id}"`).join(', ')}; change or delete them first`);
 	await apiRegistry.remove(res.locals.api, userStore.ownerOf(apiId));
 	res.json({ status: 200, message: `API "${apiId}" has been deleted` });
 }));

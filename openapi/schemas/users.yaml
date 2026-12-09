@@ -80,6 +80,9 @@ components:
         maxApis:
           type: integer
           minimum: 0
+        maxSecrets:
+          type: integer
+          minimum: 0
         maxFilesBytes:
           type: integer
           minimum: 0

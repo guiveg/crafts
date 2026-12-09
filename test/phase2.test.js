@@ -24,7 +24,8 @@ after(async () => {
 const readJson = file => JSON.parse(fs.readFileSync(path.join(server.dir, file), 'utf8'));
 
 describe('secretos', () => {
-	test('las credenciales de una configuración antigua pasan a un secreto del dueño', async () => {
+	// (dic-26, fase 3: el resto de pruebas de secretos están en secrets.test.js)
+	test('las credenciales de una configuración antigua pasan a un secreto del dueño, con la URL del endpoint', async () => {
 		const api = { apiId: 'consecreto', versionCode: 1,
 			endpoints: [{ id: 's', sparqlURI: mock.url, authInfo: { user: 'lector', password: 'muy-secreta', type: 'digest' },
 				sparqlUpdate: { sparqlURI: mock.url, authInfo: { user: 'escritor', password: 'otra-secreta', type: 'digest' } } }],
@@ -37,25 +38,15 @@ describe('secretos', () => {
 		assert.deepEqual(conf.endpoints[0].sparqlUpdate.auth, { secret: 'consecreto-s-update' });
 		for (const text of [JSON.stringify(conf), fs.readFileSync(path.join(server.dir, 'apis', 'consecreto.json'), 'utf8')])
 			assert.doesNotMatch(text, /muy-secreta|otra-secreta/);
-		assert.equal(readJson('data/secrets.json')['consecreto-s'].password, 'muy-secreta');
+		const stored = readJson('data/secrets.json')['root/consecreto-s'];
+		assert.equal(stored.password, 'muy-secreta');
+		assert.deepEqual(stored.urls, [mock.url]);
 		const list = await request(server, 'GET', '/secrets', { auth: ROOT });
 		assert.equal(list.status, 200, JSON.stringify(list.data));
 		assert.doesNotMatch(JSON.stringify(list.data), /muy-secreta/);
 		assert.deepEqual(list.data.find(s => s.name === 'consecreto-s').usedBy, ['consecreto']);
-	});
-	test('sólo root gestiona secretos y cada usuario usa sólo los suyos', async () => {
 		assert.equal((await request(server, 'GET', '/secrets', { auth: ALICE })).status, 403);
-		assert.equal((await request(server, 'PUT', '/secrets/compartido', { auth: ALICE, json: { user: 'u', password: 'p' } })).status, 403);
-		assert.equal((await request(server, 'PUT', '/secrets/compartido', { auth: ROOT, json: { user: 'u', password: 'p' } })).status, 201);
-		const api = { schemaVersion: 3, apiId: 'aliceauth', versionCode: 1,
-			endpoints: [{ id: 's', type: 'sparql', sparqlURI: 'https://example.org/sparql', auth: { secret: 'compartido' } }],
-			model: [], queryTemplates: [] };
-		const denied = await request(server, 'PUT', '/apis/aliceauth', { auth: ALICE, json: api });
-		assert.equal(denied.status, 400);
-		assert.match(denied.data.message, /cannot be used by "alice"/);
-		assert.equal((await request(server, 'PUT', '/secrets/compartido', { auth: ROOT, json: { user: 'u', password: 'p', users: ['nadie'] } })).status, 400);
-		assert.equal((await request(server, 'DELETE', '/secrets/consecreto-s', { auth: ROOT })).status, 409);
-		assert.equal((await request(server, 'DELETE', '/secrets/compartido', { auth: ROOT })).status, 200);
+		assert.equal((await request(server, 'DELETE', '/users/root/secrets/consecreto-s', { auth: ROOT })).status, 409);
 	});
 });
 
