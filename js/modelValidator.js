@@ -1,6 +1,7 @@
 const dataManager = require('./dataManager');
 const mustache = require('mustache');
 const queryTemplate = require('./queryTemplate');
+const composition = require('./composition');
 const safeRegex = require('safe-regex2');
 const config = require('./config');
 const util = require('./util');
@@ -35,8 +36,8 @@ async function validateApi(api, qinfo) {
 					throw new Error('Duplicate id in endpoints[' + j + '] and endpoints[' + i + ']');
 			}
 			
-			// si es de tipo files, no hay test
-			if (apiconfig.endpoints[i].type === "files")
+			// si es de tipo files o crafts, no hay test
+			if (apiconfig.endpoints[i].type === "files" || apiconfig.endpoints[i].type === "crafts")
 				continue;
 			
 			// e incluyo promesa "test"
@@ -61,10 +62,27 @@ async function validateApi(api, qinfo) {
 		// espero a que terminen todas las promesas
 		await Promise.all(promesas);
 	} catch(err) {
-		logger.warn({ apiId: qinfo.apiId, error: err.message, info: 'endpoint test failed' });
+		logger.warn('endpoint test failed', { event: 'publish', apiId: qinfo.apiId, error: err.message });
 		throw new Error('Some endpoint is not working: ' + err.message);
 	}	
 	
+	// dic-26 (fase 3): APIs usadas por los endpoints "crafts": existen, sin ciclos ni cadenas largas;
+	// de las remotas se lee su configuración para comprobar elementos y plantillas
+	try {
+		composition.checkDependencies(apiconfig);
+	} catch (err) {
+		throw new Error(`Wrong "crafts" endpoints: ${err.message}`);
+	}
+	const remotes = new Map();
+	for (const ep of apiconfig.endpoints.filter(e => e.type === "crafts" && e.baseURL != null)) {
+		try {
+			remotes.set(ep.id, await composition.remoteConfig(api.endpointsById[ep.id]));
+		} catch (err) {
+			throw new Error(`Wrong "crafts" endpoint "${ep.id}": cannot read the API at ${ep.baseURL} (${err.message})`);
+		}
+	}
+	remoteConfigs.set(api, remotes);
+
 	// preparo un objeto para consultas de comprobación
 	const objr = { api }; // me quedo con la api
 		
@@ -105,6 +123,8 @@ async function validateApi(api, qinfo) {
 		// dic-26: validación de extractores y de las expresiones regulares (fase 0)
 		validateExtractors(api, mel, i);
 		validateRegexes(mel, i);
+		// dic-26 (fase 3): elemento delegado y etiquetas que vienen de otras APIs
+		validateComposition(api, mel, i, melext);
 		
 		
 		// combino todos los sublabels (2021-11-05 lo hago con melext)
@@ -138,6 +158,12 @@ async function validateApi(api, qinfo) {
 				if (!api.endpointsById[item.endpoint]) {
 					throw new Error(
 						`Wrong "endpoint" in model[${i}].${collectionName}[${idx}] (${mel.id}.${item.label})`
+					);
+				}
+				// dic-26 (fase 3): types, props y joins son consultas SPARQL
+				if (["files", "crafts"].includes(api.endpointsById[item.endpoint].type)) {
+					throw new Error(
+						`Wrong "endpoint" in model[${i}].${collectionName}[${idx}] (${mel.id}.${item.label}): it must be a "sparql" endpoint`
 					);
 				}
 				
@@ -266,12 +292,20 @@ async function validateApi(api, qinfo) {
 				throw new Error(`Duplicate id "${qt.id}" in queryTemplates[${j}] and queryTemplates[${i}]`);
 		}
 	
-		// comprobación de endpoint existente
+		// comprobación de endpoint existente (las plantillas con "calls" no tienen)
 		const ep = api.endpointsById[qt.endpoint];
-		if (ep == null)
+		if (ep == null && qt.calls == null)
 			throw new Error(`Wrong endpoint in queryTemplates[${i}].endpoint`);
 		// dic-26 (fase 2): restricciones coherentes en los parámetros
 		checkParameters(qt, i);
+
+		// dic-26 (fase 3): plantilla que llama a plantillas de otras APIs
+		if (qt.calls != null) {
+			validateCalls(api, qt, i);
+			continue;
+		}
+		if (ep.type === "crafts")
+			throw new Error(`Wrong queryTemplates[${i}] (${qt.id}): a "crafts" endpoint is used with "calls"`);
 
 		// dic-26: plantilla (SPARQL o SQL) bien formada: huecos y secciones de parámetros declarados,
 		// ningún hueco dentro de un literal y, en SPARQL, IRIs sin "<" y ">" alrededor
@@ -311,7 +345,7 @@ async function validateApi(api, qinfo) {
 				qobjobli[par.label] = value;
 		}
 		if (!testable) {
-			logger.warn({ apiId: qinfo.apiId, template: qt.id, info: 'template not tested: no test value satisfies the "pattern" of a parameter' });
+			logger.warn('template not tested: no test value satisfies the "pattern" of a parameter', { event: 'publish', apiId: qinfo.apiId, template: qt.id });
 			continue;
 		}
 		try {
@@ -367,7 +401,8 @@ function checkCycles(api, mel) {
                 ...evelext.props,
                 ...evelext.types,
                 ...evelext.joins,
-                ...evelext.extractors.flatMap(ext => ext.targets ?? [])
+                ...evelext.extractors.flatMap(ext => ext.targets ?? []),
+                ...evelext.targets
             ];
             for (const prop of embedded) {
                 if (prop.embed && prop.targetId != null) {
@@ -905,6 +940,10 @@ function validateExtractors(api, mel, i) {
 	for (const [k, ext] of (mel.extractors ?? []).entries()) {
 		const where = `model[${i}].extractors[${k}] (${mel.id})`;
 		const ep = api.endpointsById[ext.source.endpoint];
+		if (ext.source.element != null) {
+			validateCraftsExtractor(api, ext, where);
+			continue;
+		}
 		if (ep == null || ep.type !== "files")
 			throw new Error(`Wrong "source.endpoint" in ${where}: it must be a "files" endpoint`);
 		try {
@@ -931,6 +970,185 @@ function validateExtractors(api, mel, i) {
 		for (const target of ext.targets ?? []) {
 			if (api.modelById[target.targetId] == null)
 				throw new Error(`Wrong "targets" in ${where}: "${target.targetId}" does not exist in the model`);
+		}
+	}
+}
+
+// dic-26 (fase 3): COMPOSICIÓN
+// configuraciones de las APIs remotas leídas al publicar (por API en validación y endpoint)
+const remoteConfigs = new WeakMap();
+// identificadores de elementos o plantillas de una configuración remota (null si no los da)
+const remoteIds = (conf, key) => Array.isArray(conf?.[key]) ? new Set(conf[key].map(item => item?.id)) : null;
+// elemento de otra API al que apunta un endpoint "crafts": la API local (desplegada) o, si es
+// remota, { remote: configuración }
+function craftsTarget(api, endpointId, elementId, where) {
+	const ep = api.endpointsById[endpointId];
+	if (ep == null || ep.type !== "crafts")
+		throw new Error(`Wrong "endpoint" in ${where}: it must be a "crafts" endpoint`);
+	if (ep.baseURL != null) {
+		const conf = remoteConfigs.get(api)?.get(endpointId);
+		const ids = remoteIds(conf, "model");
+		if (elementId != null && ids != null && !ids.has(elementId))
+			throw new Error(`Wrong "element" in ${where}: "${elementId}" does not exist in the API at ${ep.baseURL}`);
+		return { remote: conf ?? {} };
+	}
+	const target = require('./apiRegistry').get(ep.api);
+	if (target == null)
+		throw new Error(`Wrong "endpoint" in ${where}: the API "${ep.api}" does not exist on this server`);
+	if (elementId != null && target.modelById[elementId] == null)
+		throw new Error(`Wrong "element" in ${where}: "${elementId}" does not exist in the API "${ep.api}"`);
+	return target;
+}
+// etiquetas de un elemento (para detectar etiquetas repetidas al componer)
+function labelsOf(api, mel) {
+	const melext = dataManager.getExtendedMel(api, mel);
+	const labels = [...melext.types, ...melext.props, ...melext.joins].map(item => item.label);
+	for (const ext of melext.extractors) {
+		if (ext.container != null)
+			labels.push(ext.container);
+		else
+			labels.push(...(ext.labels ?? ext.output.map(out => out.as ?? out.label)));
+	}
+	// de un elemento delegado en una API remota no se conocen las etiquetas
+	if (melext.source != null && api.endpointsById[melext.source.endpoint]?.baseURL == null) {
+		const target = require('./apiRegistry').get(api.endpointsById[melext.source.endpoint]?.api);
+		const targetMel = target?.modelById[melext.source.element];
+		if (targetMel != null)
+			labels.push(...labelsOf(target, targetMel));
+	}
+	return labels;
+}
+function validateCraftsExtractor(api, ext, where) {
+	const target = craftsTarget(api, ext.source.endpoint, ext.source.element, `${where}.source`);
+	const names = new Set(["iri", ...(ext.inputs ?? []).map(input => input.name)]);
+	if (ext.match != null) {
+		try {
+			for (const name of Object.keys(new RegExp(`${new RegExp(ext.match.iriRegex).source}|`).exec('')?.groups ?? {}))
+				names.add(name);
+		} catch (err) {
+			throw new Error(`Wrong "match.iriRegex" in ${where}: ${err.message}`);
+		}
+	}
+	if (ext.source.iri != null) {
+		let tokens;
+		try {
+			tokens = mustache.parse(ext.source.iri);
+		} catch (err) {
+			throw new Error(`Wrong "source.iri" in ${where}: ${err.message}`);
+		}
+		for (const token of tokens) {
+			if (token[0] !== "text" && !names.has(token[1]))
+				throw new Error(`Wrong "source.iri" in ${where}: "${token[1]}" is neither "iri", a named group of "iriRegex" nor an input`);
+		}
+	}
+	if (target.remote != null)
+		return validateTargets(api, ext, where);
+	const remoteLabels = new Set(labelsOf(target, target.modelById[ext.source.element]));
+	for (const out of ext.output) {
+		if (!remoteLabels.has(out.label))
+			throw new Error(`Wrong "output" in ${where}: "${out.label}" is not a label of ${ext.source.element} in the API "${target.config.apiId.replace(/_testing$/, "")}"`);
+	}
+	validateTargets(api, ext, where);
+}
+function validateTargets(api, ext, where) {
+	for (const tgt of ext.targets ?? []) {
+		if (api.modelById[tgt.targetId] == null)
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.targetId}" does not exist in the model`);
+	}
+}
+function validateComposition(api, mel, i, melext) {
+	const where = `model[${i}] (${mel.id})`;
+	if (mel.source != null)
+		craftsTarget(api, mel.source.endpoint, mel.source.element, `${where}.source`);
+	validateDelegatedTargets(api, melext, where);
+	// sin etiquetas repetidas entre fuentes (hay que renombrar con "as")
+	const usesOtherApis = melext.source != null || melext.extractors.some(ext => ext.source.element != null);
+	if (!usesOtherApis)
+		return;
+	const seen = new Set();
+	for (const label of labelsOf(api, mel)) {
+		if (label === "iri")
+			throw new Error(`Wrong label name in ${where}: "iri" is forbidden for a label name`);
+		if (seen.has(label))
+			throw new Error(`Duplicate label "${label}" in ${where}: rename it with "as"`);
+		seen.add(label);
+	}
+}
+// dic-26 (fase 3): targets de un elemento delegado: etiquetas del elemento de la otra API
+// (o campos de uno de sus containers) que guardan recursos de un elemento de esta API
+function validateDelegatedTargets(api, melext, where) {
+	if (melext.targets.length === 0)
+		return;
+	if (melext.source == null)
+		throw new Error(`Wrong "targets" in ${where}: only for a delegated element (with "source")`);
+	const target = craftsTarget(api, melext.source.endpoint, melext.source.element, `${where}.source`);
+	const local = target.remote == null;
+	const remoteMel = local ? target.modelById[melext.source.element] : null;
+	const remoteName = local ? `${melext.source.element} in the API "${target.config.apiId.replace(/_testing$/, "")}"` : null;
+	const remoteLabels = local ? new Set(labelsOf(target, remoteMel)) : null;
+	const seen = new Set();
+	for (const tgt of melext.targets) {
+		const key = `${tgt.container ?? ""}/${tgt.label}`;
+		const name = tgt.container == null ? `"${tgt.label}"` : `"${tgt.container}.${tgt.label}"`;
+		if (seen.has(key))
+			throw new Error(`Wrong "targets" in ${where}: ${name} is repeated`);
+		seen.add(key);
+		if (api.modelById[tgt.targetId] == null)
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.targetId}" does not exist in the model`);
+		if (!local)
+			continue; // de una API de otro servidor no se conocen las etiquetas
+		if (tgt.container == null) {
+			if (!remoteLabels.has(tgt.label))
+				throw new Error(`Wrong "targets" in ${where}: "${tgt.label}" is not a label of ${remoteName}`);
+			continue;
+		}
+		const fields = containerFields(target, remoteMel, tgt.container);
+		if (fields == null)
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.container}" is not a container of ${remoteName}`);
+		if (!fields.has(tgt.label))
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.label}" is not a label of the container "${tgt.container}" of ${remoteName}`);
+	}
+}
+// etiquetas de las filas de un container de un elemento (null si no lo tiene)
+function containerFields(api, mel, container) {
+	const melext = dataManager.getExtendedMel(api, mel);
+	let fields = null;
+	for (const ext of melext.extractors) {
+		if (ext.container !== container)
+			continue;
+		fields ??= new Set();
+		for (const label of ext.labels ?? ext.output.map(out => out.as ?? out.label))
+			fields.add(label);
+	}
+	if (fields == null && melext.source != null && api.endpointsById[melext.source.endpoint]?.baseURL == null) {
+		const target = require('./apiRegistry').get(api.endpointsById[melext.source.endpoint]?.api);
+		const targetMel = target?.modelById[melext.source.element];
+		if (targetMel != null)
+			return containerFields(target, targetMel, container);
+	}
+	return fields;
+}
+// plantilla con "calls": endpoints "crafts", plantillas existentes y argumentos con parámetros declarados
+function validateCalls(api, qt, i) {
+	const declared = new Set(qt.parameters.map(par => par.label));
+	for (const [k, call] of qt.calls.entries()) {
+		const where = `queryTemplates[${i}].calls[${k}] (${qt.id})`;
+		const target = craftsTarget(api, call.endpoint, null, where);
+		if (target.remote != null) {
+			const ids = remoteIds(target.remote, "queryTemplates");
+			if (ids != null && !ids.has(call.query))
+				throw new Error(`Wrong "query" in ${where}: "${call.query}" does not exist in the API at ${api.endpointsById[call.endpoint].baseURL}`);
+		}
+		else if (target.qtempsById[call.query] == null)
+			throw new Error(`Wrong "query" in ${where}: "${call.query}" does not exist in the API "${target.config.apiId.replace(/_testing$/, "")}"`);
+		for (const [name, value] of Object.entries(call.args ?? {})) {
+			if (typeof value !== "string" || !value.includes("{{"))
+				continue;
+			const slot = value.match(composition.ARG_SLOT);
+			if (slot == null)
+				throw new Error(`Wrong "args.${name}" in ${where}: use "{{parameter}}" alone or a constant value`);
+			if (!declared.has(slot[1]))
+				throw new Error(`Wrong "args.${name}" in ${where}: "${slot[1]}" is not a parameter of the template`);
 		}
 	}
 }
@@ -963,7 +1181,8 @@ function validateRegexes(mel, i) {
 	}
 	for (const [k, ext] of (mel.extractors ?? []).entries()) {
 		const where = `model[${i}].extractors[${k}] (${mel.id})`;
-		checkRegex(ext.match.iriRegex, "", `${where}.match.iriRegex`);
+		if (ext.match != null)
+			checkRegex(ext.match.iriRegex, "", `${where}.match.iriRegex`);
 		checkTransforms(ext.transforms, where);
 	}
 }

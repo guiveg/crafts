@@ -34,6 +34,12 @@ function backupPath(fullPath, fromVersion) {
 		secretStore = require('../js/secretStore');
 		await userStore.load();
 		await secretStore.load();
+		// dic-26 (fase 3): los secretos del formato anterior toman sus urls de todas las APIs del
+		// servicio al arrancar, así que se migran arrancando CRAFTS, no aquí
+		if (secretStore.legacyPending()) {
+			console.log('data/secrets.json has the previous format: start CRAFTS once to migrate it, then run this script again');
+			process.exit(1);
+		}
 	}
 	let pending = 0;
 	let problems = 0;

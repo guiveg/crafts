@@ -13,6 +13,7 @@ const config = require(configPath);
 // dic-26: valores por defecto de los parámetros de seguridad (fase 0)
 const DEFAULT_QUOTAS = Object.freeze({
 	maxApis: 3, // número de APIs por usuario
+	maxSecrets: 10, // dic-26 (fase 3): número de secretos por usuario
 	maxFilesBytes: 200 * 1024 * 1024, // espacio total en ficheros por usuario
 	maxUploadBytes: 50 * 1024 * 1024, // tamaño máximo de una subida
 	duckdbMemoryMB: 256, // memoria de cada instancia DuckDB

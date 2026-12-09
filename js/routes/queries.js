@@ -2,6 +2,7 @@
 const express = require('express');
 
 const dataManager = require('../dataManager');
+const telemetry = require('../telemetry');
 const modelValidator = require('../modelValidator');
 const { HttpError, route } = require('../http/errors');
 const { requireReadToken, loadApi } = require('../http/access');
@@ -25,10 +26,9 @@ router.get('/apis/:apiId/query', requireReadToken, loadApi, route('Query error',
 	} catch (err) {
 		throw new HttpError(400, 'Invalid request: ' + err.message);
 	}
-	const datos = await dataManager.answerQuery(api, qtemp, aux, { quuid: req.quuid, apiId: req.params.apiId });
+	const datos = await dataManager.answerQuery(api, qtemp, aux, telemetry.qinfoOf(req));
 	if (datos == null)
 		throw new HttpError(502, 'There was a problem with the endpoint. The response was empty. Please try again');
-	res.cached = datos.cached;
 	res.type('json');
 	res.send(datos.data);
 }));

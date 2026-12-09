@@ -99,13 +99,28 @@ function elementSchema(mel) {
 	for (const join of mel.joins ?? [])
 		properties[join.label] = describe(join, `Join with ${join.endpoint}`);
 	for (const ext of mel.extractors ?? []) {
-		const outputs = Object.fromEntries((ext.output ?? []).map(o => [o.label, { ...(COLUMN_SCHEMAS[o.datatype] ?? {}) }]));
+		const outputs = Object.fromEntries((ext.output ?? []).map(o => [o.as ?? o.label, o.column == null
+			? { description: `Label "${o.label}" of ${ext.source?.element} (endpoint ${ext.source?.endpoint})` }
+			: { ...(COLUMN_SCHEMAS[o.datatype] ?? {}) }]));
 		if (ext.container != null)
 			properties[ext.container] = { type: 'object', properties: outputs, description: `From the ${ext.source?.endpoint} endpoint` };
 		else
 			Object.assign(properties, outputs);
 	}
-	return { type: 'object', properties, required: ['iri'], additionalProperties: true };
+	const schema = { type: 'object', properties, required: ['iri'], additionalProperties: true };
+	if (mel.source != null)
+		schema.description = `Resources of ${mel.source.element} (endpoint ${mel.source.endpoint}), with the labels of that element`;
+	for (const tgt of mel.targets ?? []) {
+		const description = `Resources of ${tgt.targetId}${tgt.embed ? ' (embedded)' : ''}`;
+		if (tgt.container == null)
+			properties[tgt.label] = { description };
+		else {
+			properties[tgt.container] ??= { type: 'object', properties: {} };
+			properties[tgt.container].properties ??= {};
+			properties[tgt.container].properties[tgt.label] = { description };
+		}
+	}
+	return schema;
 }
 
 function buildSpec(api) {
@@ -140,7 +155,7 @@ function buildSpec(api) {
 				responses: { 200: { description: 'The resource', content: { 'application/json': { schema: ref } } }, ...errors([400, 401, 403, 404, 502]) }
 			}
 		};
-		if (canWrite && mel.writable !== false) {
+		if (canWrite && mel.writable !== false && mel.source == null) {
 			const body = { required: true, content: { 'application/json': { schema: ref } } };
 			const done = { description: 'Done', content: { 'application/json': { schema: { $ref: '#/components/schemas/Message' } } } };
 			resource.put = { operationId: `put_${mel.id}`, tags: ['resources'], summary: `Create or replace a resource of ${mel.id}`, security,
@@ -192,8 +207,9 @@ function buildSpec(api) {
 			version: String(conf.versionCode ?? 1),
 			description: conf.description ?? `Operations of the CRAFTS API "${conf.apiId}", generated from its configuration.`
 		},
-		// relativa al documento: /apis/{apiId}/openapi.json -> /apis/{apiId}
-		servers: [{ url: '.' }],
+		// ruta absoluta de la API (con el prepath del proxy): la especificación se usa en
+		// /apis/{apiId}/openapi.json y en /apis/{apiId}/docs/, y una relativa dependería de dónde se lee
+		servers: [{ url: `${config.prepath ?? ''}/apis/${conf.apiId}` }],
 		tags: [{ name: 'queries' }, { name: 'resources' }, { name: 'files' }].filter(tag =>
 			Object.values(paths).some(item => Object.values(item).some(op => op.tags?.includes(tag.name)))),
 		paths,
@@ -236,4 +252,18 @@ function rewriteAliases(req, res, next) {
 	next();
 }
 
-module.exports = { buildSpec, rewriteAliases };
+// copia de una especificación para swagger-ui-express, que la mete en swagger-ui-init.js con
+// String.replace: en la cadena de reemplazo "$`", "$'" y "$&" insertan trozos de la plantilla, y una
+// descripción con "$`" (p. ej. un patrón entre comillas invertidas) rompería el JavaScript. Con cada
+// "$" doblado, el replace deja el texto original
+function swaggerSafe(value) {
+	if (typeof value === 'string')
+		return value.split('$').join('$$');
+	if (Array.isArray(value))
+		return value.map(swaggerSafe);
+	if (value != null && typeof value === 'object')
+		return Object.fromEntries(Object.entries(value).map(([k, v]) => [swaggerSafe(k), swaggerSafe(v)]));
+	return value;
+}
+
+module.exports = { buildSpec, rewriteAliases, swaggerSafe };

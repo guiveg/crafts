@@ -9,7 +9,7 @@ const express = require('express');
 const bodyParser = require('body-parser');
 const swaggerUi = require('swagger-ui-express');
 const openApiValidator = require('express-openapi-validator');
-const { v4: uuidv4 } = require('uuid');
+const analytics = require('./js/http/analytics');
 const cors = require('cors');
 const compression = require('compression');
 const onHeaders = require('on-headers');
@@ -61,8 +61,23 @@ function createApp() {
 	app.use(apiOpenapi.rewriteAliases);
 
 	// documentación (sin logging)
-	app.use('/docs/', swaggerUi.serve, swaggerUi.setup(loadSpec(), {
+	// dic-26: con serveFiles, que guarda la especificación en su propio swagger-ui-init.js; con
+	// swaggerUi.serve el fichero es global y la documentación de cada API lo sobrescribía
+	const craftsSpec = loadSpec();
+	app.use('/docs/', swaggerUi.serveFiles(apiOpenapi.swaggerSafe(craftsSpec)), swaggerUi.setup(apiOpenapi.swaggerSafe(craftsSpec), {
 		customSiteTitle: 'CRAFTS Service',
+		customCss: '.topbar { display: none }'
+	}));
+	// dic-26: documentación de cada API, como la de CRAFTS, con la especificación de GET /apis/{apiId}/openapi.json;
+	// cuelga de la API (/apis/{apiId}/docs/), una ruta que no usa ninguna otra operación
+	app.use('/apis/:apiId/docs', (req, res, next) => {
+		const api = apiRegistry.get(req.params.apiId);
+		if (api == null)
+			return res.status(404).json({ status: 404, message: `API not found: "${req.params.apiId}"` });
+		req.swaggerDoc = apiOpenapi.swaggerSafe(apiOpenapi.buildSpec(api));
+		next();
+	}, swaggerUi.serveFiles(), swaggerUi.setup(null, {
+		customSiteTitle: 'CRAFTS API',
 		customCss: '.topbar { display: none }'
 	}));
 
@@ -144,19 +159,15 @@ function createApp() {
 		}
 	}));
 
-	// identificador de petición para trazar las consultas en el log
-	app.use((req, res, next) => {
-		req.quuid = uuidv4();
-		next();
-	});
-
 	// rutas por área
+	// (dic-26: los secretos antes que los usuarios, para que /users/{login}/secrets no se tome por
+	// /users/{login}/{actKey})
+	app.use(require('./js/routes/secrets'));
 	app.use(require('./js/routes/users'));
 	app.use(require('./js/routes/apis'));
 	app.use(require('./js/routes/files'));
 	app.use(require('./js/routes/resources'));
 	app.use(require('./js/routes/queries'));
-	app.use(require('./js/routes/secrets'));
 
 	// manejador de errores (validador OpenAPI, /logs y errores no capturados)
 	app.use((err, req, res, next) => {
@@ -169,7 +180,7 @@ function createApp() {
 		const status = err.status || 500;
 		let message;
 		if (status >= 500) {
-			logger.error({ reqId: req.quuid, url: req.originalUrl, error: err.message, stack: err.stack });
+			logger.error('Unhandled error', { event: 'error', reqId: req.quuid, url: req.originalUrl, error: err.message, stack: err.stack });
 			message = 'Internal Server Error' + (req.quuid ? ` (reference ${req.quuid})` : '');
 		}
 		else
@@ -183,7 +194,7 @@ function createApp() {
 
 function startServer(app) {
 	server = http.createServer({ maxHeaderSize: config.maxHeaderSize }, app).listen(config.port, () => {
-		logger.info('CRAFTS server started on port ' + config.port);
+		logger.info('CRAFTS server started on port ' + config.port, { event: 'startup' });
 	});
 }
 
@@ -207,15 +218,17 @@ async function shutdown(signal) {
 	if (shuttingDown)
 		return;
 	shuttingDown = true;
-	logger.info(`${signal} received. Shutting down CRAFTS...`);
+	logger.info(`${signal} received. Shutting down CRAFTS...`, { event: 'shutdown' });
 	try {
 		// primero dejo de aceptar conexiones y espero a las peticiones en curso;
 		// después cierro las instancias DuckDB
 		await closeServer();
 		await duckdbManager.closeAll();
-		logger.info('CRAFTS stopped');
+		// las analíticas pendientes
+		await analytics.flush();
+		logger.info('CRAFTS stopped', { event: 'shutdown' });
 	} catch (error) {
-		logger.error({ error: error.message, stack: error.stack, info: 'Error while shutting down CRAFTS' });
+		logger.error('Error while shutting down CRAFTS', { event: 'shutdown', error: error.message, stack: error.stack });
 		process.exitCode = 1;
 	}
 }
@@ -224,6 +237,6 @@ process.once('SIGTERM', () => void shutdown('SIGTERM'));
 process.once('SIGINT', () => void shutdown('SIGINT'));
 
 start().catch(error => {
-	logger.error({ error: error.message, stack: error.stack, info: 'Could not start CRAFTS' });
+	logger.error('Could not start CRAFTS', { event: 'startup', error: error.message, stack: error.stack });
 	process.exitCode = 1;
 });

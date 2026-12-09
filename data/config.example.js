@@ -29,6 +29,7 @@ const config = {
 	// with PATCH /users/{login}/quotas
 	defaultQuotas: {
 		maxApis: 3,
+		maxSecrets: 10, // secrets (credentials of endpoints) per user
 		maxFilesBytes: 200 * 1024 * 1024, // 200 MB of files per user
 		maxUploadBytes: 50 * 1024 * 1024, // 50 MB per upload
 		duckdbMemoryMB: 256, // memory of each DuckDB instance (files endpoint)
@@ -112,12 +113,17 @@ const config = {
     	 	max: 100000
     	 }
        }
-	}
- 	
- 	// google analytics (optional, uncomment to enable)
- 	//, gaMeasurementId: "YOURID",
- 	//gaApiSecret: "YOURSECRET",
- 	//gaURLbase: "https://www.google-analytics.com/mp/collect"
+	},
+
+	// calls to a source (SPARQL query, query on files, call to an API of another server) that take
+	// longer than this go to the log as warnings (event "slow")
+	slowCallMs: 5000
+
+	// Google Analytics 4 (optional, uncomment to enable): one "api_call" event per request, sent in
+	// batches (Measurement Protocol); see README for the parameters to register in GA4
+	//, gaMeasurementId: "G-XXXXXXXXXX",
+	//gaApiSecret: "YOURSECRET",
+	//gaURLbase: "https://www.google-analytics.com/mp/collect"
 }
 
 module.exports = config

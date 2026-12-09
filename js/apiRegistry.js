@@ -29,7 +29,10 @@ function apiFilePath(apiId) {
 }
 
 // CARGA DE LAS APIS DE TODOS LOS USUARIOS (si falla una, se registra y se sigue)
+// dic-26 (fase 3): en dos pasadas: primero se leen (y migran) las configuraciones, para que los secretos
+// del formato anterior tomen sus urls de las APIs que los usan, y después se despliegan
 async function loadAll() {
+	const loaded = [];
 	for (const login of userStore.logins()) {
 		for (const apiId of userStore.apisOf(login)) {
 			try {
@@ -45,18 +48,62 @@ async function loadAll() {
 					await storeMigratedSecrets(migration, login);
 					await util.saveFile(await backupPath(path, migration.fromVersion), apiConfig);
 					await util.saveFile(path, migration.config);
-					logger.warn({ apiId, notes: migration.notes,
-						info: `API configuration migrated to schema ${configMigrator.CURRENT_VERSION}; previous version kept as backup` });
+					logger.warn(`API configuration migrated to schema ${configMigrator.CURRENT_VERSION}; previous version kept as backup`, { event: 'api', apiId, notes: migration.notes });
 					apiConfig = migration.config;
 				}
-				// no se vuelve a validar el modelo: se validó al publicarlo
-				await deploy(create(apiConfig, false, login));
+				loaded.push({ apiId, login, apiConfig });
 			} catch (err) {
-				logger.error('The initialization of the API "' + apiId + '" has failed: ' + err.message);
+				logger.error('The initialization of the API "' + apiId + '" has failed: ' + err.message, { event: 'api' });
 			}
 		}
 	}
-	logger.info('The initialization of the APIs has finished');
+	// secretos del formato anterior: sus urls son las de los endpoints que los usan
+	if (secretStore.legacyPending()) {
+		for (const { apiConfig } of loaded) {
+			for (const { auth, url } of authTargets(apiConfig))
+				if (auth.owner == null)
+					secretStore.adoptLegacyUrl(auth.secret, url);
+		}
+		await secretStore.finishLegacyMigration();
+	}
+	for (const { apiId, login, apiConfig } of loaded) {
+		try {
+			// no se vuelve a validar el modelo: se validó al publicarlo
+			await deploy(create(apiConfig, false, login));
+		} catch (err) {
+			logger.error('The initialization of the API "' + apiId + '" has failed: ' + err.message, { event: 'api' });
+		}
+	}
+	logger.info('The initialization of the APIs has finished', { event: 'api' });
+}
+
+// endpoints de una configuración que usan un secreto: { ep, where, auth, url }, con la URL a la que
+// se mandan las credenciales (sparqlUpdate hereda auth y sparqlURI del endpoint si no los tiene)
+function authTargets(apiConfig) {
+	const out = [];
+	for (const ep of apiConfig.endpoints ?? []) {
+		if (ep.auth?.secret != null)
+			out.push({ ep, where: `endpoint "${ep.id}"`, auth: ep.auth, url: ep.type === 'crafts' ? ep.baseURL : ep.sparqlURI });
+		const update = ep.sparqlUpdate;
+		const updateAuth = update?.auth ?? (update != null ? ep.auth : null);
+		if (updateAuth?.secret != null)
+			out.push({ ep, where: `endpoint "${ep.id}" (sparqlUpdate)`, auth: updateAuth, url: update.sparqlURI ?? ep.sparqlURI });
+	}
+	return out.filter(target => target.url != null);
+}
+
+// el secreto de un endpoint de una API de owner: el secreto, o un error que dice por qué no vale
+function checkSecret(target, owner) {
+	const { auth, url, where } = target;
+	const secret = secretStore.resolve(auth, owner);
+	const label = auth.owner != null ? `"${auth.owner}/${auth.secret}"` : `"${auth.secret}"`;
+	if (secret == null)
+		return { error: `${where}: secret ${label} does not exist` };
+	if (!secretStore.canUse(secret, owner))
+		return { error: `${where}: secret ${label} cannot be used by "${owner}"` };
+	if (!secretStore.urlAllowed(secret.urls, url))
+		return { error: `${where}: secret ${label} cannot be sent to ${url} (it is not in the urls of the secret)` };
+	return { secret };
 }
 
 // copia de seguridad sin pisar otra anterior (p.ej. la de la migración de la fase 0)
@@ -88,13 +135,12 @@ async function prepareConfig(body, owner) {
 	const migration = configMigrator.migrate(body);
 	configSchema.validateConfig(migration.config);
 	await storeMigratedSecrets(migration, owner);
-	// los secretos referenciados tienen que existir y el dueño poder usarlos
-	for (const ep of migration.config.endpoints) {
-		for (const target of [ep, ep.sparqlUpdate]) {
-			const name = target?.auth?.secret;
-			if (name != null && !secretStore.canUse(name, owner))
-				throw new Error(`endpoint "${ep.id}": secret "${name}" does not exist or cannot be used by "${owner}"`);
-		}
+	// los secretos referenciados tienen que existir, el dueño poder usarlos y la URL del endpoint
+	// estar entre las de cada secreto (dic-26, fase 3)
+	for (const target of authTargets(migration.config)) {
+		const { error } = checkSecret(target, owner);
+		if (error != null)
+			throw new Error(error);
 	}
 	return { config: migration.config, notes: migration.notes };
 }
@@ -123,14 +169,15 @@ function create(apiConf, test, owner) {
 		api.qtempsById[qt.id] = qt;
 	api.endpointsById = Object.create(null);
 	// credenciales de un secreto; no enumerables, así que no aparecen en hashes ni en logs
-	const withAuth = (runtimeEp, auth) => {
+	// (dic-26, fase 3: sólo si el dueño puede usarlo y la URL está entre las del secreto)
+	const withAuth = (runtimeEp, auth, url) => {
 		if (auth?.secret == null)
 			return;
-		const credentials = secretStore.credentials(auth.secret);
-		if (credentials == null)
-			logger.error({ apiId: apiConfig.apiId, endpoint: runtimeEp.id, info: `secret "${auth.secret}" not found` });
+		const { secret, error } = checkSecret({ auth, url, where: `endpoint "${runtimeEp.id}"` }, owner);
+		if (error != null)
+			logger.error('Endpoint initialization failed', { event: 'api', apiId: apiConfig.apiId, endpoint: runtimeEp.id, error: error?.message ?? String(error) });
 		else
-			Object.defineProperty(runtimeEp, 'authInfo', { value: credentials });
+			Object.defineProperty(runtimeEp, 'authInfo', { value: secretStore.credentials(secret) });
 	};
 	for (const ep of api.config.endpoints) {
 		// copia de ejecución; _netGuard no es enumerable, así que no cambia los hashes de caché
@@ -139,7 +186,7 @@ function create(apiConf, test, owner) {
 		if (sparqlUpdate != null)
 			runtimeEp.sparqlUpdate = sparqlUpdate;
 		Object.defineProperty(runtimeEp, '_netGuard', { value: netGuard && ep.type !== 'files' });
-		withAuth(runtimeEp, auth);
+		withAuth(runtimeEp, auth, ep.type === 'crafts' ? ep.baseURL : ep.sparqlURI);
 		api.endpointsById[ep.id] = runtimeEp;
 		// endpoint de actualización normalizado, con type "sparql"
 		if (sparqlUpdate) {
@@ -154,7 +201,7 @@ function create(apiConf, test, owner) {
 			epu.sparqlURI ??= ep.sparqlURI;
 			epu.graphURI ??= ep.graphURI;
 			epu.httpMethod ??= ep.httpMethod;
-			withAuth(epu, updateAuth ?? auth);
+			withAuth(epu, updateAuth ?? auth, epu.sparqlURI);
 			api.endpointsById[epu.id] = epu;
 		}
 	}
@@ -175,7 +222,7 @@ async function save(apiconf, owner) {
 	} catch (err) {
 		throw new Error(`Error saving the API file: ${err.message}`);
 	}
-	logger.info(`API "${apiconf.apiId}" has been saved`);
+	logger.info(`API "${apiconf.apiId}" has been saved`, { event: 'api' });
 }
 
 // DESPLIEGUE
@@ -197,7 +244,7 @@ async function deploy(api) {
 	for (const ep of changes.added)
 		await duckdbManager.initializeEndpoint(apiId, ep.id, limits, { dataset: ep.dataset, owner: api.owner });
 	apis[apiId] = api;
-	logger.info(`API "${apiId}" has been deployed`);
+	logger.info(`API "${apiId}" has been deployed`, { event: 'api' });
 }
 
 // BORRADO
@@ -217,7 +264,7 @@ async function remove(api, owner) {
 	const changes = getFilesEndpointChanges(api, null);
 	await duckdbManager.deleteAPI(apiId, changes.removed.map(ep => ep.id));
 	delete apis[apiId];
-	logger.info(`API "${apiId}" has been deleted`);
+	logger.info(`API "${apiId}" has been deleted`, { event: 'api' });
 }
 
 function getFilesEndpointChanges(previousApi, nextApi) {
@@ -271,9 +318,13 @@ async function reconfigureFilesEndpoints(owner) {
 }
 
 // APIs que usan un secreto
-function usingSecret(name) {
-	return ids().filter(apiId => apis[apiId].config.endpoints.some(ep =>
-		ep.auth?.secret === name || ep.sparqlUpdate?.auth?.secret === name));
+// APIs que usan un secreto (el de owner con ese nombre), según la resolución de cada una
+function usingSecret(owner, name) {
+	const secret = secretStore.get(owner, name);
+	if (secret == null)
+		return [];
+	return ids().filter(apiId => authTargets(apis[apiId].config)
+		.some(target => secretStore.resolve(target.auth, apis[apiId].owner) === secret));
 }
 
 module.exports = {
@@ -282,6 +333,8 @@ module.exports = {
 	loadAll,
 	prepareConfig,
 	usingSecret,
+	authTargets,
+	checkSecret,
 	create,
 	save,
 	deploy,
