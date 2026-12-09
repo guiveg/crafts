@@ -1,0 +1,282 @@
+paths:
+  /users:
+    get:
+      summary: Get the list of CRAFTS users (requires root access)
+      security:
+        - BasicAuth: []
+      tags:
+        - user
+      operationId: getUsers
+      responses:
+        "200":
+          description: The list of users
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  $ref: "#/components/schemas/UserData"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      summary: Create a CRAFTS user
+      tags:
+        - user
+      operationId: postUser
+      requestBody:
+        description: User info to create the user
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/User"
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /users/{login}/{actKey}:
+    get:
+      summary: Activate a CRAFTS user
+      tags:
+        - user
+      operationId: activateUser
+      parameters:
+        - name: login
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: actKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: User activated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /users/{login}:
+    get:
+      summary: Get a CRAFTS user
+      security:
+        - BasicAuth: []
+      tags:
+        - user
+      operationId: getUser
+      parameters:
+        - name: login
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserData"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    put:
+      summary: Update a CRAFTS user
+      security:
+        - BasicAuth: []
+      tags:
+        - user
+      operationId: putUser
+      parameters:
+        - name: login
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        description: User info to update the user
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/User"
+      responses:
+        "200":
+          description: User updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      summary: Delete a CRAFTS user
+      security:
+        - BasicAuth: []
+      tags:
+        - user
+      operationId: deleteUser
+      parameters:
+        - name: login
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: User deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /users/{login}/quotas:
+    patch:
+      summary: Change the quotas of a CRAFTS user (requires root access). Missing values keep their current value
+      security:
+        - BasicAuth: []
+      tags:
+        - user
+      operationId: patchUserQuotas
+      parameters:
+        - name: login
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Quotas"
+      responses:
+        "200":
+          description: Quotas updated; the response includes the effective quotas
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"

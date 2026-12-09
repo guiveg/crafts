@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, shrink-to-fit=no">
+    
+    <meta name="description" content="CRAFTS: Configurable REST APIs For Triple Stores">
+    <meta name="author" content="Guillermo Vega Gorgojo">
+
+    <title>CRAFTS: Configurable REST APIs For Triple Stores</title>
+    
+    <!-- Bootstrap core CSS -->
+    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/css/bootstrap.min.css" 
+    	integrity="sha384-Vkoo8x4CGsO3+Hhxv8T/Q5PaXtkKtu6ug5TOeNV6gBiFeWPGFN9MuhOf23Q9Ifjh" crossorigin="anonymous">
+
+    <!-- Custom styles for this template -->
+    <style>
+	  .container {
+		  padding-top: 2rem;
+		  max-width: 960px;
+	  }
+	  .overflow-hidden { overflow: hidden; }
+    </style> 
+  </head>
+
+  <body>
+    <div class="container">
+  	  <h1>Welcome to CRAFTS!</h1>
+  	  <p><em>CRAFTS (Configurable REST APIs For Triple Stores)</em> is a configurable generator of REST APIs to simplify access to triple stores.
+CRAFTS allows knowledge engineers to configure REST APIs over multiple triple stores. 
+Web developers can then use a CRAFTS API to read and write Linked Open Data. 
+CRAFTS automatically handles the translation of API calls into SPARQL queries, delivering results in JSON format. 
+Since version 3, a CRAFTS API can also integrate tabular data files (CSV, JSON or Parquet) alongside SPARQL endpoints.
+The API of CRAFTS is uniform, domain-independent, and described with the OpenAPI specification.</p>
+
+	  <p>Please cite CRAFTS as:</p>
+
+	  <p><cite>G. Vega-Gorgojo, "CRAFTS: Configurable REST APIs for Triple Stores," in IEEE Access, vol. 10, pp. 32426-32441, 2022, doi: 10.1109/ACCESS.2022.3160610.</cite><br><a href="https://ieeexplore.ieee.org/document/9737489">Get the publication PDF.</a></p>
+
+  	  
+  	  <h2>Target audience</h2>
+      <ul>
+        <li>Web developers struggling with Linked Open Data</li>
+        <li>Semantic Web practitioners</li>
+      </ul>
+      
+  	  <h2>Key features</h2>
+      <ul>
+        <li>Generic approach for creating REST APIs over Linked Open Data</li>
+        <li>Expose RDF resources through a CRAFTS API</li>
+        <li>Read and write operations over RDF resources</li>
+        <li>Easy formulation of parametrized SPARQL queries</li>
+        <li>Access to multiple triple stores</li>
+        <li>"Files" endpoints: upload CSV, JSON or Parquet files and query them with DuckDB</li>
+        <li>Integration of SPARQL and file data in the same resource model</li>
+      </ul>
+    
+      <h2>Documentation</h2>
+      <p>The CRAFTS API is documented <a href='./docs/'>here</a>.</p>
+        
+      <h2>GitHub</h2>
+      <p>CRAFTS is available in a <a href='https://github.com/guiveg/crafts'>GitHub repository</a>.</p>
+    
+      <h2>First steps</h2>
+      <ol>
+        <!--li><a href='./docs/#/user/postUser'>Sign up in CRAFTS</a></li-->
+        <li><a href='#' role="button" data-toggle="modal" data-target="#signupModal">Sign up in CRAFTS</a></li>
+        <div id="alertaUsuario"></div>
+        <li><a href='./apis'>Check existing CRAFTS APIs</a> (requires to sign in)</li>
+        <li>Use an existing CRAFTS API to gather resources (requires to sign in)</li>       
+        <!--li>Follow the documentation <a href='./docs/#/api/putApi'>to configure your own API</a> (requires to sign in)</li-->
+      </ol>
+      
+      <h2>Training</h2>
+		<ul>
+			<li><a href='./CRAFTSslides.pdf'>Some slides</a> with an introduction to CRAFTS</li>
+			<li>Check <a href='./CRAFTSaccess101.pdf'>this guide</a> for learning to use a CRAFTS API.</li>
+			<li>Check <a href='./CRAFTSconfig101.html'>this guide</a> for learning to configure your own CRAFTS API.</li>
+		</ul>
+      
+<iframe width="560" height="315" src="https://www.youtube.com/embed/L_uGQDUKzeA" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+          
+      <h2>Contact and more</h2>     
+      <!--p>CRAFTS has been partially funded by <a href="https://crossforest.eu/">Cross-Forest</a>, a European project (grant 2017-EU-IA-0140) that aims to produce Linked Open Data in the forestry domain to forecast wood quality and to limit forest fires propagation.</p-->
+      <p>You can send suggestions and comments to <a href="mailto:guiveg@tel.uva.es?Subject=CRAFTS">Guillermo</a> 
+      (the creator of CRAFTS)</p>
+    </div>
+    
+<!-- Modal -->
+<div class="modal fade" id="signupModal" tabindex="-1" role="dialog" aria-labelledby="signupModalLabel" aria-hidden="true">
+  <div class="modal-dialog" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="signupModalLabel">Sign up in CRAFTS</h5>
+        <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+          <span aria-hidden="true">&times;</span>
+        </button>
+      </div>
+      <div class="modal-body">
+<form id="signupForm" class="was-validated">
+  <div class="form-group">
+    <label for="inputLogin">Login</label>
+    <input pattern=".{4,}" type="text" class="form-control" id="inputLogin" required>
+    <div class="invalid-feedback">Logins have a minimum length of 4 characters.</div>
+  </div>
+  <div class="form-group">
+    <label for="inputPassword">Password</label>
+    <input pattern=".{6,}" type="password" class="form-control" id="inputPassword" required>
+    <div class="invalid-feedback">Passwords have a minimum length of 6 characters.</div>
+  </div>
+  <div class="form-group">
+    <label for="inputFirstName">First name</label>
+    <input type="text" class="form-control" id="inputFirstName" required>
+  </div>
+  <div class="form-group">
+    <label for="inputLastName">Last name</label>
+    <input type="text" class="form-control" id="inputLastName" required>
+  </div>
+  <div class="form-group">
+    <label for="inputEmail">Email</label>
+    <input type="email" class="form-control" id="inputEmail" aria-describedby="emailHelp" required>
+    <small id="emailHelp" class="form-text text-muted">Include a valid email to activate your account.</small>
+  </div>
+</form>
+      </div>
+      <div class="modal-footer">
+        <button id="submitFormButton" type="button" class="btn btn-primary">Submit form</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+	<!-- FOOTER -->
+	<footer class="container">
+	  <!--p class="float-right"><a href="#">Back to top</a></p-->
+	  <p>&copy; 2021-2026 <a href="https://www.gsic.uva.es/members/guiveg">Guillermo Vega Gorgojo</a></p>
+    </footer>
+        
+ 	<!-- Javascript files -->    
+	<script src="https://code.jquery.com/jquery-3.4.1.slim.min.js" integrity="sha384-J6qa4849blE2+poT4WnyKhv5vZF5SrPo0iEjwBvKU7imGFAV0wwj1yYfoRSJoZ+n" crossorigin="anonymous"></script>
+	<script src="https://cdn.jsdelivr.net/npm/popper.js@1.16.0/dist/umd/popper.min.js" integrity="sha384-Q6E9RHvbIyZFJoft+2mJbHaEWldlvI9IOYy5n3zV9zzTtmI3UksdQRVvoxMfooAo" crossorigin="anonymous"></script>
+	<script src="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/js/bootstrap.min.js" integrity="sha384-wfSDF2E50Y2D1uUdj0O3uMBJnjuUD4Ih7YwaYd1iqfktj0Uod8GCExl3Og8ifwB6" crossorigin="anonymous"></script>	    	
+    
+    <script>
+    	$("#submitFormButton").click(function() {
+    		// obtengo referencia al formulario y compruebo si es válido
+    		const form = document.getElementById("signupForm");
+	    	if (form.checkValidity()) {
+  				//console.log("Formulario válido");
+  				// recojo campos
+  				const userInfo = {
+  					login: $("#inputLogin").val(),
+  					password: $("#inputPassword").val(),
+  					firstName: $("#inputFirstName").val(),
+  					lastName: $("#inputLastName").val(),
+  					email: $("#inputEmail").val()
+  				};
+  				//console.log(userInfo);
+  				
+  				// cierro el modal
+  				$("#signupModal").modal('toggle');
+  				  				
+  				// mando la petición con fetch
+  				fetch('./users', {
+  				//fetch('https://forestexplorer.gsic.uva.es/crafts/users', {
+ 						method: 'POST',
+						headers: {
+						'Content-Type': 'application/json',
+					},
+  					body: JSON.stringify(userInfo)
+				})
+				.then(response => response.json())
+				.then(data => {
+					// éxito, incluyo alerta
+					const alerta = 
+						'<div class="alert alert-success alert-dismissible fade show" role="alert"> \
+							<div id="mensajeAlertaUsuario">' + data.message + '</div> \
+							<button type="button" class="close" data-dismiss="alert" aria-label="Close"> \
+								<span aria-hidden="true">&times;</span> \
+							</button> \
+						</div>';
+					// le enchufo el contenido al div alertaUsuario
+					$('#alertaUsuario').html(alerta);
+					//console.log('Success: ', data); // mejorar presentación 
+				}).catch((error) => {
+					// error, incluyo alerta
+					const alerta = 
+						'<div class="alert alert-danger alert-dismissible fade show" role="alert"> \
+							<div id="mensajeAlertaUsuario">User creation failed: ' + error.message + '</div> \
+							<button type="button" class="close" data-dismiss="alert" aria-label="Close"> \
+								<span aria-hidden="true">&times;</span> \
+							</button> \
+						</div>';
+					// le enchufo el contenido al div alertaUsuario
+					$('#alertaUsuario').html(alerta);
+					//console.error('Error: ', error);// mejorar presentación 
+				});	    		
+			} //else console.log("Formulario NO válido"); // no hago más			
+		});
+    </script>
+  </body>
+</html>

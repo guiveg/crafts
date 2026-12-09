@@ -1,0 +1,20 @@
+{
+  "root": {
+    "login": "root",
+    "password": "changeme",
+    "email": "root@example.org",
+    "created": "2026-01-01T00:00:00.000Z",
+    "apis": {}
+  },
+  "alice": {
+    "login": "alice",
+    "password": "a-long-password",
+    "email": "alice@example.org",
+    "firstName": "Alice",
+    "lastName": "Example",
+    "created": "2026-01-01T00:00:00.000Z",
+    "activated": "2026-01-01T00:05:00.000Z",
+    "quotas": { "maxApis": 10, "maxFilesBytes": 2147483648 },
+    "apis": {}
+  }
+}

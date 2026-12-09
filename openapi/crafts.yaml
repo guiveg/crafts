@@ -1,0 +1,33 @@
+# Especificación OpenAPI de CRAFTS (raíz). js/openapi.js la combina con paths/ y schemas/;
+# info.version y servers se rellenan al arrancar a partir de package.json y la configuración.
+openapi: 3.0.0
+info:
+  title: Configurable RESTful APIs For Triple Stores
+  license:
+    name: Apache 2.0
+    url: http://www.apache.org/licenses/LICENSE-2.0
+  contact:
+    name: Guillermo Vega-Gorgojo
+    url: https://www.gsic.uva.es/members/guiveg
+    email: guiveg@tel.uva.es
+tags:
+  - name: user
+    description: Operations with users
+  - name: api
+    description: Operations with CRAFT APIs
+  - name: resource
+    description: Resource operations with a CRAFTS API
+  - name: file
+    description: File operations with a CRAFTS API
+  - name: query
+    description: Query operations with a CRAFTS API
+  - name: secret
+    description: Credentials of endpoints stored on the server (root only)
+components:
+  securitySchemes:
+    BasicAuth:
+      type: http
+      scheme: basic
+    BearerAuth:
+      type: http
+      scheme: bearer
