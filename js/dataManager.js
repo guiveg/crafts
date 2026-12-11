@@ -1391,6 +1391,11 @@ function transformValue(transform, value, context, qinfo = null) {
 	switch (transform.operation) {
 		case "mustache":
 			return mustache.render(transform.template, context, {}, util.RAW_MUSTACHE);
+		case "map":
+			const key = String(value);
+			return Object.hasOwn(transform.mappings, key)
+				? transform.mappings[key]
+				: value;
 		case "regex":
 			return String(value).replace(compiledRegex(transform.pattern, transform.flags ?? ""), transform.replacement);
 		case "toNumber": {

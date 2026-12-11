@@ -470,6 +470,20 @@ components:
               - operation
               - pattern
               - replacement
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - map
+              mappings:
+                type: object
+                description: Correspondencias entre valores de entrada y salida. Las claves se  interpretan como la representación en cadena del valor de entrada. Si no existe una correspondencia, se conserva el valor original
+                additionalProperties: true
+            required:
+              - operation
+              - mappings
     TransformsFull:
       type: array
       minItems: 1
@@ -536,6 +550,26 @@ components:
               - variable
               - pattern
               - replacement
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - map
+              source:
+                type: string
+              variable:
+                type: string
+              mappings:
+                type: object
+                description: Correspondencias entre valores de entrada y salida. Las claves se  interpretan como la representación en cadena del valor de entrada. Si no existe una correspondencia, se conserva el valor original
+                additionalProperties: true
+            required:
+              - operation
+              - source
+              - variable
+              - mappings
     JoinInput:
       type: object
       description: Si se indica container, se recoge label de cada fila, se omiten las filas que no lo contengan y se aplanan los valores que sean arrays
