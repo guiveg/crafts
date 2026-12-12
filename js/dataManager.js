@@ -1005,7 +1005,8 @@ const OUTPUT_EXPRESSIONS = {
 	"xsd:decimal": col => `TRY_CAST(${col} AS DOUBLE)`,
 	"xsd:boolean": col => `TRY_CAST(${col} AS BOOLEAN)`,
 	"iri": col => `TRY_CAST(${col} AS VARCHAR)`,
-	"wkt": col => `TRY_CAST(${col} AS VARCHAR)`
+	"wkt": col => `TRY_CAST(${col} AS VARCHAR)`,
+	"json": col => `TRY_CAST(${col} AS JSON)`
 };
 // valor de una entrada según su tipo; undefined si no encaja
 function typedInput(value, type) {
@@ -1223,7 +1224,7 @@ ON ${joinCondition}`;
 			const rowobj = {};
 			for (const outel of ext.output) {
 				if (row[outel.label] != null)
-					rowobj[outel.label] = row[outel.label];
+					rowobj[outel.label] = outel.datatype === 'json'? JSON.parse(row[outel.label]) : row[outel.label];
 			}
 			// guardo
 			objaux[ext.container].push(rowobj);
@@ -1231,7 +1232,7 @@ ON ${joinCondition}`;
 		else {
 			// incluyo los valores
 			for (const outel of ext.output) {
-				const value = row[outel.label];
+				const value = outel.datatype === 'json'? JSON.parse(row[outel.label]) : row[outel.label];
 				if (value == null)
 					continue;
 				if (!objaux[outel.label])

@@ -850,6 +850,7 @@ components:
                   - xsd:boolean
                   - iri
                   - wkt
+                  - json
             required:
               - column
               - label
