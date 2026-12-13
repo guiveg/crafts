@@ -1141,6 +1141,10 @@ function validateCalls(api, qt, i) {
 		}
 		else if (target.qtempsById[call.query] == null)
 			throw new Error(`Wrong "query" in ${where}: "${call.query}" does not exist in the API "${target.config.apiId.replace(/_testing$/, "")}"`);
+		for (const param of call.when == null ? [] : [call.when].flat()) {
+			if (!declared.has(param))
+				throw new Error(`Wrong "when" in ${where}: "${param}" is not a parameter of the template`);
+		}
 		for (const [name, value] of Object.entries(call.args ?? {})) {
 			if (typeof value !== "string" || !value.includes("{{"))
 				continue;

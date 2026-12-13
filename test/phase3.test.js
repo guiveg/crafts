@@ -51,7 +51,14 @@ const composedApi = () => ({ schemaVersion: 3, apiId: 'comp', versionCode: 1,
 	queryTemplates: [{ id: 'todas', description: 'Parcelas de las dos APIs (IRIs con el patrón `^http://ex\\.org/p[12]/[a-z0-9]+$`)',
 		calls: [{ endpoint: 'b', query: 'grandes', args: { min: '{{min}}' } }, { endpoint: 'b2', query: 'grandes', args: { min: '{{min}}' } }],
 		variables: [{ label: 'plot', type: 'iri' }, { label: 'area', type: 'number' }, { label: 'source', type: 'string' }],
-		parameters: [{ label: 'min', type: 'number', optional: true }] }]
+		parameters: [{ label: 'min', type: 'number', optional: true }] },
+	// dic-26: llamadas condicionales
+	{ id: 'elegidas', calls: [
+		{ endpoint: 'b', query: 'grandes', args: { min: '{{min}}' }, when: 'uno' },
+		{ endpoint: 'b2', query: 'grandes', args: { min: '{{min}}' }, when: ['dos', 'todas'] }],
+		variables: [{ label: 'plot', type: 'iri' }, { label: 'source', type: 'string' }],
+		parameters: [{ label: 'min', type: 'number', optional: true }, { label: 'uno', type: 'boolean', optional: true },
+			{ label: 'dos', type: 'boolean', optional: true }, { label: 'todas', type: 'string', optional: true }] }]
 });
 
 // especificación que swagger-ui-init.js da a Swagger UI: se ejecuta el fichero con un SwaggerUIBundle
@@ -104,6 +111,26 @@ describe('composición de APIs del mismo servidor', () => {
 		// sin "min", la otra plantilla usa su valor por defecto
 		const all = await get('/apis/comp/query?id=todas');
 		assert.equal(all.data.results.bindings.length, 5);
+	});
+
+	test('"when": una llamada sólo se hace si alguno de sus parámetros tiene valor (false no cuenta)', async () => {
+		const sources = async params => {
+			const r = await get('/apis/comp/query?' + qs({ id: 'elegidas', min: 5, ...params }));
+			assert.equal(r.status, 200, JSON.stringify(r.data));
+			return [...new Set(r.data.results.bindings.map(b => b.source.value))].sort();
+		};
+		assert.deepEqual(await sources({}), []);
+		assert.deepEqual(await sources({ uno: true }), ['b']);
+		assert.deepEqual(await sources({ uno: false, dos: true }), ['b2']);
+		assert.deepEqual(await sources({ uno: true, todas: 'si' }), ['b', 'b2']);
+		const r = await get('/apis/comp/query?' + qs({ id: 'elegidas', dos: true }));
+		assert.doesNotMatch(r.data.query, /^b: /m, 'la llamada que no se hace no sale en "query"');
+		// al publicar, "when" sólo puede nombrar parámetros de la plantilla
+		const conf = composedApi();
+		conf.queryTemplates[1].calls[0].when = 'tres';
+		const bad = await put('/apis/comp', conf);
+		assert.equal(bad.status, 400);
+		assert.match(bad.data.message, /"tres" is not a parameter of the template/);
 	});
 
 	test('al cambiar los datos de una API se limpia la caché de las que la usan', async () => {

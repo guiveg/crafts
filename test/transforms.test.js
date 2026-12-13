@@ -61,8 +61,8 @@ test('json da objetos, arrays y textos; lo que no es JSON no sale', async () => 
 	assert.equal(c.lista, 'texto');
 });
 
-test('al publicar, map pide alguna correspondencia y valores sencillos', async () => {
-	for (const mappings of [{}, { A: { anidado: true } }, { A: [1] }]) {
+test('al publicar, map pide alguna correspondencia', async () => {
+	for (const mappings of [{}]) {
 		const conf = api();
 		conf.model[0].extractors[0].transforms[0].mappings = mappings;
 		const r = await request(server, 'PUT', '/apis/tt', { auth: ROOT, json: conf });
@@ -74,4 +74,36 @@ test('la OpenAPI de la API describe las salidas json', async () => {
 	const r = await get('/apis/tt/openapi.json');
 	assert.equal(r.status, 200);
 	assert.match(JSON.stringify(r.data.components.schemas.Plot), /JSON value/);
+});
+
+test('map puede dar objetos y arrays; mustache llega a los campos de un objeto json', async () => {
+	const conf = api();
+	conf.model[0].extractors[0].transforms[0].mappings = { A: { nivel: 1, nombre: 'Alta' }, B: ['b1', 'b2'] };
+	conf.model[0].extractors[0].labels.push('nombreEs');
+	conf.model[0].extractors[0].transforms.push({ source: 'nombres', variable: 'nombreEs', operation: 'mustache', template: '{{nombres.es}}' });
+	const r = await request(server, 'PUT', '/apis/tt', { auth: ROOT, json: conf });
+	assert.equal(r.status, 200, JSON.stringify(r.data));
+	const a = (await get('/apis/tt/resource?' + qs({ id: 'Plot', iri: 'http://ex.org/p/a' }))).data;
+	assert.deepEqual(a.clase, { nivel: 1, nombre: 'Alta' });
+	assert.equal(a.nombreEs, 'Pino');
+	// vuelvo a la configuración de las otras pruebas
+	assert.equal((await request(server, 'PUT', '/apis/tt', { auth: ROOT, json: api() })).status, 200);
+});
+
+test('json en plantillas de ficheros: literal rdf:JSON con el texto JSON', async () => {
+	const conf = api();
+	conf.queryTemplates = [{ id: 'nombres', endpoint: 'f',
+		template: "SELECT 'http://ex.org/p/' || id AS plot, nombres, lista, [n, n * 10] AS par FROM parcelas ORDER BY id",
+		variables: [{ label: 'plot', type: 'iri' }, { label: 'nombres', type: 'json' }, { label: 'lista', type: 'json' }, { label: 'par', type: 'json' }],
+		parameters: [] }];
+	assert.equal((await request(server, 'PUT', '/apis/tt', { auth: ROOT, json: conf })).status, 200);
+	const r = await get('/apis/tt/query?id=nombres');
+	assert.equal(r.status, 200, JSON.stringify(r.data));
+	const [a, b] = r.data.results.bindings;
+	const RDFJSON = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#JSON';
+	assert.deepEqual(a.nombres, { type: 'literal', datatype: RDFJSON, value: '{"es":"Pino","en":"Pine"}' });
+	assert.deepEqual(JSON.parse(a.lista.value), [1, 2]);
+	assert.deepEqual(JSON.parse(a.par.value), [1, 10]);
+	assert.equal(b.lista, undefined, 'un texto que no es JSON no sale');
+	assert.equal((await request(server, 'PUT', '/apis/tt', { auth: ROOT, json: api() })).status, 200);
 });

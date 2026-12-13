@@ -479,14 +479,9 @@ components:
                   - map
               mappings:
                 type: object
-                description: "Output value for each input value. Keys are the input value as text (1 and \"1\" are the same key); a value without a key is kept as it is, and a key whose value is null removes it"
+                description: "Output value for each input value: any JSON value (text, number, boolean, object or array). Keys are the input value as text (1 and \"1\" are the same key); a value without a key is kept as it is, and a key whose value is null removes it"
                 minProperties: 1
-                additionalProperties:
-                  description: text, number, boolean or null
-                  not:
-                    anyOf:
-                      - type: object
-                      - type: array
+                additionalProperties: true
             required:
               - operation
               - mappings
@@ -569,14 +564,9 @@ components:
                 type: string
               mappings:
                 type: object
-                description: "Output value for each input value. Keys are the input value as text (1 and \"1\" are the same key); a value without a key is kept as it is, and a key whose value is null removes it"
+                description: "Output value for each input value: any JSON value (text, number, boolean, object or array). Keys are the input value as text (1 and \"1\" are the same key); a value without a key is kept as it is, and a key whose value is null removes it"
                 minProperties: 1
-                additionalProperties:
-                  description: text, number, boolean or null
-                  not:
-                    anyOf:
-                      - type: object
-                      - type: array
+                additionalProperties: true
             required:
               - operation
               - source
@@ -934,6 +924,8 @@ components:
                   - number
                   - integer
                   - boolean
+                  - json
+                description: 'With json, the value is a literal with datatype rdf:JSON whose value is the JSON text (a JSON column, or a list or struct of the file)'
             required:
               - label
         parameters:
@@ -961,6 +953,14 @@ components:
                     - type: string
                     - type: number
                     - type: boolean
+              when:
+                description: 'Parameter (or parameters: any of them) of this template that must have a value for the call to be made; false (or "false") counts as no value. Without "when", the call is always made'
+                oneOf:
+                  - type: string
+                  - type: array
+                    minItems: 1
+                    items:
+                      type: string
             required:
               - endpoint
               - query

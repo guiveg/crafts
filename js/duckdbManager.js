@@ -1,5 +1,6 @@
 const logger = require('./logger'); // para el logging
 const telemetry = require('./telemetry');
+const { performance } = require('node:perf_hooks');
 const queryTemplate = require('./queryTemplate');
 const path = require("node:path");
 const fs = require("node:fs/promises");
@@ -971,8 +972,10 @@ async function executeQuery(apiId, endpoint, sql, options = {}) {
 	const run = () => withEndpoint(apiId, endpoint, context => runQuery(context, sql, options));
 	if (options.qinfo == null)
 		return run();
-	telemetry.log(options.qinfo).debug({ event: 'files', endpoint, query: sql });
-	return telemetry.measure(options.qinfo, 'files', { endpoint, query: sql }, run);
+	const start = performance.now();
+	const rows = await telemetry.measure(options.qinfo, 'files', { endpoint, query: sql }, run);
+	telemetry.log(options.qinfo).debug({ event: 'files', endpoint, query: sql, rows: rows.length, ms: Math.round(performance.now() - start) });
+	return rows;
 }
 async function runQuery(context, sql, { params, alias } = {}) {
 	const { queryTimeoutMs, maxQueryRows } = context.limits;
@@ -1157,9 +1160,27 @@ function formatBinding(value, type) {
 			return formatNumber(value);
 		case "boolean":
 			return formatBoolean(value);
+		case "json":
+			return formatJson(value);
 		default:
 			return null;
 	}
+}
+// dic-26: literal rdf:JSON con el texto JSON; de una columna JSON (texto que DuckDB ya ha
+// validado), de un texto que sea JSON válido, o de una lista o estructura del fichero
+const RDF_JSON = "http://www.w3.org/1999/02/22-rdf-syntax-ns#JSON";
+function formatJson(value) {
+	let text;
+	if (typeof value === "string") {
+		try {
+			JSON.parse(value);
+			text = value;
+		} catch {
+			return null;
+		}
+	} else
+		text = JSON.stringify(value, (key, v) => typeof v === "bigint" ? Number(v) : v);
+	return text === undefined ? null : { type: "literal", datatype: RDF_JSON, value: text };
 }
 function formatInteger(value) {
 	try {
