@@ -1008,6 +1008,11 @@ const OUTPUT_EXPRESSIONS = {
 	"wkt": col => `TRY_CAST(${col} AS VARCHAR)`,
 	"json": col => `TRY_CAST(${col} AS JSON)`
 };
+// valor de una salida: las de tipo json llegan de DuckDB como texto JSON válido (TRY_CAST da NULL
+// si no lo es) y se devuelven como el valor JSON (objeto, array, texto, número…)
+function outputValue(outel, value) {
+	return outel.datatype === 'json' && typeof value === 'string' ? JSON.parse(value) : value;
+}
 // valor de una entrada según su tipo; undefined si no encaja
 function typedInput(value, type) {
 	if (value == null)
@@ -1224,7 +1229,7 @@ ON ${joinCondition}`;
 			const rowobj = {};
 			for (const outel of ext.output) {
 				if (row[outel.label] != null)
-					rowobj[outel.label] = outel.datatype === 'json'? JSON.parse(row[outel.label]) : row[outel.label];
+					rowobj[outel.label] = outputValue(outel, row[outel.label]);
 			}
 			// guardo
 			objaux[ext.container].push(rowobj);
@@ -1232,7 +1237,7 @@ ON ${joinCondition}`;
 		else {
 			// incluyo los valores
 			for (const outel of ext.output) {
-				const value = outel.datatype === 'json'? JSON.parse(row[outel.label]) : row[outel.label];
+				const value = outputValue(outel, row[outel.label]);
 				if (value == null)
 					continue;
 				if (!objaux[outel.label])
@@ -1392,11 +1397,13 @@ function transformValue(transform, value, context, qinfo = null) {
 	switch (transform.operation) {
 		case "mustache":
 			return mustache.render(transform.template, context, {}, util.RAW_MUSTACHE);
-		case "map":
+		case "map": {
+			// las claves son el texto del valor; sin correspondencia se queda igual y null lo quita
 			const key = String(value);
 			return Object.hasOwn(transform.mappings, key)
 				? transform.mappings[key]
 				: value;
+		}
 		case "regex":
 			return String(value).replace(compiledRegex(transform.pattern, transform.flags ?? ""), transform.replacement);
 		case "toNumber": {

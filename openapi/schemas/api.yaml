@@ -479,8 +479,14 @@ components:
                   - map
               mappings:
                 type: object
-                description: Correspondencias entre valores de entrada y salida. Las claves se  interpretan como la representación en cadena del valor de entrada. Si no existe una correspondencia, se conserva el valor original
-                additionalProperties: true
+                description: "Output value for each input value. Keys are the input value as text (1 and \"1\" are the same key); a value without a key is kept as it is, and a key whose value is null removes it"
+                minProperties: 1
+                additionalProperties:
+                  description: text, number, boolean or null
+                  not:
+                    anyOf:
+                      - type: object
+                      - type: array
             required:
               - operation
               - mappings
@@ -563,8 +569,14 @@ components:
                 type: string
               mappings:
                 type: object
-                description: Correspondencias entre valores de entrada y salida. Las claves se  interpretan como la representación en cadena del valor de entrada. Si no existe una correspondencia, se conserva el valor original
-                additionalProperties: true
+                description: "Output value for each input value. Keys are the input value as text (1 and \"1\" are the same key); a value without a key is kept as it is, and a key whose value is null removes it"
+                minProperties: 1
+                additionalProperties:
+                  description: text, number, boolean or null
+                  not:
+                    anyOf:
+                      - type: object
+                      - type: array
             required:
               - operation
               - source
