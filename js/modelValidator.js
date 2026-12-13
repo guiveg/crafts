@@ -1,5 +1,11 @@
 const dataManager = require('./dataManager');
 const mustache = require('mustache');
+const queryTemplate = require('./queryTemplate');
+const composition = require('./composition');
+const safeRegex = require('safe-regex2');
+const config = require('./config');
+const util = require('./util');
+const logger = require('./logger');
 
 const testiri = 'http://prueba.es';
 const testiri2 = 'http://prueba2.es';
@@ -23,35 +29,24 @@ async function validateApi(api, qinfo) {
 		let promesas = [];
 		const epus = [];		
 		// pruebo cada endpoint
-		for (let i=0; i<apiconfig.endpoints.length; i++) {		
+		for (let i=0; i<apiconfig.endpoints.length; i++) {
 			// comprobación de id no repetido
 			for (let j=0; j<i; j++) {
 				if (apiconfig.endpoints[i].id === apiconfig.endpoints[j].id)
 					throw new Error('Duplicate id in endpoints[' + j + '] and endpoints[' + i + ']');
 			}
+			
+			// si es de tipo files o crafts, no hay test
+			if (apiconfig.endpoints[i].type === "files" || apiconfig.endpoints[i].type === "crafts")
+				continue;
+			
 			// e incluyo promesa "test"
-			promesas.push( dataManager.testEndpoint(apiconfig.endpoints[i], "test", qinfo) );
+			// dic-26: con el endpoint de ejecución, que lleva la guardia de red (antes, el de la configuración)
+			promesas.push( dataManager.testEndpoint(api.endpointsById[apiconfig.endpoints[i].id], "test", qinfo) );
 			// si hay sparqlUpdate preparo configuración y hago peticiones de inserción y borrado de datos de prueba
 			if (apiconfig.endpoints[i].sparqlUpdate != null) {
 				// cojo endpoint de sparql update normalizado
 				const epu = api.endpointsById[`${apiconfig.endpoints[i].id}_update`];
-				
-				/* previo
-				// cojo referencias
-				const ep = apiconfig.endpoints[i];
-				let epu = apiconfig.endpoints[i].sparqlUpdate;
-				// incluyo id con coletilla _update
-				epu.id = ep.id + "_update";
-				// replico info del endpoint contenedor si no estuviera incluida
-				if (epu.sparqlURI == null && ep.sparqlURI != null)
-					epu.sparqlURI = ep.sparqlURI;
-				if (epu.graphURI == null && ep.graphURI != null)
-					epu.graphURI = ep.graphURI;
-				if (epu.httpMethod == null && ep.httpMethod != null)
-					epu.httpMethod = ep.httpMethod;
-				if (epu.authInfo == null && ep.authInfo != null)
-					epu.authInfo = ep.authInfo;*/
-				
 				// preparo promesa "testInsert"
 				promesas.push( dataManager.testEndpoint(epu, "testInsert", qinfo) );
 				// guardo epu para el borrado y dejar limpio el endpoint
@@ -67,19 +62,29 @@ async function validateApi(api, qinfo) {
 		// espero a que terminen todas las promesas
 		await Promise.all(promesas);
 	} catch(err) {
-		//console.error(err.stack);
+		logger.warn('endpoint test failed', { event: 'publish', apiId: qinfo.apiId, error: err.message });
 		throw new Error('Some endpoint is not working: ' + err.message);
 	}	
 	
+	// dic-26 (fase 3): APIs usadas por los endpoints "crafts": existen, sin ciclos ni cadenas largas;
+	// de las remotas se lee su configuración para comprobar elementos y plantillas
+	try {
+		composition.checkDependencies(apiconfig);
+	} catch (err) {
+		throw new Error(`Wrong "crafts" endpoints: ${err.message}`);
+	}
+	const remotes = new Map();
+	for (const ep of apiconfig.endpoints.filter(e => e.type === "crafts" && e.baseURL != null)) {
+		try {
+			remotes.set(ep.id, await composition.remoteConfig(api.endpointsById[ep.id]));
+		} catch (err) {
+			throw new Error(`Wrong "crafts" endpoint "${ep.id}": cannot read the API at ${ep.baseURL} (${err.message})`);
+		}
+	}
+	remoteConfigs.set(api, remotes);
+
 	// preparo un objeto para consultas de comprobación
 	const objr = { api }; // me quedo con la api
-	/*
-	const objr = {};
-	objr.api = {};
-	objr.api.config = apiconfig;
-	objr.api.cache = {};
-	for (const el of objr.api.config.model)
-		objr.api.cache[el.id] = {};*/
 		
 	// compruebo que cada elemento del modelo sea correcto (el formato asegurado por openApiValidator)
 	for (const [i, mel] of apiconfig.model.entries()) {
@@ -98,7 +103,7 @@ async function validateApi(api, qinfo) {
 			do {
 				// compruebo si hay ciclo (funcionará incluso si hay un extends sobre sí mismo)
 				if (melextids.includes(melaux.id)) // ciclo, aviso en el throw
-					throw new Error('Cycle in the model! Check extends from element "${mel.id}"');
+					throw new Error(`Cycle in the model! Check extends from element "${mel.id}"`);
 				// no hay ciclo, incluimos en el array
 				melextids.push( melaux.id );
 				// si hay extends comprobamos existencia
@@ -114,6 +119,13 @@ async function validateApi(api, qinfo) {
 				
 		// obtengo melext a partir de las herencias
 		const melext = dataManager.getExtendedMel(api, mel);
+		
+		// dic-26: validación de extractores y de las expresiones regulares (fase 0)
+		validateExtractors(api, mel, i);
+		validateRegexes(mel, i);
+		// dic-26 (fase 3): elemento delegado y etiquetas que vienen de otras APIs
+		validateComposition(api, mel, i, melext);
+		
 		
 		// combino todos los sublabels (2021-11-05 lo hago con melext)
 		// comprobación de labels no repetidas
@@ -133,7 +145,6 @@ async function validateApi(api, qinfo) {
 		}
 		
 		// comprobación de endpoint existente
-		// para datatype me aseguro de que no hay targetId ni embed
 		// comprobación de targetId válido
 		// comprobación de bindings alternativos
 		for (const [collectionName, collection] of [
@@ -149,7 +160,14 @@ async function validateApi(api, qinfo) {
 						`Wrong "endpoint" in model[${i}].${collectionName}[${idx}] (${mel.id}.${item.label})`
 					);
 				}
+				// dic-26 (fase 3): types, props y joins son consultas SPARQL
+				if (["files", "crafts"].includes(api.endpointsById[item.endpoint].type)) {
+					throw new Error(
+						`Wrong "endpoint" in model[${i}].${collectionName}[${idx}] (${mel.id}.${item.label}): it must be a "sparql" endpoint`
+					);
+				}
 				
+				/* desactivo: con las transformaciones tiene sentido que haya targetId y embed
 				// comprobaciones datatype
 				if (item.proptype != null && item.proptype === "datatype") {
 					if (item.targetId != null) {
@@ -164,7 +182,7 @@ async function validateApi(api, qinfo) {
 							` => "embed" is not allowed for datatype properties`
 						);
 					}
-				}				
+				}*/			
 
 				// comprobación de targetId válido
 				if (item.targetId != null && !api.modelById[item.targetId]) {
@@ -243,7 +261,7 @@ async function validateApi(api, qinfo) {
 							);
 					}
 				}
-				// NOTA: sólo se probarán los joins con source "iri" por falta de datos en source
+				// NOTA: sólo se probarán los joins con source "iri" por falta de datos en source			
 			}
 		}
 		
@@ -260,8 +278,6 @@ async function validateApi(api, qinfo) {
 		try {
 			await dataManager.getData(objr, qinfo);
 		} catch(err) {
-			//console.log(`Model ID: ${mel.id}`);
-			//console.error(err.stack);
 			
 			// fallo en la consulta, casi seguro por las restricciones
 			throw new Error(`Error testing the configuration of model[${i}] (${mel.id}). Please check your model, particularly the syntax of included restrictions. This is the message returned from the endpoint: ${err.message}`);
@@ -276,73 +292,67 @@ async function validateApi(api, qinfo) {
 				throw new Error(`Duplicate id "${qt.id}" in queryTemplates[${j}] and queryTemplates[${i}]`);
 		}
 	
-		// comprobación de endpoint existente
+		// comprobación de endpoint existente (las plantillas con "calls" no tienen)
 		const ep = api.endpointsById[qt.endpoint];
-		if (ep == null)
+		if (ep == null && qt.calls == null)
 			throw new Error(`Wrong endpoint in queryTemplates[${i}].endpoint`);
+		// dic-26 (fase 2): restricciones coherentes en los parámetros
+		checkParameters(qt, i);
+
+		// dic-26 (fase 3): plantilla que llama a plantillas de otras APIs
+		if (qt.calls != null) {
+			validateCalls(api, qt, i);
+			continue;
+		}
+		if (ep.type === "crafts")
+			throw new Error(`Wrong queryTemplates[${i}] (${qt.id}): a "crafts" endpoint is used with "calls"`);
+
+		// dic-26: plantilla (SPARQL o SQL) bien formada: huecos y secciones de parámetros declarados,
+		// ningún hueco dentro de un literal y, en SPARQL, IRIs sin "<" y ">" alrededor
+		checkTemplate(qt, i, ep.type === "files" ? "files" : "sparql");
+
+		// dic-26 (fase 2): plantillas SQL sobre ficheros: sintaxis de una sola sentencia SELECT
+		// (sin ejecutarla: los ficheros pueden subirse después)
+		if (ep.type === "files") {
+			for (const [j, variable] of qt.variables.entries()) {
+				if (variable.type == null)
+					throw new Error(`Missing "type" in queryTemplates[${i}].variables[${j}] (${qt.id}): file templates need typed variables`);
+			}
+			await checkSqlTemplate(qt, i);
+			continue;
+		}
+		if (qt.define != null && typeof qt.define !== "string")
+			throw new Error(`Wrong "define" in queryTemplates[${i}] (${qt.id})`);
+		
 		
 		// sept-26: nuevo, por si no quiero comprobar alguna plantilla
 		if (qt.notest === true)
 			continue;
 	
 		// preparo consultas de prueba con todos los parámetros y con sólo los obligatorios
+		// dic-26 (fase 2): con valores que respetan las restricciones de cada parámetro
 		const qobjtodos = {};
 		const qobjobli = {};
+		let testable = true;
 		for (const par of qt.parameters) {
-			// 2021-10-27 incluyo soporte a arrays
-			if (par.type.endsWith('[]')) {
-				// es un array, extraigo tipo (quitando "[]")
-				const tipo = par.type.substring(0, par.type.length -2);
-				// preparo arrays con la consulta de prueba				
-				switch(tipo) {			
-					case "iri":
-						qobjtodos[par.label] = [testiri, testiri2];
-						if (par.optional == null || !par.optional) 
-							qobjobli[par.label] = [testiri, testiri2];
-						break;
-					case "string":
-						qobjtodos[par.label] = [testcad, testcad2];
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = [testcad, testcad2];
-						break;
-					case "integer":
-					case "number":
-						qobjtodos[par.label] = [1, 2];
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = [1, 2];
-						break;
-					case "boolean":
-						qobjtodos[par.label] = [true, false];
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = [true, false];
-						break;			
-				}			
-			} else {
-				// sigo con la consulta de prueba que tenía de antes
-				switch(par.type) {			
-					case "iri":
-						qobjtodos[par.label] = testiri;
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = testiri;
-						break;
-					case "string":
-						qobjtodos[par.label] = testcad;
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = testcad;
-						break;
-					case "integer":
-					case "number":
-						qobjtodos[par.label] = 1;
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = 1;
-						break;
-					case "boolean":
-						qobjtodos[par.label] = true;
-						if (par.optional == null || !par.optional)
-							qobjobli[par.label] = true;
-						break;			
-				}			
-			}			
+			const value = testValue(par);
+			if (value === undefined) {
+				testable = false;
+				break;
+			}
+			qobjtodos[par.label] = value;
+			if (!isOptional(par))
+				qobjobli[par.label] = value;
+		}
+		if (!testable) {
+			logger.warn('template not tested: no test value satisfies the "pattern" of a parameter', { event: 'publish', apiId: qinfo.apiId, template: qt.id });
+			continue;
+		}
+		try {
+			validateQuery(qt, qobjtodos);
+			validateQuery(qt, qobjobli);
+		} catch (err) {
+			throw new Error(`Error testing queryTemplates[${i}] (${qt.id}): ${err.message}`);
 		}
 		
 		// lanzo consulta qobjtodos
@@ -355,7 +365,7 @@ async function validateApi(api, qinfo) {
 		}
 		// compruebo que estén las variables definidas
 		for (const [j, variable] of qt.variables.entries()) {
-		    if (!qresp.data.head.vars.includes(variable)) {
+		    if (!qresp.data.head.vars.includes(variable.label)) {
         		throw new Error(
     		        `Variable queryTemplates[${i}].variables[${j}] is not defined in the template (${qt.id})`
 	        	);
@@ -386,7 +396,15 @@ function checkCycles(api, mel) {
         // sólo sigo si no lo evalué antes
         if (!evaluados.has(evel)) {
             // obtengo targets de evelext y los incluyo en pendientes
-            for (const prop of evelext.props) {
+            // dic-26: todos los embebidos (props, types, joins y targets de extractores), no sólo props
+            const embedded = [
+                ...evelext.props,
+                ...evelext.types,
+                ...evelext.joins,
+                ...evelext.extractors.flatMap(ext => ext.targets ?? []),
+                ...evelext.targets
+            ];
+            for (const prop of embedded) {
                 if (prop.embed && prop.targetId != null) {
                     const tmel = api.modelById[prop.targetId];
                     if (tmel) {
@@ -416,11 +434,8 @@ function validateResource(iri, objr, mel, api, source) {
         throw new Error(`Resource data has NO iri at ${source}`);
     if (objr.iri !== iri) 
         throw new Error(`Resource data has a wrong iri at ${source}`);
-    try {
-        new URL(iri);
-    } catch (error) {
-        throw new Error(`The "iri" is not well-formatted. ${error.message}`);
-    }
+    if (!util.isValidIri(iri, config.maxIriLength))
+        throw new Error(`The "iri" is not well-formatted at ${source}`);
 
     // 2021-11-05 trabajo aquí con melext para manejar bien las herencias
     const melext = dataManager.getExtendedMel(api, mel);
@@ -501,11 +516,9 @@ function validateResource(iri, objr, mel, api, source) {
                 	// para types y object properties sólo puede ser una IRI
                 	// (ya que no hay objetos embebidos ni altResult)
                 	if (item.proptype == null || item.proptype === "object") {
-						try {
-							new URL(valor);
-						} catch (err) {
+						if (!util.isValidIri(valor, config.maxIriLength)) {
 							throw new Error(
-								`Bad format of resource data at ${source}.${item.label}[${j}]: ${err.message}`
+								`Bad format of resource data at ${source}.${item.label}[${j}]: invalid IRI`
 							);
 						}
 						continue;
@@ -531,11 +544,9 @@ function validateResource(iri, objr, mel, api, source) {
                 
                 // el valor sólo puede ser una IRI o un objeto embebido
                 if (typeof valor !== "object" || valor === null) {
-                    try {
-                        new URL(valor);
-                    } catch (err) {
+                    if (!util.isValidIri(valor, config.maxIriLength)) {
                         throw new Error(
-                            `Bad format of resource data at ${source}.${item.label}[${j}]: ${err.message}`
+                            `Bad format of resource data at ${source}.${item.label}[${j}]: invalid IRI`
                         );
                     }
                     continue;
@@ -688,11 +699,8 @@ function validatePatch(patch, mel, api) {
 				else { // type o object prop
 					// cada valor sólo puede ser una IRI o un objeto si está embebido
 					if (typeof valor !== 'object') {
-						try {
-							new URL(valor);
-						} catch(err) {
-							throw new Error('Bad format of value[' + j + '] at patch[' + i +']: ' + err.message);
-						}	
+						if (!util.isValidIri(valor, config.maxIriLength))
+							throw new Error('Bad format of value[' + j + '] at patch[' + i +']: invalid IRI');
 					}
 					else { // es un objeto, compruebo que esté bien
 						// 2021-mar permito embeber un recurso en una actualización
@@ -716,391 +724,467 @@ function validatePatch(patch, mel, api) {
 
 
 // VALIDACIÓN DE LAS CONSULTAS PARAMETRIZADAS
+// dic-26: los valores se convierten a su tipo y se comprueban sus restricciones; el escapado lo hace
+// queryTemplate al poner cada valor en su hueco ({{x}}): término SPARQL completo o parámetro SQL enlazado
+// valor de la petición convertido a su tipo (sin escapar)
+function parseParameterValue(valor, tipo) {
+	switch (tipo) {
+		case "iri":
+			if (!util.isValidIri(valor, config.maxIriLength))
+				throw new Error("Invalid IRI");
+			return valor;
+		case "string":
+			if (typeof valor !== "string")
+				throw new Error("Invalid type");
+			return valor;
+		case "integer": {
+			const n = Number(valor);
+			if (typeof valor === "string" && valor.trim() === "" || !Number.isSafeInteger(n))
+				throw new Error("Invalid type");
+			return n;
+		}
+		case "number": {
+			const n = Number(valor);
+			if (typeof valor === "string" && valor.trim() === "" || !Number.isFinite(n))
+				throw new Error("Invalid type");
+			return n;
+		}
+		case "boolean": {
+			if (typeof valor === "boolean")
+				return valor;
+			const b = String(valor).trim().toLowerCase();
+			if (b !== "true" && b !== "false")
+				throw new Error("Invalid type");
+			return b === "true";
+		}
+		default:
+			throw new Error("Unknown type");
+	}
+}
+function checkConstraints(par, valor) {
+	if (par.enum != null && !par.enum.some(allowed => allowed === valor))
+		throw new Error(`not one of the allowed values (${par.enum.join(", ")})`);
+	if (typeof valor === "number") {
+		if (par.min != null && valor < par.min)
+			throw new Error(`lower than ${par.min}`);
+		if (par.max != null && valor > par.max)
+			throw new Error(`greater than ${par.max}`);
+	}
+	if (par.pattern != null && typeof valor === "string" && !compiledPattern(par.pattern).test(valor))
+		throw new Error(`does not match the pattern ${par.pattern}`);
+}
+const patterns = new Map();
+function compiledPattern(pattern) {
+	let re = patterns.get(pattern);
+	if (re == null) {
+		re = new RegExp(pattern, "u");
+		patterns.set(pattern, re);
+	}
+	return re;
+}
+const isOptional = par => par.optional === true || par.default !== undefined;
+
+// dic-26 (fase 2): valores convertidos, restricciones (enum, min, max, pattern, maxItems) y valores por
+// defecto; modifica objpars con los valores listos para la plantilla (iguales para SPARQL y SQL)
 function validateQuery(qtemp, objpars) {
-	// analizo cada parámetro de la plantilla
 	for (const par of qtemp.parameters) {
-		// si existe el parámetro en la petición...
-		if (objpars[par.label] != null) {
-			// 2021-10-27 incluyo soporte a arrays
-			let tipo = par.type;
-			// ajuste tipo para arrays
-			if (par.type.endsWith('[]')) 
-				tipo = par.type.substring(0, par.type.length -2);
-			else { // si es un array lanzo error
-				if (Array.isArray(objpars[par.label])) {
-					throw new Error('The value of parameter "' + par.label + 
-						'" is not of type "' + par.type + '"');	
-				}
+		const esArray = par.type.endsWith('[]');
+		const tipo = esArray ? par.type.slice(0, -2) : par.type;
+		let valor = objpars[par.label];
+		if (valor == null) {
+			if (par.default === undefined) {
+				if (!isOptional(par))
+					throw new Error('The query template "' + qtemp.id +
+						'" requires query parameter "' + par.label + '"');
+				continue;
 			}
-			
-			// convierto en array para comprobación de parámetros genérica
-			let valores = objpars[par.label];
-			if (!Array.isArray(valores)) // convierto en array
-				valores = [objpars[par.label]];
-		
-			// compruebo si el parámetro es del tipo adecuado (y convierto a número si hace falta)
+			valor = par.default;
+		}
+		if (!esArray && Array.isArray(valor))
+			throw new Error('The value of parameter "' + par.label + '" is not of type "' + par.type + '"');
+		const valores = esArray ? (Array.isArray(valor) ? valor : [valor]) : [valor];
+		if (esArray && par.maxItems != null && valores.length > par.maxItems)
+			throw new Error(`The value of parameter "${par.label}" has more than ${par.maxItems} items`);
+		const salida = valores.map(v => {
+			let parsed;
 			try {
-				for (let j=0; j<valores.length; j++) {
-					// extraigo valor
-					let valor = valores[j];
-					// analizo según el tipo
-					switch(tipo) {
-						case "iri":
-							// lanza una excepción si la URL no es válida: https://developer.mozilla.org/en-US/docs/Web/API/URL/URL
-							new URL(valor); 
-							break;
-						case "string":
-							if (typeof valor !== "string")
-								throw new Error("Invalid type");
-							break;
-						case "integer":
-							// convertimos a número y comprobamos que es un entero
-							valor = Number(valor);
-							//console.log( "Valor: " + valor + " - es entero: " + Number.isInteger(valor));
-							if ( !Number.isInteger(valor) )
-								throw new Error("Invalid type");
-							// fue bien, actualizo objpars[par.label] si no es un array
-							if (!Array.isArray(objpars[par.label]))
-								objpars[par.label] = valor;								
-							break;
-						case "number":
-							// convertimos a número y comprobamos que la conversión fue bien
-							valor = Number(valor);
-							//console.log( "Valor: " + valor + " - no es un número: " + isNaN(valor));
-							if ( isNaN(valor) )	
-								throw new Error("Invalid type");							
-							// fue bien, actualizo objpars[par.label] si no es un array
-							if (!Array.isArray(objpars[par.label]))
-								objpars[par.label] = valor;
-							break;
-						case "boolean":
-							// parseo de la cadena
-							valor = JSON.parse(valor.toLowerCase());
-							//console.log( "Valor: " + req.query[par.label] + " - parseado: " + valor);
-							// comprobación de booleano
-							if (valor !== true && valor !== false)
-								throw new Error("Invalid type");														
-							// fue bien, actualizo objpars[par.label] si no es un array
-							if (!Array.isArray(objpars[par.label]))
-								objpars[par.label] = valor;
-							break;
-						default:
-							throw new Error("Unknown type");
-							break;
-					}
-				}				
-			} catch(error) {
-				// tipo de parámetro incorrecto
-				throw new Error('The value of parameter "' + par.label + 
-					'" is not of type "' + par.type + '"');
+				parsed = parseParameterValue(v, tipo);
+			} catch (error) {
+				throw new Error('The value of parameter "' + par.label + '" is not a valid "' + par.type + '"');
 			}
-		} else if (par.optional == null || !par.optional) {
-			// petición incorrecta, parámetro requerido
-			throw new Error('The query template "' + qtemp.id + 
-				'" requires query parameter "' + par.label + '"');
-		}			
+			try {
+				checkConstraints(par, parsed);
+			} catch (error) {
+				throw new Error(`The value of parameter "${par.label}" is ${error.message}`);
+			}
+			return parsed;
+		});
+		objpars[par.label] = esArray ? salida : salida[0];
+	}
+}
+
+// coherencia de las restricciones declaradas
+function checkParameters(qt, i) {
+	const labels = new Set();
+	for (const [j, par] of qt.parameters.entries()) {
+		const where = `queryTemplates[${i}].parameters[${j}] (${qt.id}.${par.label})`;
+		if (labels.has(par.label))
+			throw new Error(`Duplicate parameter in ${where}`);
+		labels.add(par.label);
+		const tipo = par.type.replace("[]", "");
+		if ((par.min != null || par.max != null) && tipo !== "integer" && tipo !== "number")
+			throw new Error(`Wrong ${where}: "min" and "max" are only for numbers`);
+		if (par.maxItems != null && !par.type.endsWith("[]"))
+			throw new Error(`Wrong ${where}: "maxItems" is only for arrays`);
+		if (par.pattern != null) {
+			if (tipo !== "string" && tipo !== "iri")
+				throw new Error(`Wrong ${where}: "pattern" is only for strings and IRIs`);
+			checkRegex(par.pattern, "u", `${where}.pattern`);
+		}
+		if (par.default !== undefined) {
+			try {
+				validateQuery({ id: qt.id, parameters: [par] }, { [par.label]: par.default });
+			} catch (err) {
+				throw new Error(`Wrong "default" in ${where}: ${err.message}`);
+			}
+		}
+	}
+}
+
+// valor de prueba que cumple las restricciones (undefined si no se encuentra)
+function testValue(par) {
+	const esArray = par.type.endsWith("[]");
+	const tipo = par.type.replace("[]", "");
+	let value;
+	if (par.default !== undefined)
+		return par.default;
+	if (par.enum != null)
+		value = par.enum[0];
+	else switch (tipo) {
+		case "iri":
+			value = testiri;
+			break;
+		case "string":
+			value = testcad;
+			break;
+		case "boolean":
+			value = true;
+			break;
+		default: {
+			let n = 1;
+			if (par.min != null && n < par.min)
+				n = par.min;
+			if (par.max != null && n > par.max)
+				n = par.max;
+			value = n;
+		}
+	}
+	if (par.pattern != null && typeof value === "string" && !compiledPattern(par.pattern).test(value))
+		return undefined;
+	return esArray ? [value] : value;
+}
+
+// valores de prueba de una plantilla: con todos los parámetros y sólo con los obligatorios
+function templateTestValues(qt) {
+	const all = {};
+	const required = {};
+	for (const par of qt.parameters) {
+		const esArray = par.type.endsWith("[]");
+		const tipo = par.type.replace("[]", "");
+		const fallback = tipo === "iri" ? testiri : tipo === "string" ? testcad : tipo === "boolean" ? true : 1;
+		all[par.label] = testValue(par) ?? (esArray ? [fallback] : fallback);
+		if (!isOptional(par))
+			required[par.label] = all[par.label];
+	}
+	return [all, required];
+}
+
+// dic-26: plantilla bien formada (igual para SPARQL y SQL): se comprueba la sintaxis y se genera la
+// consulta con valores de prueba, con todos los parámetros y sólo con los obligatorios
+function checkTemplate(qt, i, target) {
+	const where = `queryTemplates[${i}] (${qt.id})`;
+	const labels = new Set(qt.parameters.map(par => par.label));
+	try {
+		for (const name of queryTemplate.names(qt.template)) {
+			if (!labels.has(name))
+				throw new Error(`"${name}" is not a parameter of the template`);
+		}
+		for (const values of templateTestValues(qt)) {
+			if (target === "files")
+				queryTemplate.toSql(qt, values);
+			else
+				queryTemplate.toSparql(qt, values);
+		}
+	} catch (err) {
+		throw new Error(`Wrong template in ${where}: ${err.message}`);
+	}
+}
+
+// plantilla SQL: sintaxis de una sola sentencia SELECT
+async function checkSqlTemplate(qt, i) {
+	const duckdbManager = require('./duckdbManager');
+	const where = `queryTemplates[${i}] (${qt.id})`;
+	for (const values of templateTestValues(qt)) {
+		const { sql } = queryTemplate.toSql(qt, values);
+		try {
+			await duckdbManager.checkSql(sql);
+		} catch (err) {
+			throw new Error(`Wrong SQL in ${where}: ${err.message}`);
+		}
 	}
 }
 
 
-// VALIDACIÓN DE LAS CONFIGURACIONES DE DUMPS
-function validateDumpConfig(dc, api) {
-	// estructura de parameters asegurada por openApiValidator
-	
-	const apiconfig = api.config;
-
-	// validamos los steps
-	for (let i=0; i<dc.steps.length; i++) {
-		const step = dc.steps[i];
-		
-		// comprobación de id no repetido
-		for (let j=0; j<i; j++) {
-			if (dc.steps[i].id === dc.steps[j].id)
-				throw new Error('Duplicate id in steps[' + j + '] and steps[' + i + ']');
+// dic-26: VALIDACIÓN DE EXTRACTORES (fase 0; formato generalizado en la fase 2)
+function validateExtractors(api, mel, i) {
+	for (const [k, ext] of (mel.extractors ?? []).entries()) {
+		const where = `model[${i}].extractors[${k}] (${mel.id})`;
+		const ep = api.endpointsById[ext.source.endpoint];
+		if (ext.source.element != null) {
+			validateCraftsExtractor(api, ext, where);
+			continue;
 		}
-		
-		let valid;		
-		switch(step.type) {
-			case "resource":
-				// tiene que haber un parámetro "id"
-				valid = extractStepParameter("id", step, i, dc);
-				// validamos con el modelo
-				if (valid.type == null) {
-					//const mel = apiconfig.model.find(el => el.id === valid);
-					const mel = api.modelById[valid];
-					if (mel == null)
-						throw new Error('Wrong model id in steps[' + i + '].parameters.id. Check your API model');
-					// existe mel, todo bien
-				} else // viene de un step previo, comprobamos estructura con api
-					checkStepresultWithApiconfig(valid, api);
-				
-				// tiene que haber un parámetro "iri"
-				const valiri = extractStepParameter("iri", step, i, dc);
-				// validamos la IRI
-				if (valiri.type == null) {
-					try { 
-						new URL(valiri);
-					} catch(err) {
-						throw new Error('Wrong IRI format in steps[' + i + '].parameters.iri. ' + err.message);
-					}				
-					// IRI válida
-				} else // viene de un step previo, comprobamos estructura con api
-					checkStepresultWithApiconfig(valiri, api);				
-				break;
-			case "resources":
-				// tiene que haber un parámetro "id"
-				valid = extractStepParameter("id", step, i, dc);
-				// validamos con el modelo
-				if (valid.type == null) {
-					const mel = api.modelById[valid];
-					if (mel == null)
-						throw new Error('Wrong model id in steps[' + i + '].parameters.id. Check your API model');
-					// existe mel, todo bien
-				} else // viene de un step previo, comprobamos estructura con api
-					checkStepresultWithApiconfig(valid, api);
-				
-				// tiene que haber un parámetro "iris"
-				let valiris = extractStepParameter("iris", step, i, dc);
-				if (valiris.type != null) // viene de un step previo, comprobamos estructura con api
-					checkStepresultWithApiconfig(valiris, api);
-				else {
-					// antes de validar las iris miramos parámetros opcionales ns y nspref
-					let comprobariris = true;
-					try {
-						// extraigo parámetros opcionales
-						const ns = extractStepParameter("ns", step, i, dc);
-						const nspref = extractStepParameter("nspref", step, i, dc);
-						if (ns.type != null || nspref.type != null) {
-							// caso muy raro, los valores de ns y/o nspref vienen de un step anterior
-							comprobariris = false; // no podemos validar las iris
-						}
-						else { // hacemos las sustituciones que hagan falta
-							const nsprefPlus = `${nspref}:`;
-							valiris = valiris.map(iri => iri.startsWith(nsprefPlus)?
-								iri.replace(nsprefPlus, ns) : iri);
-						}						
-					} catch(err) {
-						// no hacemos nada aquí al ser parámetros opcionales
-					}
-					if (comprobariris) {
-						try {
-							for (const iri of valiris)
-								new URL(iri);
-						} catch(err) {
-							throw new Error(`Wrong IRI format in steps[${i}].parameters.iris. ${err.message}`);
-						}
-					}
-				}			
-				break;
-			case "query":
-				// tiene que haber un parámetro "id"
-				valid = extractStepParameter("id", step, i, dc);
-				// validamos con la query template
-				if (valid.type == null) {
-					//const qt = apiconfig.queryTemplates.find(el => el.id === valid);
-					const qt = api.qtempsById[valid];
-					if (!qt)
-						throw new Error(`Wrong query template id in steps[${i}].parameters.id. Check your API query templates`);
-					// existe qt, comprobamos ahora los parámetros
-					for (const par of qt.parameters) {					
-						// si existe el parámetro en el step...						
-						if (step.parameters[par.label] != null) {
-							// extraigo valor
-							let parval = extractStepParameter(par.label, step, i, dc);
-							if (parval.type != null) { // viene de un step previo, comprobamos estructura con api
-								checkStepresultWithApiconfig(parval, api);
-								continue;	
-							}
-												
-							// compruebo si el parámetro es del tipo adecuado
-							// TODO: habría que incluir arrays
-							try {
-								switch(par.type) {
-									case "iri":
-										new URL(parval);
-										break;
-									case "string":
-										if (typeof parval !== "string")
-											throw new Error("Invalid type");
-										break;
-									case "integer":
-										// convertimos a un entero (base 10) y comprobamos que la conversión fue bien
-										parval = Number.parseInt(parval, 10);
-										if ( !Number.isInteger(parval) )
-											throw new Error("Invalid type");
-										break;
-									case "number":
-										// convertimos a número y comprobamos que la conversión fue bien
-										parval = Number(parval);
-										if ( Number.isNaN(parval) )
-											throw new Error("Invalid type");
-										break;
-									case "boolean":
-										// parseo de la cadena
-										parval = JSON.parse(parval.toLowerCase());
-										// comprobación de booleano
-										if ( parval !== true && parval !== false)
-											throw new Error("Invalid type");
-										break;
-								}					
-							} catch(error) {
-								// tipo de parámetro incorrecto
-								throw new Error(`Query template parameter ${par.label} in steps[${i}].parameters is not of type ${par.type}`);
-							}
-							
-						} else if (!par.optional) {
-							// configuración incorrecta, parámetro requerido
-							throw new Error(`Missing query template parameter ${par.label} in steps[${i}].parameters. Check your API query templates`);
-						}					
-					} // <- for qt.parameters
-				} else // viene de un step previo, comprobamos estructura con api
-					checkStepresultWithApiconfig(valid, api);
-				break;
-		} // <- switch step.type
-	} // <- for steps
-	
-	// validamos los outputs
-	for (const [i, output] of dc.output.entries()) {
-		if (output.source === "parameters") { // si se trata de un parameter...
-			if (output.key == null)
-				throw new Error(`Missing output[${i}].key`);
-			if (dc.parameters == null || dc.parameters[output.key] == null)
-				throw new Error(`Missing parameters.${output.key}`);
+		if (ep == null || ep.type !== "files")
+			throw new Error(`Wrong "source.endpoint" in ${where}: it must be a "files" endpoint`);
+		try {
+			require('./duckdbManager').validateAlias(ext.source.file);
+		} catch (err) {
+			throw new Error(`Wrong "source.file" in ${where}: ${err.message}`);
 		}
-		else if (output.source === "steps") { // si es un step previo...
-			if (output.id == null)
-				throw new Error(`Missing output[${i}].id`);
-			if (!dc.steps.some(el => el.id === output.id)) {
-				throw new Error(
-					`Wrong previous step referenced in output[${i}].id`
-				);
-			}
+		let regex;
+		try {
+			regex = new RegExp(ext.match.iriRegex);
+		} catch (err) {
+			throw new Error(`Wrong "match.iriRegex" in ${where}: ${err.message}`);
+		}
+		const groups = Object.keys(new RegExp(`${regex.source}|`).exec('')?.groups ?? {});
+		for (const name of Object.keys(ext.match.groups ?? {})) {
+			if (!groups.includes(name))
+				throw new Error(`Wrong "match.groups" in ${where}: "${name}" is not a named group of "iriRegex"`);
+		}
+		const available = new Set([...groups, ...(ext.inputs ?? []).map(input => input.name)]);
+		for (const join of ext.source.join) {
+			if (!available.has(join.input))
+				throw new Error(`Wrong "source.join" in ${where}: "${join.input}" is neither a named group of "iriRegex" nor an input`);
+		}
+		for (const target of ext.targets ?? []) {
+			if (api.modelById[target.targetId] == null)
+				throw new Error(`Wrong "targets" in ${where}: "${target.targetId}" does not exist in the model`);
 		}
 	}
-	
-	return; // no hay más que hacer
 }
 
-
-function extractStepParameter(plab, step, i, dc) {
-    const param = step.parameters[plab];
-    
-    if (param == null)
-        throw new Error(`Missing steps[${i}].parameters.${plab}`);
-
-    if (param.source === "steps") {
-        // obtengo step al que hace referencia
-        let prevstep;
-        let stepRefNum;
-
-        for (const [j, evstep] of dc.steps.entries()) {
-            if (j >= i)
-                break;
-            if (evstep.id === param.id) {
-                prevstep = evstep;
-                stepRefNum = j;
-                break;
-            }
-        }
-
-        if (!prevstep) {
-            throw new Error(
-                `Wrong previous step referenced in steps[${i}].parameters.${plab}.id`
-            );
-        }
-
-        // hay prevstep, preparo objeto de respuesta
-        const resp = {
-            type: prevstep.type,
-            stepNum: i,
-            stepRefNum
-        };
-
-        if (prevstep.type === "query") { // en las peticiones de tipo query...
-            // tiene que haber variable para extraer el valor
-            if (param.variable == null) {
-                throw new Error(
-                    `Missing steps[${i}].parameters.${plab}.variable`
-                );
-            }
-            resp.variable = param.variable;
-        } else { // en las peticiones de tipo resource/resources...
-            // tiene que haber key para extraer el valor
-            if (param.key == null) {
-                throw new Error(
-                    `Missing steps[${i}].parameters.${plab}.key`
-                );
-            }
-            resp.key = param.key;
-        }
-
-        // extraigo el id de la template query o petición resource/resources
-        resp.id = extractStepParameter("id", prevstep, stepRefNum, dc);
-		// devuelvo el objeto con la info para validar con el modelo
-        return resp;
-    }
-
-    if (param.source === "parameters") {
-        // comprobación redundante, hecha en openApiValidator...
-        if (param.key == null) {
-            throw new Error(
-                `Missing steps[${i}].parameters.${plab}.key`
-            );
-        }
-		// extraigo valor de los parámetros
-        if (dc.parameters == null || dc.parameters[param.key] == null)
-            throw new Error(`Missing parameters.${param.key}`);
-        return dc.parameters[param.key];
-    }
-    
-    return param;
+// dic-26 (fase 3): COMPOSICIÓN
+// configuraciones de las APIs remotas leídas al publicar (por API en validación y endpoint)
+const remoteConfigs = new WeakMap();
+// identificadores de elementos o plantillas de una configuración remota (null si no los da)
+const remoteIds = (conf, key) => Array.isArray(conf?.[key]) ? new Set(conf[key].map(item => item?.id)) : null;
+// elemento de otra API al que apunta un endpoint "crafts": la API local (desplegada) o, si es
+// remota, { remote: configuración }
+function craftsTarget(api, endpointId, elementId, where) {
+	const ep = api.endpointsById[endpointId];
+	if (ep == null || ep.type !== "crafts")
+		throw new Error(`Wrong "endpoint" in ${where}: it must be a "crafts" endpoint`);
+	if (ep.baseURL != null) {
+		const conf = remoteConfigs.get(api)?.get(endpointId);
+		const ids = remoteIds(conf, "model");
+		if (elementId != null && ids != null && !ids.has(elementId))
+			throw new Error(`Wrong "element" in ${where}: "${elementId}" does not exist in the API at ${ep.baseURL}`);
+		return { remote: conf ?? {} };
+	}
+	const target = require('./apiRegistry').get(ep.api);
+	if (target == null)
+		throw new Error(`Wrong "endpoint" in ${where}: the API "${ep.api}" does not exist on this server`);
+	if (elementId != null && target.modelById[elementId] == null)
+		throw new Error(`Wrong "element" in ${where}: "${elementId}" does not exist in the API "${ep.api}"`);
+	return target;
+}
+// etiquetas de un elemento (para detectar etiquetas repetidas al componer)
+function labelsOf(api, mel) {
+	const melext = dataManager.getExtendedMel(api, mel);
+	const labels = [...melext.types, ...melext.props, ...melext.joins].map(item => item.label);
+	for (const ext of melext.extractors) {
+		if (ext.container != null)
+			labels.push(ext.container);
+		else
+			labels.push(...(ext.labels ?? ext.output.map(out => out.as ?? out.label)));
+	}
+	// de un elemento delegado en una API remota no se conocen las etiquetas
+	if (melext.source != null && api.endpointsById[melext.source.endpoint]?.baseURL == null) {
+		const target = require('./apiRegistry').get(api.endpointsById[melext.source.endpoint]?.api);
+		const targetMel = target?.modelById[melext.source.element];
+		if (targetMel != null)
+			labels.push(...labelsOf(target, targetMel));
+	}
+	return labels;
+}
+function validateCraftsExtractor(api, ext, where) {
+	const target = craftsTarget(api, ext.source.endpoint, ext.source.element, `${where}.source`);
+	const names = new Set(["iri", ...(ext.inputs ?? []).map(input => input.name)]);
+	if (ext.match != null) {
+		try {
+			for (const name of Object.keys(new RegExp(`${new RegExp(ext.match.iriRegex).source}|`).exec('')?.groups ?? {}))
+				names.add(name);
+		} catch (err) {
+			throw new Error(`Wrong "match.iriRegex" in ${where}: ${err.message}`);
+		}
+	}
+	if (ext.source.iri != null) {
+		let tokens;
+		try {
+			tokens = mustache.parse(ext.source.iri);
+		} catch (err) {
+			throw new Error(`Wrong "source.iri" in ${where}: ${err.message}`);
+		}
+		for (const token of tokens) {
+			if (token[0] !== "text" && !names.has(token[1]))
+				throw new Error(`Wrong "source.iri" in ${where}: "${token[1]}" is neither "iri", a named group of "iriRegex" nor an input`);
+		}
+	}
+	if (target.remote != null)
+		return validateTargets(api, ext, where);
+	const remoteLabels = new Set(labelsOf(target, target.modelById[ext.source.element]));
+	for (const out of ext.output) {
+		if (!remoteLabels.has(out.label))
+			throw new Error(`Wrong "output" in ${where}: "${out.label}" is not a label of ${ext.source.element} in the API "${target.config.apiId.replace(/_testing$/, "")}"`);
+	}
+	validateTargets(api, ext, where);
+}
+function validateTargets(api, ext, where) {
+	for (const tgt of ext.targets ?? []) {
+		if (api.modelById[tgt.targetId] == null)
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.targetId}" does not exist in the model`);
+	}
+}
+function validateComposition(api, mel, i, melext) {
+	const where = `model[${i}] (${mel.id})`;
+	if (mel.source != null)
+		craftsTarget(api, mel.source.endpoint, mel.source.element, `${where}.source`);
+	validateDelegatedTargets(api, melext, where);
+	// sin etiquetas repetidas entre fuentes (hay que renombrar con "as")
+	const usesOtherApis = melext.source != null || melext.extractors.some(ext => ext.source.element != null);
+	if (!usesOtherApis)
+		return;
+	const seen = new Set();
+	for (const label of labelsOf(api, mel)) {
+		if (label === "iri")
+			throw new Error(`Wrong label name in ${where}: "iri" is forbidden for a label name`);
+		if (seen.has(label))
+			throw new Error(`Duplicate label "${label}" in ${where}: rename it with "as"`);
+		seen.add(label);
+	}
+}
+// dic-26 (fase 3): targets de un elemento delegado: etiquetas del elemento de la otra API
+// (o campos de uno de sus containers) que guardan recursos de un elemento de esta API
+function validateDelegatedTargets(api, melext, where) {
+	if (melext.targets.length === 0)
+		return;
+	if (melext.source == null)
+		throw new Error(`Wrong "targets" in ${where}: only for a delegated element (with "source")`);
+	const target = craftsTarget(api, melext.source.endpoint, melext.source.element, `${where}.source`);
+	const local = target.remote == null;
+	const remoteMel = local ? target.modelById[melext.source.element] : null;
+	const remoteName = local ? `${melext.source.element} in the API "${target.config.apiId.replace(/_testing$/, "")}"` : null;
+	const remoteLabels = local ? new Set(labelsOf(target, remoteMel)) : null;
+	const seen = new Set();
+	for (const tgt of melext.targets) {
+		const key = `${tgt.container ?? ""}/${tgt.label}`;
+		const name = tgt.container == null ? `"${tgt.label}"` : `"${tgt.container}.${tgt.label}"`;
+		if (seen.has(key))
+			throw new Error(`Wrong "targets" in ${where}: ${name} is repeated`);
+		seen.add(key);
+		if (api.modelById[tgt.targetId] == null)
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.targetId}" does not exist in the model`);
+		if (!local)
+			continue; // de una API de otro servidor no se conocen las etiquetas
+		if (tgt.container == null) {
+			if (!remoteLabels.has(tgt.label))
+				throw new Error(`Wrong "targets" in ${where}: "${tgt.label}" is not a label of ${remoteName}`);
+			continue;
+		}
+		const fields = containerFields(target, remoteMel, tgt.container);
+		if (fields == null)
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.container}" is not a container of ${remoteName}`);
+		if (!fields.has(tgt.label))
+			throw new Error(`Wrong "targets" in ${where}: "${tgt.label}" is not a label of the container "${tgt.container}" of ${remoteName}`);
+	}
+}
+// etiquetas de las filas de un container de un elemento (null si no lo tiene)
+function containerFields(api, mel, container) {
+	const melext = dataManager.getExtendedMel(api, mel);
+	let fields = null;
+	for (const ext of melext.extractors) {
+		if (ext.container !== container)
+			continue;
+		fields ??= new Set();
+		for (const label of ext.labels ?? ext.output.map(out => out.as ?? out.label))
+			fields.add(label);
+	}
+	if (fields == null && melext.source != null && api.endpointsById[melext.source.endpoint]?.baseURL == null) {
+		const target = require('./apiRegistry').get(api.endpointsById[melext.source.endpoint]?.api);
+		const targetMel = target?.modelById[melext.source.element];
+		if (targetMel != null)
+			return containerFields(target, targetMel, container);
+	}
+	return fields;
+}
+// plantilla con "calls": endpoints "crafts", plantillas existentes y argumentos con parámetros declarados
+function validateCalls(api, qt, i) {
+	const declared = new Set(qt.parameters.map(par => par.label));
+	for (const [k, call] of qt.calls.entries()) {
+		const where = `queryTemplates[${i}].calls[${k}] (${qt.id})`;
+		const target = craftsTarget(api, call.endpoint, null, where);
+		if (target.remote != null) {
+			const ids = remoteIds(target.remote, "queryTemplates");
+			if (ids != null && !ids.has(call.query))
+				throw new Error(`Wrong "query" in ${where}: "${call.query}" does not exist in the API at ${api.endpointsById[call.endpoint].baseURL}`);
+		}
+		else if (target.qtempsById[call.query] == null)
+			throw new Error(`Wrong "query" in ${where}: "${call.query}" does not exist in the API "${target.config.apiId.replace(/_testing$/, "")}"`);
+		for (const [name, value] of Object.entries(call.args ?? {})) {
+			if (typeof value !== "string" || !value.includes("{{"))
+				continue;
+			const slot = value.match(composition.ARG_SLOT);
+			if (slot == null)
+				throw new Error(`Wrong "args.${name}" in ${where}: use "{{parameter}}" alone or a constant value`);
+			if (!declared.has(slot[1]))
+				throw new Error(`Wrong "args.${name}" in ${where}: "${slot[1]}" is not a parameter of the template`);
+		}
+	}
 }
 
-
-function checkStepresultWithApiconfig(stepr, api) {
-    if (stepr.type === "query") {
-        // tiene que existir la query template correspondiente
-        //const qt = apiconfig.queryTemplates.find(el => el.id === stepr.id);
-        const qt = api.qtempsById[stepr.id];
-        
-        if (!qt) {
-            throw new Error(
-                `Wrong query template id in steps[${stepr.stepRefNum}].parameters.id. Check your API query templates`
-            );
-        }
-
-        // compruebo que exista una variable que coincida
-        if (!qt.variables.includes(stepr.variable)) {
-            throw new Error(
-                `Wrong query template variable in steps[${stepr.stepNum}].parameters.variable. Check your API query templates`
-            );
-        }
-    } else { // petición tipo resource / resources
-		// tiene que existir el mel correspondiente en el modelo
-        //const mel = apiconfig.model.find(el => el.id === stepr.id);
-        const mel = api.modelById[stepr.id];
-
-        if (!mel) {
-            throw new Error(
-                `Wrong model id in steps[${stepr.stepRefNum}].parameters.id. Check your API model`
-            );
-        }
-
-        // 2021-11-05 trabajo aquí con melext para manejar bien las herencias
-        const melext = dataManager.getExtendedMel(api, mel);
-
-		// compruebo que exista una label que coincida con la key proporcionada en stepr
-        const labels = [
-            ...melext.props.map(el => el.label),
-            ...melext.types.map(el => el.label)
-        ];
-
-        if (!labels.includes(stepr.key)) {
-            throw new Error(
-                `Wrong key in steps[${stepr.stepNum}].parameters.key. Check your API model`
-            );
-        }
-    }
+// dic-26: EXPRESIONES REGULARES (fase 0)
+// se ejecutan con IRIs y valores que manda cualquier cliente, así que se rechazan las que
+// pueden tardar un tiempo exponencial (retroceso catastrófico)
+function checkRegex(pattern, flags, where) {
+	try {
+		new RegExp(pattern, flags ?? "");
+	} catch (err) {
+		throw new Error(`Wrong regular expression in ${where}: ${err.message}`);
+	}
+	if (!safeRegex(pattern))
+		throw new Error(`Unsafe regular expression in ${where}: it may take exponential time on some inputs (nested or overlapping repetitions)`);
+}
+function validateRegexes(mel, i) {
+	const checkTransforms = (transforms, where) => {
+		for (const [t, tr] of (transforms ?? []).entries()) {
+			if (tr.operation === "regex")
+				checkRegex(tr.pattern, tr.flags, `${where}.transforms[${t}]`);
+		}
+	};
+	for (const collection of ["types", "props", "joins"]) {
+		for (const [k, item] of (mel[collection] ?? []).entries()) {
+			const where = `model[${i}].${collection}[${k}] (${mel.id}.${item.label})`;
+			checkTransforms(item.transforms, where);
+			checkTransforms(item.input?.transforms, `${where}.input`);
+		}
+	}
+	for (const [k, ext] of (mel.extractors ?? []).entries()) {
+		const where = `model[${i}].extractors[${k}] (${mel.id})`;
+		if (ext.match != null)
+			checkRegex(ext.match.iriRegex, "", `${where}.match.iriRegex`);
+		checkTransforms(ext.transforms, where);
+	}
 }
 
 
@@ -1108,6 +1192,5 @@ module.exports = {
 	validateApi,
 	validateResource,
 	validatePatch,
-	validateQuery,
-	validateDumpConfig
+	validateQuery
 }

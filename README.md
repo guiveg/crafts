@@ -4,6 +4,7 @@ CRAFTS (Configurable REST APIs For Triple Stores) is a configurable generator of
 CRAFTS allows knowledge engineers to configure REST APIs over multiple triple stores. 
 Web developers can then use a CRAFTS API to read and write Linked Open Data. 
 CRAFTS automatically handles the translation of API calls into SPARQL queries, delivering results in JSON format. 
+Since version 3, a CRAFTS API can also integrate tabular data files (CSV, JSON or Parquet) alongside SPARQL endpoints.
 The API of CRAFTS is uniform, domain-independent, and described with the OpenAPI specification. 
 
 
@@ -26,20 +27,148 @@ Key features
 * Read and write operations over RDF resources
 * Easy formulation of parametrized SPARQL queries
 * Access to multiple triple stores
+* "Files" endpoints: upload CSV, JSON or Parquet files and query them with [DuckDB](https://duckdb.org)
+* Integration of SPARQL and file data in the same resource model
+
+
+What's new in version 3
+==========
+* **Files endpoints.** Besides `sparql` endpoints, an API configuration can declare endpoints of type `files`. Files uploaded to such an endpoint are materialized as DuckDB tables, one per file.
+* **File management.** Files are created or replaced, listed, downloaded and deleted through the API:
+  * `GET /apis/{apiId}/{endpoint}/files` — list the files of an endpoint
+  * `GET /apis/{apiId}/{endpoint}/files/{alias}` — download a file
+  * `PUT /apis/{apiId}/{endpoint}/files/{alias}` — create or replace a file (`text/csv`, `application/json` or `application/vnd.apache.parquet`)
+  * `DELETE /apis/{apiId}/{endpoint}/files/{alias}` — delete a file
+* **Extractors over files.** Resource models can include extractors bound to a files endpoint. An extractor takes values from the IRI of a resource (named groups of `match.iriRegex`, with their types) or builds them with templates (`inputs`), joins them with file columns (`source.join`), maps columns to output labels with an XSD datatype (`output`), and applies the usual transforms and targets. CRAFTS translates it into SQL queries over DuckDB, so a single resource can combine data from SPARQL and file endpoints.
+* **Parametrized SQL queries.** A query template over a files endpoint is one SQL statement (DuckDB dialect). Files are referenced by their alias (`FROM parcelas JOIN arboles USING (…)`). The statement is checked when the API is published.
+* **The same placeholders in SPARQL and SQL templates.** In every query template, `{{name}}` stands for the whole value of the parameter `name`, written according to its type, so the template never adds quotes or angle brackets:
+  * in SPARQL, an `iri` becomes `<http://…>`, a `string` an escaped literal `"…"` (a language tag or datatype can follow: `{{name}}@es`), numbers and booleans are written as such, and a list gives its values separated by spaces (`VALUES ?taxon { {{taxa}} }`). Inside an IRI (`<https://example.org/{{inventory}}/Tree>`) the value is percent-encoded as part of the IRI;
+  * in SQL, it becomes a bound parameter (`$name`, also for lists, e.g. `list_contains({{ids}}, plotId)`): values are never inserted in the text.
+
+  Sections include or leave out a part of the template: `{{#name}}…{{/name}}` only if the parameter has a value (given in the request or by default; `true` for a boolean; a non-empty list) and `{{^name}}…{{/name}}` otherwise; they do not iterate. A placeholder may not be inside a literal or a quoted identifier (use `CONCAT` or `||`), and `{{{name}}}`, `{{&name}}`, `{{.}}`, partials and names that are not parameters are rejected when the API is published. An optional parameter without a value leaves an empty placeholder in SPARQL and is `NULL` in SQL. For example:
+
+  ```
+  SELECT ?plot WHERE { ?plot <http://ex.org/inProvince> {{province}} . {{#minArea}}FILTER (?area >= {{minArea}}){{/minArea}} }
+  SELECT plotId FROM parcelas WHERE province = {{province}} {{#minArea}}AND area >= {{minArea}}{{/minArea}}
+  ```
+* **Query parameters with constraints.** Parameters of query templates (SPARQL or SQL) have a type (`iri`, `string`, `number`, `integer`, `boolean`, or lists such as `integer[]`) and may declare `default`, `min`, `max`, `enum`, `pattern` and `maxItems`. Wrong values are rejected with 400 before running the query.
+* **Declared files.** A files endpoint may declare its files (`files`: alias, format, column types, primary key and CSV options). Uploads are then read with the declared types (a code such as `"01"` stays a string) and rejected with 422 if columns are missing, values do not fit their type, the primary key is repeated or empty, or the format differs. The primary key is also declared in DuckDB (`PRIMARY KEY`, with its index), which speeds up lookups by key. Undeclared files keep automatic type detection.
+* **Datasets.** Files endpoints with the same `dataset` name in APIs of the same owner share their files: they are uploaded once, counted once in the quota, and the caches of every API using them are cleaned on upload. A dataset is deleted when no API uses it.
+* **Secrets.** Credentials of endpoints are not written in API configurations: an endpoint references a secret (`"auth": {"secret": "name"}`, also in `sparqlUpdate`). Secrets are kept in `data/secrets.json` (not tracked by git) and `GET /apis/{apiId}` never returns credentials. Since phase 3:
+  * each secret belongs to a user, who manages it with `GET /users/{login}/secrets` and `GET`, `PUT` and `DELETE /users/{login}/secrets/{name}` (root sees all of them with `GET /secrets`); responses never include passwords or tokens, and the number of secrets per user is limited by the `maxSecrets` quota;
+  * a secret is `{"type": "bearer", "token": …}` (an API token of CRAFTS or SCRAPI) or `{"type": "basic" | "digest", "user": …, "password": …}`, and must list in `urls` the URL prefixes it can be sent to (scheme, host, port and path, cut at `/`): an endpoint whose URL is not under one of them cannot use it, and its credentials never follow a redirection outside them. List several URLs to use one token with several APIs of a server;
+  * `sharedWith` lists other users that can use the secret in their APIs with `"auth": {"secret": "name", "owner": "login"}`. Without `owner`, the secret is looked up among those of the owner of the API and then among those of root, so the same configuration can be published on different servers;
+  * a secret cannot be changed or deleted if an API that uses it would stop working (409); when a user is deleted, their secrets are deleted too;
+  * the previous format of `data/secrets.json` (`{name: {user, password, type, users}}`) is migrated when CRAFTS starts: secrets become root's, `users` becomes `sharedWith`, their `urls` are taken from the endpoints of the APIs that use them (a secret that no API uses gets none and cannot be used until they are set), and the previous file is kept as `data/secrets.json.v1.bak`.
+* **OpenAPI per API.** `GET /apis/{apiId}/openapi.json` returns an OpenAPI 3.0 specification generated from the configuration of the API, and `/apis/{apiId}/docs/` shows it with Swagger UI, like `/docs/` for CRAFTS: each query template is an operation with its parameters and constraints, and each model element has its read (and, if writable, write) operations and a schema of its resources. These operations use the paths `/apis/{apiId}/query/{queryId}`, `/apis/{apiId}/resource/{elementId}` and `/apis/{apiId}/resources/{elementId}`, equivalent to the ones with `?id=`.
+* **Datatypes of written values.** A datatype property may declare `datatype` (e.g. `xsd:date`, `xsd:integer` or `xsd:string`): written values get that datatype and are rejected with 400 if they do not fit. Without it, the datatype is inferred from the JSON value (only complete ISO 8601 strings become `xsd:dateTime`).
+* **API options.** `options.maxIris` lowers the number of IRIs per call to `/resources` for an API; `options.cache.storeEmpty` also caches resources without data; `writable: false` makes a model element read-only (PUT, PATCH and DELETE return 405).
+* **Graceful shutdown.** On `SIGTERM`/`SIGINT` the server stops accepting requests, waits for ongoing ones and closes the DuckDB instances.
+* **Removed:** dumps (`/apis/{apiId}/dumps`) are no longer supported.
+* **Any registered user can publish APIs**, within per-user quotas (number of APIs, file storage, upload size, DuckDB memory, threads, query time and rows). Root can raise them with `PATCH /users/{login}/quotas`; root's own APIs have no quotas.
+* **Security hardening.** Query parameters are escaped for SPARQL and SQL, IRIs are strictly validated, file query templates may only run `SELECT` statements on a sandboxed DuckDB (no access to the server's files or network), and the APIs of non-root users cannot reach private or local network addresses (except for the hosts listed in `trustedHosts`). Internal errors are logged with a reference instead of being returned to clients.
+* **Credentials and logs.** Passwords are stored as scrypt hashes (existing plaintext passwords are migrated on start). Logs keep a short hash of API tokens instead of the tokens, and analytics use an anonymous identifier that changes every day.
+* **Logs and analytics.** Every log line is a flat JSON object with an `event` (`request`, `sparql`, `files`, `remote`, `slow`, `error`, `api`, `users`, `secrets`, `storage`, `security`, `publish`, `startup`, `shutdown`…), a `message` when it is meant to be read, and the `reqId` and `apiId` of the request it belongs to. Each request writes one `request` line with what was asked (`kind`: `resource`, `resources`, `query`, `files`, `api`, `apis`, `users`, `secrets`, `cache`…; `target`: the element or query; `iris`), how it ended (`status`, `error`, `timeMilliseconds`), the calls it made to each source, with their added time (`sparql`/`sparqlMs`, `files`/`filesMs`, `remote`/`remoteMs`, and `local` for calls to other APIs of the server), and the cache lookups of all the APIs involved (`cacheHits`, `cacheMisses`); counters that are zero are left out. Calls slower than `slowCallMs` (5 s) are logged as `slow` warnings with their query or URL. With `gaMeasurementId` and `gaApiSecret`, each request also sends an `api_call` event to Google Analytics 4, in batches (every 5 s or 25 events): dimensions `kind`, `method`, `api_id`, `target` and `status_code`; metrics `duration_ms`, `num_iris`, `cache_hits`, `cache_misses`, `sparql_queries`, `file_queries`, `remote_calls`, `local_calls`, `inserted_triples` and `deleted_triples`. Requests that come from another CRAFTS (header `X-Crafts-Depth`) are logged but not sent: the server that makes them counts them. The scheme is shared with SCRAPI, which uses `raster_reads` instead of the source counters.
+* **Limits.** Per-IP limits on registration, activation and failed authentications; at most 500 IRIs per call to `/resources` (configurable, with HTTP headers of up to 64 KB so that long URLs fit); file uploads are streamed to disk (up to 2 GB by default, within the owner's quota).
+* **Robustness and performance.** Resources are built per request and only complete ones are cached; pages of IRIs are requested in parallel under a concurrency limit shared by every API on the same SPARQL endpoint; idle DuckDB instances are closed; responses are compressed.
+
+* **Composition of APIs.** An endpoint of type `crafts` uses another API of the same server as a source (`{"id": "ifn4", "type": "crafts", "api": "ifn4"}`); it is called in process, with the cache, limits and endpoints of that API. A model element can be delegated to an element of the other API (`"source": {"endpoint": "ifn4", "element": "Plot"}`, read-only), and its `targets` say which labels of that element hold resources of an element of this API (`{"label": "climate", "targetId": "ClimatePixel", "embed": true}`; with `container`, a label of the rows of that container), which are embedded with it; an extractor can take some labels of the other API, renamed with `as` and with another IRI built by `source.iri` (a Mustache template with `{{iri}}`, the named groups of `match.iriRegex` and the inputs); and a query template with `calls` instead of `endpoint` and `template` calls query templates of other APIs (`args`: `"{{name}}"` passes one of its parameters) and joins their rows, each with a `source` variable. An API that uses another API of the same server does not keep copies of its data: delegated elements, extractors over it and its calls are read on each request from the cache of that API, so each piece of data is cached once, by the API that produces it, and a change in it is seen at once. What comes from another server (`baseURL`) is cached in the API that uses it. `GET /apis/{apiId}/cache` shows the resources, query results and bytes of an API in the cache. Publishing rejects APIs that do not exist, cycles, chains of more than 3 APIs and repeated labels (rename them with `as`), and an API used by others cannot be deleted.
+  An API of another server (CRAFTS or SCRAPI) is used with `baseURL` instead of `api` (`{"id": "clima", "type": "crafts", "baseURL": "https://scrapi.gsic.uva.es/v2/apis/worldclim", "auth": {"secret": "clima"}}`): its resources are requested with `GET /resources` in batches of `resourcePage` IRIs (50 by default) and its query templates with `GET /query`, with `timeoutMs`, `maxConcurrentQueries` (4 by default) and, for the APIs of non-root users, the same network guard as SPARQL endpoints. Reading those APIs needs credentials: a secret of type `basic` or `digest` (a user of that server) or `bearer` (an API token), with the URL of the API among its `urls`. Publishing checks the elements and query templates of the other API (from its `openapi.json`, or its configuration if the credentials allow it); its cache is not cleaned in cascade, so its data are refreshed when the cache entries of this API expire. Chains of APIs across servers are cut with the `X-Crafts-Depth` header.
+
+Files endpoints are read-only beyond whole-file replacement: row-level updates are not supported yet.
+
+The JSON schema of API configurations is `Api` in the OpenAPI specification of CRAFTS (`/docs`); configurations are validated against it when published.
 
 
 Installation
 ==========
-CRAFTS is a Node.js web application. Edit the `data/config.js` file to parametrize your deployment (parameters are auto-descriptive).
-
-Assuming `npm` is installed, launching CRAFTS just requires the following two commands:
+CRAFTS is a Node.js web application. Create your configuration file from the template and edit it to parametrize your deployment (parameters are auto-descriptive):
 
 ```console
-$ npm update
+$ cp data/config.example.js data/config.js
+```
+
+CRAFTS requires Node.js 26 or later. Assuming `npm` is installed, launching CRAFTS just requires the following two commands:
+
+```console
+$ npm install
 $ node app.js
 ```
 
+DuckDB databases are stored in the `duckdb/` directory, which is created automatically.
+
+The configuration file can be loaded from another path with the `CRAFTS_CONFIG` environment variable. Besides the usual parameters, version 3 adds:
+* `trustedHosts`: hosts (or `host:port`) that the APIs of non-root users may use even if they resolve to private addresses, e.g. your own triple store.
+* `defaultQuotas`: quotas of each user, which root can change per user.
+* `rootLimits`: limits of the DuckDB instances of root's APIs.
+* `maxIriLength` and `defaultOptions.endpoints.timeoutMs` (timeout of SPARQL requests).
+
+* `trustProxy`: IP (or IPs) of the reverse proxy, if any (see Deployment).
+* `maxIrisPerRequest`, `maxHeaderSize`, `maxUploadBytes`, `rateLimits`, `duckdbPool` and `validateResponses` (see `config.example.js`).
+
+To run the test suite (unit and integration tests, with a mock SPARQL endpoint):
+
+```console
+$ npm test
+```
+
 Alternatively, you can just try a live version of CRAFTS on [https://crafts.gsic.uva.es](https://crafts.gsic.uva.es)
+
+
+Deployment
+==========
+CRAFTS can run behind a reverse proxy (nginx, Apache...), which terminates HTTPS and forwards the requests. In that case, set `trustProxy` in `data/config.js` to the IP of the proxy; otherwise every client is seen with the IP of the proxy, which also makes the per-IP limits apply to all clients at once. CRAFTS warns in the log if requests arrive with `X-Forwarded-For` and `trustProxy` is not set. If the proxy strips a path prefix, set it as `prepath` so that the URLs returned by CRAFTS are correct.
+
+A systemd service keeps CRAFTS running and stops it gracefully (it waits for ongoing requests and closes DuckDB):
+
+```ini
+[Unit]
+Description=CRAFTS: Configurable REST APIs For Triple Stores
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=crafts
+WorkingDirectory=/home/crafts/crafts
+ExecStart=/path/to/node26/bin/node /home/crafts/crafts/app.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+LimitNOFILE=65535
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`data/users.example.json` shows the format of the users file; it is created automatically with the root user (password `root` in `data/config.js`) if it does not exist.
+
+
+Upgrading from version 2
+==========
+* `data/config.js` is no longer tracked by git. Before pulling version 3, back up your `data/config.js`; afterwards, compare it with `data/config.example.js`.
+* The `dumpsPath` and `listDumpFileEnding` configuration parameters are no longer used, and the `dumps/` directory can be removed.
+* Run `npm install` to get the new dependencies.
+* API configurations are migrated automatically to schema 3 (`"schemaVersion": 3`) when the server loads them, and when they are published with `PUT /apis/{apiId}`:
+  * endpoints get `type: "sparql"`; joins move to the `input`/`transforms` format;
+  * credentials (`authInfo`) move to secrets of the owner of the API in `data/secrets.json`, named `{apiId}-{endpoint}` (`-update` for `sparqlUpdate`), with the URL of the endpoint in their `urls`; endpoints with the same credentials share a secret;
+  * extractors move to `match`/`inputs`/`source`/`output.label`;
+  * SQL query templates (`selectTemplate` + `whereTemplate`) become a single `template`;
+  * placeholders take the current form: `<{{{iri}}}>`, `"{{text}}"`, `{{{name}}}` and `'{{text}}'` (SQL) become `{{name}}`, and sections over lists (`{{#iris}} <{{{.}}}>{{/iris}}`) become `{{#iris}} {{iris}}{{/iris}}`. Strings that were pasted without quotes outside an IRI are reported, since they now give a quoted literal;
+  * variables of query templates become objects (`{"label": …}`).
+
+  The previous file is kept as `apis/{apiId}.json.v2.bak` (a previous backup is never overwritten). Migrated configurations no longer contain passwords, but the backups do: delete them once everything works. To check or migrate a folder of configurations beforehand (with `--write`, stop the service first):
+
+```console
+$ npm run migrate -- path/to/apis            # report only
+$ npm run migrate -- path/to/apis --write    # migrate, keeping .v2.bak copies and storing secrets
+```
+
+* If your APIs are owned by users other than root and use triple stores on private addresses, add those hosts to `trustedHosts`.
+* Passwords in `data/users.json` are replaced by scrypt hashes on the first start; keep a copy of the file if you may need to go back to a previous version.
+* Set `trustProxy` if CRAFTS runs behind a reverse proxy.
 
 
 Training
