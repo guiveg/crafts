@@ -1,7 +1,7 @@
 // Pruebas de la transformación "map" y del tipo de salida "json" en los extractores de ficheros
-const { test, before, after } = require('node:test');
+const { describe, test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { startCrafts, request, qs, USERS } = require('./helpers');
+const { startCrafts, startMockSparql, request, qs, USERS } = require('./helpers');
 
 const ROOT = 'root:changeme';
 let server;
@@ -106,4 +106,36 @@ test('json en plantillas de ficheros: literal rdf:JSON con el texto JSON', async
 	assert.deepEqual(JSON.parse(a.par.value), [1, 10]);
 	assert.equal(b.lista, undefined, 'un texto que no es JSON no sale');
 	assert.equal((await request(server, 'PUT', '/apis/tt', { auth: ROOT, json: api() })).status, 200);
+});
+
+// dic-26: un type con altResult da un literal (Virtuoso devuelve "true" como el entero 1) y se perdía
+// porque a los types sólo se les admitían IRIs
+describe('types con altResult', () => {
+	let mock, srv;
+	before(async () => {
+		mock = await startMockSparql({ respond: query => /\(true as \?isSpecies\)/.test(query)
+			? [{ s: { type: 'uri', value: 'http://ex.org/t/Species23' }, isSpecies: { type: 'typed-literal', datatype: 'http://www.w3.org/2001/XMLSchema#integer', value: '1' } }]
+			: null });
+		srv = await startCrafts({ users: structuredClone(USERS) });
+	});
+	after(async () => {
+		await srv?.cleanup();
+		await mock?.close();
+	});
+	test('el literal de altResult llega a la salida, y un map lo deja en booleano', async () => {
+		const api = { schemaVersion: 3, apiId: 'tipos', versionCode: 1,
+			endpoints: [{ id: 's', type: 'sparql', sparqlURI: mock.url }],
+			model: [{ id: 'Species', notest: true, types: [
+				{ label: 'isSpecies', altResult: '(true as ?isSpecies)', altVariable: 'isSpecies', endpoint: 's',
+					restrictions: ['VALUES ?o { <http://ex.org/def/Species> }'] },
+				{ label: 'isSpeciesBool', altResult: '(true as ?isSpecies)', altVariable: 'isSpecies', endpoint: 's',
+					restrictions: ['VALUES ?o { <http://ex.org/def/Species> }'], transforms: [{ operation: 'map', mappings: { 1: true } }] }] }],
+			queryTemplates: [] };
+		const r = await request(srv, 'PUT', '/apis/tipos', { auth: 'root:changeme', json: api });
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+		const g = await request(srv, 'GET', '/apis/tipos/resource?' + qs({ id: 'Species', iri: 'http://ex.org/t/Species23' }), { auth: 'root:changeme' });
+		assert.equal(g.status, 200, JSON.stringify(g.data));
+		assert.equal(g.data.isSpecies, 1);
+		assert.equal(g.data.isSpeciesBool, true);
+	});
 });

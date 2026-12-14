@@ -714,7 +714,7 @@ async function extractSingleElement(work, el, api, qinfo) {
 	// no itero si hay límite u offset
 	const iterar = el.limit == null && el.offset == null;
 	// sólo admito IRIs si es un type o una object property
-	const solouri = el.proptype == null || el.proptype === "object";
+	const solouri = uriOnly(el);
 
 	await Promise.all(pages(work.iris, pagina).map(async loteiris => {
 		const objaux = Object.create(null);
@@ -783,7 +783,7 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 				if (!el)
 					continue;
 				// sólo admito IRIs si es un type o una object property
-				const solouri = el.proptype == null || el.proptype === "object";
+				const solouri = uriOnly(el);
 				const value = extractSPARQLValue(row.o, solouri);
 				if (value != null)
 					objaux[miiri][pl].push(value);
@@ -906,7 +906,7 @@ async function extractJoin(work, el, api, qinfo) {
 	// solouri es para limitar los valores a extraer a uris
 	// ya no me puedo fiar sólo de el.targetId != null
 	// simplemente sólo admito uris si es un type o un object property
-	const solouri = el.proptype == null || el.proptype === "object";
+	const solouri = uriOnly(el);
 
 	// páginas de entradas en paralelo (bajo el limitador del punto SPARQL)
 	await Promise.all(pages(inputs, pagina).map(async loteinputs => {
@@ -962,6 +962,15 @@ async function extractJoin(work, el, api, qinfo) {
 }
 
 
+
+// sólo se admiten IRIs en un type o una object property; con altResult el valor es lo que diga la
+// expresión (p. ej. "(true as ?isSpecies)"), así que se admiten literales salvo si hay targetId
+// (dic-26: en la v3 se perdían los literales de los types con altResult)
+function uriOnly(el) {
+	if (el.altResult != null)
+		return el.targetId != null;
+	return el.proptype == null || el.proptype === "object";
+}
 
 function extractSPARQLValue(val, solouri) {
 	if (val == null || val.type === "bnode") // nunca incluyo blank nodes 

@@ -22,7 +22,8 @@ function freePort() {
 
 // Punto SPARQL simulado: guarda cada consulta y responde con resultados vacíos
 // (las variables de la cabecera son las que aparecen en la consulta)
-async function startMockSparql() {
+// respond(query): bindings para esa consulta (sin él, o si devuelve null, ninguna)
+async function startMockSparql({ respond } = {}) {
 	const queries = [];
 	const server = http.createServer((req, res) => {
 		let body = '';
@@ -37,7 +38,7 @@ async function startMockSparql() {
 			}
 			const vars = [...new Set((query.match(/\?[A-Za-z_]\w*/g) ?? []).map(v => v.slice(1)))];
 			res.setHeader('Content-Type', 'application/sparql-results+json');
-			res.end(JSON.stringify({ head: { vars }, results: { bindings: [] } }));
+			res.end(JSON.stringify({ head: { vars }, results: { bindings: respond?.(query) ?? [] } }));
 		});
 	});
 	const port = await freePort();
