@@ -281,6 +281,110 @@ function sparqlSlotContexts(template, parameterNames) {
 	return slots.map((name, n) => ({ name, context: contexts.get(n) }));
 }
 
+// --- REST (dic-26, fase 4) -----------------------------------------------------------------
+// Cada campo de una petición ("path", los valores de "query" y de "body.form", y las cadenas de
+// "body.json") es una plantilla. Un hueco que es todo el campo va tal cual, con su tipo; uno dentro
+// de un texto sólo admite valores que no pueden cambiar un lenguaje de consulta ajeno (Overpass…):
+// números, booleanos y cadenas de letras, cifras, espacios y "_:.-". Una lista se une con separator.
+// Los valores pueden ser listas aunque el tipo declarado no lo sea (los lotes de los extractores)
+const SAFE_TEXT = /^[\p{L}\p{N}_:. -]*$/u;
+const isEmptyValue = value => value === undefined || value === null || value === ''
+	|| (Array.isArray(value) && value.length === 0);
+function textItem(name, value) {
+	if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean')
+		return String(value);
+	if (typeof value === 'string' && SAFE_TEXT.test(value))
+		return value;
+	throw new TemplateError(`the value of "{{${name}}}" cannot go inside a text (only numbers, booleans and strings of letters, digits, spaces and "_:.-"); make it the whole field`);
+}
+// campo de una petición: { omit: true } si es un hueco sin valor, o { value }
+// context: "path" (cada valor codificado como trozo de la ruta), "query" (texto que se codifica
+// después) o "json" (un hueco que es todo el campo da su valor JSON)
+function renderRestField(template, parameters, values, context, separator = ',') {
+	const slots = [];
+	const text = expand(parse(template), values, parameters, slots);
+	const whole = slots.length === 1 && text === `${MARK_OPEN}0${MARK_CLOSE}`;
+	if (whole && context !== 'path') {
+		const value = values[slots[0]];
+		if (isEmptyValue(value))
+			return { omit: true };
+		if (context === 'json')
+			return { value: Array.isArray(value) ? value.map(jsonValue) : jsonValue(value) };
+		return { value: Array.isArray(value) ? value.map(String).join(separator) : String(value) };
+	}
+	const out = text.replace(MARK_PATTERN, (_, n) => {
+		const name = slots[Number(n)];
+		const value = values[name];
+		if (isEmptyValue(value))
+			return '';
+		const items = Array.isArray(value) ? value : [value];
+		if (context === 'path')
+			return items.map(item => encodeURIComponent(String(item))).join(separator);
+		return items.map(item => textItem(name, item)).join(separator);
+	});
+	return { value: out };
+}
+function jsonValue(value) {
+	return typeof value === 'bigint' ? Number(value) : value;
+}
+// petición completa: { method, path, query: [[nombre, valor]], body: { form | json } | null }
+function renderRequest(request, parameters, values) {
+	const separator = request.separator ?? ',';
+	const field = (template, context) => renderRestField(template, parameters, values, context, separator);
+	const out = { method: request.method ?? (request.body != null ? 'POST' : 'GET'), path: '', query: [], body: null };
+	if (request.path != null)
+		out.path = field(request.path, 'path').value;
+	for (const [name, template] of Object.entries(request.query ?? {})) {
+		const r = field(template, 'query');
+		if (!r.omit)
+			out.query.push([name, r.value]);
+	}
+	if (request.body?.form != null) {
+		out.body = { form: [] };
+		for (const [name, template] of Object.entries(request.body.form)) {
+			const r = field(template, 'query');
+			if (!r.omit)
+				out.body.form.push([name, r.value]);
+		}
+	} else if (request.body != null && 'json' in request.body) {
+		const walk = node => {
+			if (typeof node === 'string') {
+				const r = field(node, 'json');
+				return r.omit ? undefined : r.value;
+			}
+			if (Array.isArray(node))
+				return node.map(walk).filter(item => item !== undefined);
+			if (node != null && typeof node === 'object')
+				return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]).filter(([, v]) => v !== undefined));
+			return node;
+		};
+		out.body = { json: walk(request.body.json) };
+	}
+	return out;
+}
+// plantillas de una petición (para validarlas): [[dónde, plantilla]]
+function requestTemplates(request) {
+	const out = [];
+	if (request.path != null)
+		out.push(['path', request.path]);
+	for (const [name, template] of Object.entries(request.query ?? {}))
+		out.push([`query.${name}`, template]);
+	for (const [name, template] of Object.entries(request.body?.form ?? {}))
+		out.push([`body.form.${name}`, template]);
+	const walk = (node, where) => {
+		if (typeof node === 'string')
+			out.push([where, node]);
+		else if (Array.isArray(node))
+			node.forEach((item, k) => walk(item, `${where}[${k}]`));
+		else if (node != null && typeof node === 'object')
+			for (const [k, v] of Object.entries(node))
+				walk(v, `${where}.${k}`);
+	};
+	if (request.body != null && 'json' in request.body)
+		walk(request.body.json, 'body.json');
+	return out;
+}
+
 // --- interfaz -------------------------------------------------------------------------------
 function parameterTypes(qtemp) {
 	return new Map((qtemp.parameters ?? []).map(par => [par.label, par.type]));
@@ -293,6 +397,10 @@ function toSparql(qtemp, values) {
 function toSql(qtemp, values) {
 	return renderSql(qtemp.template, parameterTypes(qtemp), values);
 }
+// SQL de una plantilla con los parámetros que se digan (Map nombre -> tipo): extractores REST
+function toSqlWith(template, parameters, values) {
+	return renderSql(template, parameters, values);
+}
 
 module.exports = {
 	TemplateError,
@@ -301,5 +409,9 @@ module.exports = {
 	hasValue,
 	toSparql,
 	toSql,
+	toSqlWith,
+	renderRequest,
+	requestTemplates,
+	parameterTypes,
 	sparqlSlotContexts
 };

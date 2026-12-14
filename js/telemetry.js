@@ -10,13 +10,14 @@ const logger = require('./logger');
 
 // fuentes de datos: llamadas y tiempo sumado (las locales sólo se cuentan: su tiempo es el de la
 // otra API, que ya cuenta sus propias fuentes)
-const SOURCES = ['sparql', 'files', 'remote'];
+const SOURCES = ['sparql', 'files', 'remote', 'http']; // dic-26 (fase 4): http, endpoints REST
 
 function newStats() {
 	return {
 		sparql: 0, sparqlMs: 0,
 		files: 0, filesMs: 0,
 		remote: 0, remoteMs: 0,
+		http: 0, httpMs: 0,
 		local: 0,
 		cacheHits: 0, cacheMisses: 0
 	};

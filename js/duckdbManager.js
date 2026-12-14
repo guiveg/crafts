@@ -978,8 +978,15 @@ async function executeQuery(apiId, endpoint, sql, options = {}) {
 	return rows;
 }
 async function runQuery(context, sql, { params, alias } = {}) {
-	const { queryTimeoutMs, maxQueryRows } = context.limits;
 	const connection = await context.instance.connect();
+	try {
+		return await selectRows(connection, sql, params, context.limits, alias);
+	} finally {
+		connection.closeSync();
+	}
+}
+// una sentencia SELECT con parámetros enlazados, tiempo máximo y máximo de filas
+async function selectRows(connection, sql, params, { queryTimeoutMs, maxQueryRows }, alias) {
 	let timer;
 	let prepared;
 	try {
@@ -990,7 +997,7 @@ async function runQuery(context, sql, { params, alias } = {}) {
 			throw translateQueryError(error, alias);
 		}
 		if (prepared.statementType !== StatementType.SELECT)
-			throw new FileQueryError(400, "INVALID_QUERY", "Only SELECT queries are allowed on files endpoints");
+			throw new FileQueryError(400, "INVALID_QUERY", "Only SELECT queries are allowed");
 		// dic-26 (fase 2): parámetros enlazados, por posición (lista) o por nombre ($nombre);
 		// los que no vienen en la petición van como NULL
 		if (params != null) {
@@ -1018,6 +1025,54 @@ async function runQuery(context, sql, { params, alias } = {}) {
 	} finally {
 		clearTimeout(timer);
 		prepared?.destroySync?.();
+	}
+}
+
+// dic-26 (fase 4): SQL sobre la respuesta JSON de un endpoint REST: tabla temporal "response" con una
+// fila y una columna "json" (tipo JSON), en una instancia en memoria aparte, sin acceso a ficheros ni
+// a la red, con los límites de un usuario; la tabla es de la conexión, así que no se ve desde otras
+const JSON_LIMITS = () => ({
+	queryTimeoutMs: config.defaultQuotas.queryTimeoutMs,
+	maxQueryRows: config.defaultQuotas.maxQueryRows
+});
+let jsonInstancePromise = null;
+function jsonInstance() {
+	jsonInstancePromise ??= (async () => {
+		const instance = await DuckDBInstance.create(":memory:");
+		const connection = await instance.connect();
+		const settings = [
+			"SET GLOBAL TimeZone = 'UTC'",
+			"SET autoinstall_known_extensions = false",
+			"SET autoload_known_extensions = false",
+			"SET allow_community_extensions = false",
+			`SET memory_limit = '${Number(config.defaultQuotas.duckdbMemoryMB)}MB'`,
+			`SET threads = ${Number(config.defaultQuotas.duckdbThreads)}`,
+			"SET enable_external_access = false",
+			"SET lock_configuration = true"
+		];
+		try {
+			for (const statement of settings)
+				await connection.run(statement);
+		} finally {
+			connection.closeSync();
+		}
+		return instance;
+	})();
+	return jsonInstancePromise;
+}
+async function queryJson(jsonText, sql, params) {
+	const instance = await jsonInstance();
+	const connection = await instance.connect();
+	try {
+		const load = await connection.prepare("CREATE TEMP TABLE response AS SELECT CAST($json AS JSON) AS json");
+		try {
+			load.bind({ json: jsonText });
+			await load.run();
+		} finally {
+			load.destroySync?.();
+		}
+		return await selectRows(connection, sql, params, JSON_LIMITS());
+	} finally {
 		connection.closeSync();
 	}
 }
@@ -1105,6 +1160,10 @@ async function queryFile(qtemp, aux, qinfo) {
 	// ejecuto la consulta
 	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, { params, qinfo });
 
+	return toBindings(qtemp, rows, query);
+}
+// filas como resultados SPARQL JSON, con las variables tipadas de la plantilla
+function toBindings(qtemp, rows, query) {
 	// si no hay variables, simplemente devuelvo las filas
 	if (!qtemp.variables)
 		return rows;
@@ -1275,6 +1334,8 @@ module.exports = {
 	getFile,
 	deleteFile,
 	queryFile,
+	queryJson,
+	toBindings,
 	checkSql,
 	executeQuery,
 	validateAlias,

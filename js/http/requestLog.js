@@ -152,6 +152,7 @@ function analyticsParams(entry) {
 		sparql_queries: entry.sparql,
 		file_queries: entry.files,
 		remote_calls: entry.remote,
+		http_calls: entry.http,
 		local_calls: entry.local,
 		inserted_triples: entry.insertedTriples,
 		deleted_triples: entry.deletedTriples

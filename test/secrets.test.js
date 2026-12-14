@@ -29,6 +29,12 @@ after(async () => {
 // registros de un servidor de prueba (logs/*.log)
 const logsOf = instance => fs.readdirSync(path.join(instance.dir, 'logs'))
 	.map(file => fs.readFileSync(path.join(instance.dir, 'logs', file), 'utf8')).join('\n');
+// el registro se escribe en el fichero de forma asíncrona: se espera un poco a que aparezca la línea
+async function logsMatching(instance, pattern) {
+	for (let i = 0; i < 40 && !pattern.test(logsOf(instance)); i++)
+		await new Promise(resolve => setTimeout(resolve, 50));
+	return logsOf(instance);
+}
 
 const readJson = file => JSON.parse(fs.readFileSync(path.join(server.dir, file), 'utf8'));
 const putSecret = (auth, login, name, body) => request(server, 'PUT', `/users/${login}/secrets/${name}`, { auth, json: body });
@@ -198,7 +204,7 @@ describe('las credenciales no siguen una redirección fuera de las urls del secr
 		const r = await request(server, 'PUT', '/apis/redir', { auth: ROOT, json: api });
 		assert.equal(r.status, 400, JSON.stringify(r.data));
 		assert.equal(received.filter(auth => auth != null).length, 0);
-		assert.match(logsOf(server), /redirected to a URL that is not in the urls of its secret/);
+		assert.match(await logsMatching(server, /redirected to a URL that is not in the urls of its secret/), /redirected to a URL that is not in the urls of its secret/);
 		assert.doesNotMatch(logsOf(server), /NO-SALE/);
 	});
 });
