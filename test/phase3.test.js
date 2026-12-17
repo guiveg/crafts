@@ -1,6 +1,6 @@
 // Pruebas de la fase 3: composición de APIs del mismo servidor (endpoints "crafts"):
 // elementos delegados, extractores sobre otra API, plantillas con "calls", caché en cascada y
-// comprobaciones al publicar (APIs inexistentes, ciclos, etiquetas repetidas…)
+// comprobaciones al publicar (APIs inexistentes, ciclos, etiquetas repetidas entre fuentes…)
 const { describe, test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startMockSparql, startCrafts, request, qs, USERS } = require('./helpers');
@@ -222,6 +222,33 @@ describe('composición de APIs del mismo servidor', () => {
 		// dos niveles de delegación funcionan
 		const x = await get('/apis/otra/resource?' + qs({ id: 'X', iri: 'http://ex.org/p1/b' }));
 		assert.deepEqual(x.data, { iri: 'http://ex.org/p1/b', area: 10, prov: 47 });
+	});
+
+	// dic-26: una etiqueta puede repetirse dentro de una misma fuente (los extractores de un elemento
+	// remoto para IRIs distintas); sólo se rechaza si la dan dos fuentes distintas
+	test('se admiten etiquetas repetidas dentro de un elemento remoto, no entre fuentes distintas', async () => {
+		const doble = filesApi('doble', 'p1');
+		const ext = doble.model[0].extractors[0];
+		doble.model[0].extractors.push({ ...structuredClone(ext), match: { iriRegex: '^http://ex\\.org/q1/(?<id>[a-z0-9]+)$' } });
+		assert.equal((await put('/apis/doble', doble)).status, 201);
+		assert.equal((await upload('doble', 'parcelas', 'id,area,prov\na,2.5,47\nb,10,47\n')).status, 201);
+		const usa = { schemaVersion: 3, apiId: 'usadoble', versionCode: 1,
+			endpoints: [{ id: 'd', type: 'crafts', api: 'doble' }, { id: 'b2', type: 'crafts', api: 'base2' }],
+			model: [{ id: 'Copia', source: { endpoint: 'd', element: 'Plot' } }], queryTemplates: [] };
+		const r = await put('/apis/usadoble', usa);
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+		const res = await get('/apis/usadoble/resources?' + qs([['id', 'Copia'], ['iris', 'http://ex.org/p1/a'], ['iris', 'http://ex.org/q1/b']]));
+		assert.deepEqual(res.data, [{ iri: 'http://ex.org/p1/a', area: 2.5, prov: 47 }, { iri: 'http://ex.org/q1/b', area: 10, prov: 47 }]);
+		// la misma etiqueta del elemento delegado y de un extractor sobre otra API sí choca
+		usa.model[0].extractors = [{ match: { iriRegex: '^http://ex\\.org/p1/(?<id>[a-z0-9]+)$' },
+			source: { endpoint: 'b2', element: 'Plot', iri: 'http://ex.org/p2/{{id}}' }, output: [{ label: 'area' }] }];
+		const mal = await put('/apis/usadoble', usa);
+		assert.equal(mal.status, 400, JSON.stringify(mal.data));
+		assert.match(mal.data.message, /Duplicate label "area".*rename it with "as"/);
+		usa.model[0].extractors[0].output[0].as = 'areaAnterior';
+		assert.equal((await put('/apis/usadoble', usa)).status, 200);
+		await request(server, 'DELETE', '/apis/usadoble', { auth: ROOT });
+		await request(server, 'DELETE', '/apis/doble', { auth: ROOT });
 	});
 });
 

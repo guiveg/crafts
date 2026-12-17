@@ -1215,13 +1215,31 @@ function validateComposition(api, mel, i, melext) {
 	const usesOtherApis = melext.source != null || melext.extractors.some(ext => ext.source.element != null);
 	if (!usesOtherApis)
 		return;
-	const seen = new Set();
-	for (const label of labelsOf(api, mel)) {
-		if (label === "iri")
-			throw new Error(`Wrong label name in ${where}: "iri" is forbidden for a label name`);
-		if (seen.has(label))
-			throw new Error(`Duplicate label "${label}" in ${where}: rename it with "as"`);
-		seen.add(label);
+	// dic-26: se comparan las fuentes, no los extractores. Una etiqueta puede repetirse dentro de una
+	// misma fuente (p. ej. los extractores de un elemento remoto para IRIs distintos, o los heredados
+	// con extends), porque esa fuente ya junta sus valores; solo choca si la dan dos fuentes distintas
+	const owner = new Map(); // etiqueta -> fuente que la da
+	const add = (source, labels) => {
+		for (const label of new Set(labels)) {
+			if (label === "iri")
+				throw new Error(`Wrong label name in ${where}: "iri" is forbidden for a label name`);
+			if (owner.has(label) && owner.get(label) !== source)
+				throw new Error(`Duplicate label "${label}" in ${where}: rename it with "as"`);
+			owner.set(label, source);
+		}
+	};
+	// lo local del elemento: tipos, propiedades, joins y extractores sobre sus propios endpoints
+	add("local", [...melext.types, ...melext.props, ...melext.joins].map(item => item.label));
+	for (const ext of melext.extractors) {
+		const labels = ext.container != null ? [ext.container] : (ext.labels ?? ext.output.map(out => out.as ?? out.label));
+		add(ext.source.element != null ? `${ext.source.endpoint}/${ext.source.element}` : "local", labels);
+	}
+	// el elemento delegado (de una API remota de otro servidor no se conocen las etiquetas)
+	if (melext.source != null && api.endpointsById[melext.source.endpoint]?.baseURL == null) {
+		const target = require('./apiRegistry').get(api.endpointsById[melext.source.endpoint]?.api);
+		const targetMel = target?.modelById[melext.source.element];
+		if (targetMel != null)
+			add(`${melext.source.endpoint}/${melext.source.element}`, labelsOf(target, targetMel));
 	}
 }
 // dic-26 (fase 3): targets de un elemento delegado: etiquetas del elemento de la otra API
