@@ -64,7 +64,11 @@ function createApp() {
 	// dic-26: con serveFiles, que guarda la especificación en su propio swagger-ui-init.js; con
 	// swaggerUi.serve el fichero es global y la documentación de cada API lo sobrescribía
 	const craftsSpec = loadSpec();
-	app.use('/docs/', swaggerUi.serveFiles(apiOpenapi.swaggerSafe(craftsSpec)), swaggerUi.setup(apiOpenapi.swaggerSafe(craftsSpec), {
+	// dic-26: sin resaltado de sintaxis en las respuestas: con una de unos MB (10 000 filas de una consulta)
+	// el resaltado de swagger-ui bloquea el navegador; la respuesta se ve igual, en texto plano. Van en serveFiles,
+	// que es quien escribe swagger-ui-init.js
+	const SWAGGER_OPTIONS = { syntaxHighlight: false };
+	app.use('/docs/', swaggerUi.serveFiles(apiOpenapi.swaggerSafe(craftsSpec), { swaggerOptions: SWAGGER_OPTIONS }), swaggerUi.setup(apiOpenapi.swaggerSafe(craftsSpec), {
 		customSiteTitle: 'CRAFTS Service',
 		customCss: '.topbar { display: none }'
 	}));
@@ -76,7 +80,7 @@ function createApp() {
 			return res.status(404).json({ status: 404, message: `API not found: "${req.params.apiId}"` });
 		req.swaggerDoc = apiOpenapi.swaggerSafe(apiOpenapi.buildSpec(api));
 		next();
-	}, swaggerUi.serveFiles(), swaggerUi.setup(null, {
+	}, swaggerUi.serveFiles(undefined, { swaggerOptions: SWAGGER_OPTIONS }), swaggerUi.setup(null, {
 		customSiteTitle: 'CRAFTS API',
 		customCss: '.topbar { display: none }'
 	}));
