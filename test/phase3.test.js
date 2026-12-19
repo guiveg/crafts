@@ -429,3 +429,44 @@ describe('targets en elementos delegados', () => {
 		await bad(c => { c.model[0].targets[0].targetId = 'Parcela'; }, /Cycle in the model/);
 	});
 });
+
+// dic-26: la misma etiqueta como valor en un extractor y como container en otro (con iriRegex disjuntas), como
+// species en las teselas y las teselas agregadas del MCA: cada recurso con lo suyo
+describe('una etiqueta que es un valor en un extractor y un container en otro', () => {
+	const conf = () => ({ schemaVersion: 3, apiId: 'tmix', versionCode: 1,
+		endpoints: [{ id: 'f', type: 'files', files: [
+			{ alias: 'te', format: 'csv', columns: { id: 'VARCHAR', sp: 'VARCHAR' } },
+			{ alias: 'ag', format: 'csv', columns: { id: 'VARCHAR', sp: 'VARCHAR', pct: 'DOUBLE' } }] }],
+		model: [{ id: 'Patch', notest: true, extractors: [
+			{ match: { iriRegex: '^http://ex\\.org/t/(?<id>\\d+)$' },
+				source: { endpoint: 'f', file: 'te', join: [{ input: 'id', column: 'id' }] },
+				labels: ['species'], output: [{ column: 'sp', label: 'species', datatype: 'iri' }] },
+			{ match: { iriRegex: '^http://ex\\.org/a/(?<id>\\d+)$' },
+				source: { endpoint: 'f', file: 'ag', join: [{ input: 'id', column: 'id' }] }, container: 'species',
+				labels: ['species', 'percentage'], output: [{ column: 'sp', label: 'species', datatype: 'iri' }, { column: 'pct', label: 'percentage', datatype: 'xsd:decimal' }] }] }],
+		queryTemplates: [] });
+	const S = 'http://ex.org/sp/';
+
+	before(async () => {
+		const r = await put('/apis/tmix', conf());
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+		assert.equal((await upload('tmix', 'te', `id,sp\n1,${S}21\n1,${S}45\n2,${S}26\n`)).status, 201);
+		assert.equal((await upload('tmix', 'ag', `id,sp,pct\n1,${S}21,60\n1,${S}45,40\n`)).status, 201);
+	});
+
+	test('las teselas dan IRIs y las agregadas filas, juntas o por separado', async () => {
+		const iris = ['http://ex.org/t/1', 'http://ex.org/t/2', 'http://ex.org/a/1'];
+		const esperado = [
+			{ iri: 'http://ex.org/t/1', species: [`${S}21`, `${S}45`] },
+			{ iri: 'http://ex.org/t/2', species: `${S}26` },
+			{ iri: 'http://ex.org/a/1', species: [{ species: `${S}21`, percentage: 60 }, { species: `${S}45`, percentage: 40 }] }];
+		const r = await get('/apis/tmix/resources?' + qs([['id', 'Patch'], ...iris.map(i => ['iris', i])]));
+		assert.equal(r.status, 200, JSON.stringify(r.data));
+		assert.deepEqual(r.data, esperado);
+		// una a una y desde la caché
+		for (const [k, iri] of iris.entries()) {
+			const u = await get('/apis/tmix/resource?' + qs({ id: 'Patch', iri }));
+			assert.deepEqual(u.data, esperado[k]);
+		}
+	});
+});

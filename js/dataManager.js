@@ -387,6 +387,11 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 
 	// extractors
 	for (const item of melext.extractors ?? []) {
+		// dic-26: sólo los extractores cuya iriRegex encaja con la IRI aportan datos a este recurso. Si no, una etiqueta
+		// que es un container en un extractor y un valor en otro (species de las teselas y de las teselas agregadas
+		// del MCA) se mezclaba: los valores de uno se formateaban como filas del otro (una IRI, letra a letra)
+		if (!extractorApplies(item, iri))
+			continue;
 		// preparo mapa de targets
 		const targets = new Map((item.targets ?? []).map(target => [target.label, target]));
 		// caso del container (el complicado)
@@ -628,7 +633,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 	// recursos embebidos (retargets): agrupo por modelo destino las IRIs a extraer
 	const retargets = new Map();
 	const candels = [];
-	const addCandel = (el, container = null) => {
+	const addCandel = (el, container = null, ext = null) => {
 		if (el.targetId == null || !el.embed)
 			return;
 		let target = retargets.get(el.targetId);
@@ -636,7 +641,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			target = { mel: api.modelById[el.targetId], iris: new Set() };
 			retargets.set(el.targetId, target);
 		}
-		candels.push({ label: el.label, container, iris: target.iris });
+		candels.push({ label: el.label, container, ext, iris: target.iris });
 	};
 	for (const collection of [types, props, melext.joins]) {
 		for (const el of collection)
@@ -644,7 +649,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 	}
 	for (const ext of melext.extractors) {
 		for (const el of ext.targets ?? [])
-			addCandel(el, ext.container);
+			addCandel(el, ext.container, ext);
 	}
 	// dic-26 (fase 3): targets de un elemento delegado (sus valores están en los datos remotos)
 	for (const el of melext.targets) {
@@ -666,7 +671,10 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			const ent = entData(ctx, resourceKey(api, mel.id, iri));
 			if (!ent)
 				continue;
-			for (const { label, container, iris: targetIris } of candels) {
+			for (const { label, container, ext, iris: targetIris } of candels) {
+				// los targets de un extractor, sólo en las IRIs en las que encaja (ver formatResource)
+				if (ext != null && !extractorApplies(ext, iri))
+					continue;
 				if (container == null) {
 					for (const value of ent[label] ?? [])
 						targetIris.add(value);
@@ -1062,6 +1070,11 @@ function typedInput(value, type) {
 	}
 }
 // etiquetas de un extractor: las declaradas o, en uno sobre "crafts", las de su salida
+// dic-26: si un extractor se aplica a una IRI (sin match, a todas)
+function extractorApplies(ext, iri) {
+	return ext.match == null || compiledRegex(ext.match.iriRegex).test(iri);
+}
+
 function extractorLabels(ext) {
 	return ext.labels ?? (ext.output ?? []).map(out => out.as ?? out.label);
 }
