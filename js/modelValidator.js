@@ -1014,6 +1014,7 @@ function validateRestEndpoint(api, ep) {
 		if (!restClient.hostAllowed(host))
 			throw new Error(`Wrong "baseURL" in endpoint "${ep.id}": the host ${host} is not allowed on this server`);
 	}
+	// dic-26 (R3): errorWhen es una condición; su sintaxis se comprueba en checkRestExtractorsSql
 	if (ep.auth?.apiKey != null) {
 		const secret = require('./secretStore').resolve(ep.auth, api.owner);
 		if (secret != null && secret.type !== "bearer")
@@ -1107,6 +1108,16 @@ function validateRestExtractor(api, mel, ext, where) {
 // sintaxis del SQL de los extractores REST (aparte: es asíncrona)
 async function checkRestExtractorsSql(api) {
 	const duckdbManager = require('./duckdbManager');
+	// dic-26 (R3): condición de error de los endpoints REST
+	for (const ep of api.config.endpoints) {
+		if (ep.type !== "rest" || ep.errorWhen == null)
+			continue;
+		try {
+			await duckdbManager.checkSql(require('./restClient').errorWhenSql(ep.errorWhen));
+		} catch (err) {
+			throw new Error(`Wrong "errorWhen" in endpoint "${ep.id}": ${err.message}`);
+		}
+	}
 	for (const [i, mel] of api.config.model.entries()) {
 		for (const [k, ext] of (mel.extractors ?? []).entries()) {
 			if (ext.request == null)

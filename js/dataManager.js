@@ -271,9 +271,9 @@ async function answerRestQuery(endpoint, qtemp, aux, qinfo) {
 	} catch (err) {
 		throw Object.assign(new Error(err.message), { status: 400 });
 	}
-	const json = await restClient.fetchJson(endpoint, rendered, qinfo);
+	const answer = await restClient.fetchJson(endpoint, rendered, qinfo, { text: true });
 	const { sql, params } = queryTemplate.toSql(qtemp, aux);
-	const rows = json == null ? [] : await duckdbManager.queryJson(JSON.stringify(json), sql, params);
+	const rows = answer == null ? [] : await duckdbManager.queryJson(answer.text, sql, params);
 	return duckdbManager.toBindings(qtemp, rows, sql);
 }
 
@@ -1478,12 +1478,12 @@ async function processRestExtractor(work, ext, api, qinfo) {
 		const requestKey = JSON.stringify(rendered);
 		let promise = pendingRequests.get(requestKey);
 		if (promise == null) {
-			promise = restClient.fetchJson(endpoint, rendered, qinfo);
+			promise = restClient.fetchJson(endpoint, rendered, qinfo, { text: true });
 			pendingRequests.set(requestKey, promise);
 		}
-		let json;
+		let answer;
 		try {
-			json = await promise;
+			answer = await promise;
 		} catch (err) {
 			if (!(err instanceof restClient.RestError))
 				throw err;
@@ -1495,10 +1495,10 @@ async function processRestExtractor(work, ext, api, qinfo) {
 			}
 			return;
 		}
-		if (json == null)
+		if (answer == null)
 			return;
 		const { sql, params } = queryTemplate.toSqlWith(ext.template, names, group.values);
-		const result = await duckdbManager.queryJson(JSON.stringify(json), wrap(sql), params);
+		const result = await duckdbManager.queryJson(answer.text, wrap(sql), params);
 		if (ext.batch == null) {
 			for (const row of result)
 				rows.push({ ...row, iri: group.iris[0] });

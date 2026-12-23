@@ -11,6 +11,10 @@
 //   espera tiene su propio máximo (config.rest.queueTimeoutMs): pasado, la petición no se hace
 // - un 404 es "sin datos" (null); con 429 o 503 se respeta Retry-After (hasta MAX_RETRY_WAIT_MS) y
 //   se reintenta una vez; el resto de errores son RestError (transient: si puede ir bien más tarde)
+// - dic-26 (R2): como mucho maxRequestsPerCall peticiones a un endpoint en una llamada a la API
+// - dic-26 (R3): con errorWhen (SQL sobre la respuesta), un 200 que la cumple es un fallo transitorio
+//   (Overpass responde 200 con un "remark" cuando la consulta no termina)
+// - dic-26 (R4): los hosts que no están en config.rest.hostLimits tienen config.rest.defaultHostLimit
 const DigestClient = require('digest-fetch').default ?? require('digest-fetch');
 const pLimit = require('p-limit').default;
 const { performance } = require('node:perf_hooks');
@@ -67,7 +71,8 @@ const hostLimiters = new Map();
 function hostLimiter(host) {
 	let limiter = hostLimiters.get(host);
 	if (limiter == null) {
-		const policy = config.rest.hostLimits?.[host] ?? {};
+		// dic-26 (R4): sin límites propios, los de cualquier host (config.rest.defaultHostLimit)
+		const policy = config.rest.hostLimits?.[host] ?? config.rest.defaultHostLimit ?? {};
 		limiter = {
 			window: policy.requests != null && policy.perMs != null ? new RateWindow(policy.requests, policy.perMs) : null,
 			limit: policy.concurrency != null ? pLimit(policy.concurrency) : null
@@ -155,8 +160,23 @@ function logUrl(url) {
 	return text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
 
+// dic-26 (R2): peticiones de una llamada a la API a cada endpoint (en qinfo, que es de la llamada)
+function takeRequest(endpoint, qinfo) {
+	if (qinfo == null)
+		return;
+	const max = Math.min(endpoint.maxRequestsPerCall ?? config.rest.maxRequestsPerCall ?? Infinity,
+		config.rest.maxRequestsPerCall ?? Infinity);
+	qinfo.restRequests ??= new Map();
+	const used = qinfo.restRequests.get(endpoint) ?? 0;
+	if (used >= max)
+		throw new RestError(`Endpoint "${endpoint.id}": more than ${max} requests in one call; the rest were not sent`, { status: 503, transient: true });
+	qinfo.restRequests.set(endpoint, used + 1);
+}
+
 // JSON de la respuesta (null si es 404) o RestError
-async function fetchJson(endpoint, rendered, qinfo) {
+// dic-26 (R7, de paso): con { text: true } devuelve también el texto, para no volver a serializarlo
+async function fetchJson(endpoint, rendered, qinfo, { text: wantText = false } = {}) {
+	takeRequest(endpoint, qinfo);
 	const url = buildUrl(endpoint, rendered);
 	const auth = endpoint.authInfo;
 	const apiKey = endpoint.apiKey;
@@ -186,9 +206,15 @@ async function fetchJson(endpoint, rendered, qinfo) {
 	const log = telemetry.log(qinfo);
 	const start = performance.now();
 	try {
-		const json = await send(endpoint, url, { method: rendered.method, headers, body }, qinfo, detail);
+		const answer = await send(endpoint, url, { method: rendered.method, headers, body }, qinfo, detail);
+		if (answer != null && endpoint.errorWhen != null && await failsErrorWhen(endpoint, answer.text)) {
+			detail.errorWhen = true;
+			throw new RestError(`Endpoint "${endpoint.id}" answered with an error (errorWhen)`, { status: 502, transient: true });
+		}
 		log.debug({ event: 'http', ...detail, status: detail.status, ms: Math.round(performance.now() - start) });
-		return json;
+		if (answer == null)
+			return null;
+		return wantText ? answer : answer.json;
 	} catch (err) {
 		log.warn({ event: 'http', ...detail, status: detail.status, error: err.message, ms: Math.round(performance.now() - start) });
 		throw err;
@@ -261,13 +287,30 @@ async function send(endpoint, startUrl, init, qinfo, detail) {
 		if (!response.ok)
 			throw new RestError(`Endpoint "${endpoint.id}" answered ${response.status}`,
 				{ transient: response.status >= 500 || response.status === 429 });
+		if (text === '')
+			return null;
 		try {
-			return text === '' ? null : JSON.parse(text);
+			return { json: JSON.parse(text), text };
 		} catch {
 			throw new RestError(`Endpoint "${endpoint.id}" did not answer with JSON`);
 		}
 	}
 }
+// dic-26 (R3): condición de error del endpoint sobre la respuesta (en la instancia JSON aislada)
+async function failsErrorWhen(endpoint, text) {
+	const duckdbManager = require('./duckdbManager');
+	let rows;
+	try {
+		rows = await duckdbManager.queryJson(text, errorWhenSql(endpoint.errorWhen));
+	} catch (err) {
+		throw new RestError(`Endpoint "${endpoint.id}": its errorWhen condition failed (${err.message})`);
+	}
+	return rows[0]?.failed === true;
+}
+function errorWhenSql(condition) {
+	return `SELECT coalesce((${condition}), false) AS failed FROM response`;
+}
+
 // Retry-After en segundos o como fecha HTTP
 function retryAfterMs(value) {
 	if (value == null || value === '')
@@ -302,6 +345,7 @@ async function readText(response, maxBytes, endpoint) {
 module.exports = {
 	RestError,
 	RESERVED_HEADERS,
+	errorWhenSql,
 	fetchJson,
 	hostAllowed,
 	buildUrl

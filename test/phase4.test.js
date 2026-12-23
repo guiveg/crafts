@@ -72,6 +72,9 @@ async function startMockRest() {
 				server.maxBusy = max;
 				return setTimeout(() => { busy--; json(200, { id: url.pathname.slice(6) }); }, 150);
 			}
+			// Overpass cuando la consulta no termina: 200 con un "remark" y sin datos
+			if (url.pathname === '/busy/interpreter')
+				return json(200, { version: 0.6, remark: 'runtime error: Query timed out in "query" at line 1 after 26 seconds.', elements: [] });
 			if (url.pathname === '/big')
 				return json(200, { text: 'x'.repeat(5000) });
 			if (url.pathname === '/text') {
@@ -313,6 +316,54 @@ describe('fuentes REST: límites, claves, tamaño y seguridad', () => {
 		assert.deepEqual(r.data.map(item => item.id2).sort(), ['1', '2', '3', '4', '5']);
 	});
 
+	// dic-26 (R2): como mucho maxRequestsPerCall peticiones a un endpoint en cada llamada
+	test('tope de peticiones por llamada', async () => {
+		const api = { schemaVersion: 3, apiId: 'tope', versionCode: 1,
+			endpoints: [{ id: 's', type: 'rest', baseURL: `${rest.base}/slow`, maxRequestsPerCall: 3 }],
+			model: [{ id: 'Cosa', notest: true, extractors: [{ match: { iriRegex: '^http://ex\\.org/t/(?<id>[0-9]+)$' }, source: { endpoint: 's' },
+				request: { path: '/{{id}}' }, template: "SELECT json->>'id' AS id FROM response", labels: ['id2'], output: [{ column: 'id', label: 'id2' }] }] }],
+			queryTemplates: [] };
+		assert.equal((await put('/apis/tope', api)).status, 201);
+		const iris = [1, 2, 3, 4, 5].map(i => `http://ex.org/t/${i}`);
+		let n = rest.calls.length;
+		const first = await resources('tope', 'Cosa', iris);
+		assert.equal(first.status, 200);
+		assert.equal(rest.calls.length - n, 3, 'tres peticiones');
+		assert.equal(first.data.filter(item => item.id2 != null).length, 3);
+		// los que se quedaron sin datos no se guardaron en la caché: en la siguiente llamada se piden
+		n = rest.calls.length;
+		const second = await resources('tope', 'Cosa', iris);
+		assert.equal(rest.calls.length - n, 2);
+		assert.equal(second.data.filter(item => item.id2 != null).length, 5);
+	});
+
+	// dic-26 (R3): un 200 que cumple errorWhen es un fallo, y no se guarda en la caché
+	test('errorWhen: Overpass responde 200 con un remark cuando la consulta no termina', async () => {
+		const template = (id, ep) => ({ id, endpoint: ep, parameters: [], request: { path: '/interpreter', body: { form: { data: '[out:json];node(1);out;' } } },
+			template: "SELECT e->>'id' AS id FROM response, UNNEST(CAST(json->'elements' AS JSON[])) AS t(e)", variables: [{ label: 'id', type: 'string' }] });
+		const api = { schemaVersion: 3, apiId: 'remark', versionCode: 1,
+			endpoints: [
+				{ id: 'o', type: 'rest', baseURL: `${rest.base}/busy`, errorWhen: "json->>'remark' LIKE 'runtime error%'" },
+				{ id: 'sin', type: 'rest', baseURL: `${rest.base}/busy` }],
+			model: [], queryTemplates: [template('nodos', 'o'), template('nodosSin', 'sin')] };
+		const bad = await put('/apis/remark', { ...api, endpoints: [{ ...api.endpoints[0], errorWhen: "json->>'remark' LIKE" }, api.endpoints[1]] });
+		assert.equal(bad.status, 400);
+		assert.match(bad.data.message, /Wrong "errorWhen" in endpoint "o"/);
+		assert.equal((await put('/apis/remark', api)).status, 201);
+		// sin errorWhen, el 200 vacío se toma por bueno
+		const sin = await query('remark', 'nodosSin');
+		assert.equal(sin.status, 200);
+		assert.equal(sin.data.results.bindings.length, 0);
+		// con errorWhen es un fallo, y la siguiente llamada vuelve a preguntar
+		const n = rest.calls.length;
+		for (let k = 0; k < 2; k++) {
+			const r = await query('remark', 'nodos');
+			assert.equal(r.status, 502, JSON.stringify(r.data));
+			assert.match(r.data.message, /errorWhen/);
+		}
+		assert.equal(rest.calls.length - n, 2);
+	});
+
 	test('apiKey en una cabecera o en la consulta, con un secreto bearer', async () => {
 		const s = await put('/users/root/secrets/clave', { type: 'bearer', token: 'k3y', urls: [`${rest.base}/key`] });
 		assert.ok([200, 201].includes(s.status), JSON.stringify(s.data));
@@ -386,7 +437,7 @@ describe('fuentes REST: límites, claves, tamaño y seguridad', () => {
 describe('fuentes REST: lista de hosts permitidos', () => {
 	let other;
 	before(async () => {
-		other = await startCrafts({ users: structuredClone(USERS), config: { rest: { allowedHosts: ['*.wikipedia.org'], queueTimeoutMs: 250 } } });
+		other = await startCrafts({ users: structuredClone(USERS), config: { rest: { allowedHosts: ['*.wikipedia.org'], queueTimeoutMs: 250, defaultHostLimit: { concurrency: 1 } } } });
 	});
 	after(async () => {
 		await other?.cleanup();
@@ -402,6 +453,22 @@ describe('fuentes REST: lista de hosts permitidos', () => {
 		const root = await request(other, 'PUT', '/apis/h2', { auth: ROOT, json: { ...api('https://example.org/api'), apiId: 'h2' } });
 		assert.equal(root.status, 201, JSON.stringify(root.data));
 	});
+	// dic-26 (R4): un host que no está en hostLimits tiene los límites de defaultHostLimit, aunque el
+	// endpoint permita más
+	test('límites por defecto para cualquier host (defaultHostLimit)', async () => {
+		const api = { schemaVersion: 3, apiId: 'porDefecto', versionCode: 1,
+			endpoints: [{ id: 's', type: 'rest', baseURL: `${rest.base}/slow`, maxConcurrentQueries: 4 }],
+			model: [{ id: 'Cosa', notest: true, extractors: [{ match: { iriRegex: '^http://ex\\.org/d/(?<id>[0-9]+)$' }, source: { endpoint: 's' },
+				request: { path: '/{{id}}' }, template: "SELECT json->>'id' AS id FROM response", labels: ['id2'], output: [{ column: 'id', label: 'id2' }] }] }],
+			queryTemplates: [] };
+		assert.equal((await request(other, 'PUT', '/apis/porDefecto', { auth: ROOT, json: api })).status, 201);
+		rest.server.maxBusy = 0;
+		const r = await request(other, 'GET', '/apis/porDefecto/resources?' + qs([['id', 'Cosa'], ['iris', 'http://ex.org/d/1'], ['iris', 'http://ex.org/d/2']]), { auth: ROOT });
+		assert.equal(r.status, 200);
+		assert.equal(r.data.filter(item => item.id2 != null).length, 2);
+		assert.equal(rest.server.maxBusy, 1);
+	});
+
 	// dic-26 (R1): una petición que espera su turno más de queueTimeoutMs no se hace; el recurso sale
 	// sin esos datos y no se guarda en la caché
 	test('espera máxima en los límites (queueTimeoutMs)', async () => {

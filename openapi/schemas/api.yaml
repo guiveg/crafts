@@ -270,6 +270,15 @@ components:
                     type: integer
                     minimum: 1
                     description: Largest response accepted (at most the limit of the server)
+                  maxRequestsPerCall:
+                    type: integer
+                    minimum: 1
+                    description: Most requests to this endpoint in one call to the API (at most the limit of the server); the resources beyond it are returned without these labels and are not cached
+                  errorWhen:
+                    type: string
+                    minLength: 1
+                    maxLength: 2000
+                    description: SQL condition over the table "response" (column "json") that marks a 200 answer as a failure, e.g. "json->>'remark' LIKE 'runtime error%'" for Overpass; the answer is then not used nor cached
                 required:
                   - id
                   - type
