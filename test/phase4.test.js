@@ -109,6 +109,12 @@ describe('peticiones REST: cada hueco según dónde va', () => {
 	test('en la ruta, cada valor codificado', () => {
 		assert.equal(queryTemplate.renderRequest({ path: '/page/summary/{{title}}' }, P, { title: 'AC/DC ñ' }).path, '/page/summary/AC%2FDC%20%C3%B1');
 	});
+	// dic-26 (R5): "/page/summary/.." acababa en ".../rest_v1/page/" al formar la URL
+	test('en la ruta no se admiten "." ni ".."', () => {
+		for (const title of ['.', '..'])
+			assert.throws(() => queryTemplate.renderRequest({ path: '/page/summary/{{title}}' }, P, { title }), /cannot be "\.{1,2}" in a path/);
+		assert.equal(queryTemplate.renderRequest({ path: '/page/summary/{{title}}' }, P, { title: '...' }).path, '/page/summary/...');
+	});
 	test('un campo entero va tal cual; una lista, unida con el separador; sin valor, el campo no va', () => {
 		const r = queryTemplate.renderRequest({ query: { titles: '{{ids}}', x: '{{opt}}', q: '{{tag}}' }, separator: '|' }, P, { ids: [1, 2], tag: 'a"; b' });
 		assert.deepEqual(r.query, [['titles', '1|2'], ['q', 'a"; b']]);
@@ -287,8 +293,24 @@ describe('fuentes REST: límites, claves, tamaño y seguridad', () => {
 		assert.equal(r.data.filter(item => item.id2 != null).length, 6);
 		assert.ok(rest.server.maxBusy <= 2, `simultáneas: ${rest.server.maxBusy}`);
 		const starts = rest.calls.slice(n).map(c => c.at);
-		// la cuarta empieza al menos una ventana después de la primera
-		assert.ok(starts[3] - starts[0] >= 380, `${starts[3] - starts[0]} ms`);
+		// la cuarta empieza al menos una ventana después de la primera (400 ms); la llegada de la primera
+		// puede retrasarse unas decenas de ms al abrir la conexión, así que se deja margen
+		assert.ok(starts[3] - starts[0] >= 330, `${starts[3] - starts[0]} ms`);
+	});
+
+	// dic-26 (R1): el tiempo máximo cuenta desde que sale la petición; antes contaba también la espera
+	// en los límites, y con una petición simultánea las de detrás caducaban sin enviarse
+	test('el tiempo máximo no cuenta la espera en los límites', async () => {
+		const api = { schemaVersion: 3, apiId: 'encola', versionCode: 1,
+			endpoints: [{ id: 's', type: 'rest', baseURL: `${rest.base}/slow`, maxConcurrentQueries: 1, timeoutMs: 400 }],
+			model: [{ id: 'Cosa', notest: true, extractors: [{ match: { iriRegex: '^http://ex\\.org/q/(?<id>[0-9]+)$' }, source: { endpoint: 's' },
+				request: { path: '/{{id}}' }, template: "SELECT json->>'id' AS id FROM response", labels: ['id2'], output: [{ column: 'id', label: 'id2' }] }] }],
+			queryTemplates: [] };
+		assert.equal((await put('/apis/encola', api)).status, 201);
+		// cinco peticiones de 150 ms en fila: 750 ms en total, más que los 400 ms de cada una
+		const r = await resources('encola', 'Cosa', [1, 2, 3, 4, 5].map(i => `http://ex.org/q/${i}`));
+		assert.equal(r.status, 200);
+		assert.deepEqual(r.data.map(item => item.id2).sort(), ['1', '2', '3', '4', '5']);
 	});
 
 	test('apiKey en una cabecera o en la consulta, con un secreto bearer', async () => {
@@ -364,7 +386,7 @@ describe('fuentes REST: límites, claves, tamaño y seguridad', () => {
 describe('fuentes REST: lista de hosts permitidos', () => {
 	let other;
 	before(async () => {
-		other = await startCrafts({ users: structuredClone(USERS), config: { rest: { allowedHosts: ['*.wikipedia.org'] } } });
+		other = await startCrafts({ users: structuredClone(USERS), config: { rest: { allowedHosts: ['*.wikipedia.org'], queueTimeoutMs: 250 } } });
 	});
 	after(async () => {
 		await other?.cleanup();
@@ -379,5 +401,22 @@ describe('fuentes REST: lista de hosts permitidos', () => {
 		assert.equal(ok.status, 201, JSON.stringify(ok.data));
 		const root = await request(other, 'PUT', '/apis/h2', { auth: ROOT, json: { ...api('https://example.org/api'), apiId: 'h2' } });
 		assert.equal(root.status, 201, JSON.stringify(root.data));
+	});
+	// dic-26 (R1): una petición que espera su turno más de queueTimeoutMs no se hace; el recurso sale
+	// sin esos datos y no se guarda en la caché
+	test('espera máxima en los límites (queueTimeoutMs)', async () => {
+		const api = { schemaVersion: 3, apiId: 'espera', versionCode: 1,
+			endpoints: [{ id: 's', type: 'rest', baseURL: `${rest.base}/slow`, maxConcurrentQueries: 1 }],
+			model: [{ id: 'Cosa', notest: true, extractors: [{ match: { iriRegex: '^http://ex\\.org/w/(?<id>[0-9]+)$' }, source: { endpoint: 's' },
+				request: { path: '/{{id}}' }, template: "SELECT json->>'id' AS id FROM response", labels: ['id2'], output: [{ column: 'id', label: 'id2' }] }] }],
+			queryTemplates: [] };
+		assert.equal((await request(other, 'PUT', '/apis/espera', { auth: ROOT, json: api })).status, 201);
+		const n = rest.calls.length;
+		// seis peticiones de 150 ms en fila: las que esperan más de 250 ms no salen
+		const r = await request(other, 'GET', '/apis/espera/resources?' + qs([['id', 'Cosa'], ...[1, 2, 3, 4, 5, 6].map(i => ['iris', `http://ex.org/w/${i}`])]), { auth: ROOT });
+		assert.equal(r.status, 200);
+		const got = r.data.filter(item => item.id2 != null).length;
+		assert.ok(got >= 1 && got < 6, `con datos: ${got}`);
+		assert.equal(rest.calls.length - n, got, 'las que no salen no llegan al servidor');
 	});
 });

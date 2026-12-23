@@ -90,7 +90,7 @@ router.put(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint, ro
 		await checkTotal(declared);
 	}
 
-	const target = await duckdbManager.createUploadTarget(mediaType);
+	const target = await duckdbManager.createUploadTarget(apiId, endpoint, mediaType);
 	let result;
 	try {
 		const size = await upload.receiveToFile(req, target.path, maxBytes);

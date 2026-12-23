@@ -6,7 +6,9 @@
 //   para todas las APIs) y los de cada endpoint (rateLimit y maxConcurrentQueries)
 // - guardia de red y hosts permitidos (config.rest.allowedHosts) para las APIs que no son de root,
 //   también en cada redirección (como mucho MAX_REDIRECTS)
-// - tiempo máximo y tamaño máximo de la respuesta (los del endpoint, sin pasar de los del servidor)
+// - tiempo máximo y tamaño máximo de la respuesta (los del endpoint, sin pasar de los del servidor);
+//   dic-26: el tiempo máximo cuenta desde que la petición sale (no la espera en los límites), y la
+//   espera tiene su propio máximo (config.rest.queueTimeoutMs): pasado, la petición no se hace
 // - un 404 es "sin datos" (null); con 429 o 503 se respeta Retry-After (hasta MAX_RETRY_WAIT_MS) y
 //   se reintenta una vez; el resto de errores son RestError (transient: si puede ir bien más tarde)
 const DigestClient = require('digest-fetch').default ?? require('digest-fetch');
@@ -88,15 +90,26 @@ function endpointLimiter(endpoint) {
 	return limiter;
 }
 // ejecuta fn dentro de los límites del endpoint y del host
-async function withLimits(endpoint, host, fn) {
+// dic-26: si la espera en los límites pasa de maxWaitMs, no se hace la petición (fallo transitorio);
+// se comprueba antes de cada ventana para no gastar un hueco de la ventana en una petición que no sale
+async function withLimits(endpoint, host, fn, maxWaitMs = Infinity) {
 	const ep = endpointLimiter(endpoint);
 	const hl = hostLimiter(host);
+	const queued = Date.now();
+	const checkWait = () => {
+		const waited = Date.now() - queued;
+		if (waited > maxWaitMs)
+			throw new RestError(`Endpoint "${endpoint.id}": the request waited ${waited} ms for its turn and was not sent`, { status: 503, transient: true });
+	};
 	const inHost = async () => {
+		checkWait();
 		if (hl.window != null)
 			await hl.window.acquire();
+		checkWait();
 		return fn();
 	};
 	return ep.limit(async () => {
+		checkWait();
 		if (ep.window != null)
 			await ep.window.acquire();
 		return hl.limit != null ? hl.limit(inHost) : inHost();
@@ -185,6 +198,7 @@ async function fetchJson(endpoint, rendered, qinfo) {
 async function send(endpoint, startUrl, init, qinfo, detail) {
 	const timeoutMs = Math.min(endpoint.timeoutMs ?? config.rest.timeoutMs, config.rest.timeoutMs);
 	const maxBytes = Math.min(endpoint.maxResponseBytes ?? config.rest.maxResponseBytes, config.rest.maxResponseBytes);
+	const queueTimeoutMs = config.rest.queueTimeoutMs ?? Infinity;
 	const auth = endpoint.authInfo;
 	let url = startUrl;
 	let method = init.method;
@@ -195,16 +209,21 @@ async function send(endpoint, startUrl, init, qinfo, detail) {
 		if (auth != null && !secretStore.urlAllowed(auth.urls, url.toString()))
 			throw new RestError(`Endpoint "${endpoint.id}": ${url} is not in the urls of its secret`);
 		const { guarded } = checkUrl(endpoint, url);
-		const options = { method, headers: init.headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) };
+		const options = { method, headers: init.headers, body, redirect: 'manual' };
 		if (guarded)
 			options.dispatcher = netGuard.guardedAgent;
 		let response;
 		try {
-			response = await withLimits(endpoint, url.host, () => telemetry.measure(qinfo, 'http', detail, () =>
-				auth != null && auth.type !== 'bearer'
-					? new DigestClient(auth.user, auth.password, { basic: auth.type === 'basic' }).fetch(url.toString(), options)
-					: fetch(url, options)));
+			// dic-26: el tiempo máximo empieza al salir la petición, ya dentro de los límites
+			response = await withLimits(endpoint, url.host, () => telemetry.measure(qinfo, 'http', detail, () => {
+				const sent = { ...options, signal: AbortSignal.timeout(timeoutMs) };
+				return auth != null && auth.type !== 'bearer'
+					? new DigestClient(auth.user, auth.password, { basic: auth.type === 'basic' }).fetch(url.toString(), sent)
+					: fetch(url, sent);
+			}), queueTimeoutMs);
 		} catch (err) {
+			if (err instanceof RestError)
+				throw err;
 			const blocked = err instanceof netGuard.BlockedDestinationError || err.cause instanceof netGuard.BlockedDestinationError;
 			if (blocked)
 				throw new RestError(`Endpoint "${endpoint.id}" is not allowed: ${(err.cause ?? err).message}`, { status: 403 });

@@ -122,7 +122,8 @@ const config = {
 	// third-party REST sources (fase 4, dic-26): User-Agent of every request (with a contact, as
 	// Wikimedia and OSM ask), hosts that the APIs of non-root users may use (null: any public host),
 	// limits per host for the whole server (requests per window and simultaneous requests; these two
-	// are the defaults), and the largest response and time limit (an endpoint can lower them)
+	// are the defaults), the largest response and time limit (an endpoint can lower them; the time
+	// counts from when the request is sent) and the longest wait for a turn within those limits
 	rest: {
 		userAgent: "CRAFTS/3 (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)",
 		allowedHosts: null, // e.g. ["*.wikipedia.org", "commons.wikimedia.org", "overpass-api.de"]
@@ -131,7 +132,8 @@ const config = {
 			"overpass-api.de": { concurrency: 2 }
 		},
 		maxResponseBytes: 5242880,
-		timeoutMs: 15000
+		timeoutMs: 15000,
+		queueTimeoutMs: 20000
 	}
 
 	// Google Analytics 4 (optional, uncomment to enable): one "api_call" event per request, sent in

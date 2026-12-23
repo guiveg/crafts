@@ -63,12 +63,16 @@ config.duckdbPool = { idleMs: 10 * 60 * 1000, ...(config.duckdbPool ?? {}) };
 //   siempre a través de la guardia de red); admite "*.dominio" para los subdominios
 // - hostLimits: límites por host, globales al servidor y por encima de lo que diga cada API:
 //   { requests, perMs } (peticiones por ventana) y concurrency (peticiones simultáneas)
-// - maxResponseBytes y timeoutMs: por defecto (un endpoint puede bajarlos, no subirlos)
+// - maxResponseBytes y timeoutMs: por defecto (un endpoint puede bajarlos, no subirlos); timeoutMs
+//   cuenta desde que sale la petición
+// - queueTimeoutMs: máximo de espera de una petición en los límites (por host y por endpoint); pasado,
+//   no se hace y el recurso queda incompleto
 const DEFAULT_REST = {
 	userAgent: `CRAFTS/${require('../package.json').version} (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)`,
 	allowedHosts: null,
 	maxResponseBytes: 5 * 1024 * 1024,
 	timeoutMs: 15 * 1000,
+	queueTimeoutMs: 20 * 1000,
 	hostLimits: {
 		// política de Nominatim: como mucho una petición por segundo para toda la aplicación
 		'nominatim.openstreetmap.org': { requests: 1, perMs: 1000, concurrency: 1 },

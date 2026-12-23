@@ -297,6 +297,14 @@ function textItem(name, value) {
 		return value;
 	throw new TemplateError(`the value of "{{${name}}}" cannot go inside a text (only numbers, booleans and strings of letters, digits, spaces and "_:.-"); make it the whole field`);
 }
+// dic-26 (R5): un valor "." o ".." en la ruta no se codifica (ni lo cambia %2E) y, al formar la URL,
+// sube un nivel desde baseURL; no se admite
+function pathItem(name, value) {
+	const text = String(value);
+	if (text === '.' || text === '..')
+		throw new TemplateError(`the value of "{{${name}}}" cannot be "${text}" in a path`);
+	return encodeURIComponent(text);
+}
 // campo de una petición: { omit: true } si es un hueco sin valor, o { value }
 // context: "path" (cada valor codificado como trozo de la ruta), "query" (texto que se codifica
 // después) o "json" (un hueco que es todo el campo da su valor JSON)
@@ -319,7 +327,7 @@ function renderRestField(template, parameters, values, context, separator = ',')
 			return '';
 		const items = Array.isArray(value) ? value : [value];
 		if (context === 'path')
-			return items.map(item => encodeURIComponent(String(item))).join(separator);
+			return items.map(item => pathItem(name, item)).join(separator);
 		return items.map(item => textItem(name, item)).join(separator);
 	});
 	return { value: out };
