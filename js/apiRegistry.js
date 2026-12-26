@@ -343,5 +343,6 @@ module.exports = {
 	deploy,
 	remove,
 	usedBytes,
-	reconfigureFilesEndpoints
+	reconfigureFilesEndpoints,
+	apiFilePath
 };

@@ -10,6 +10,7 @@ const apiRegistry = require('../apiRegistry');
 const composition = require('../composition');
 const dataManager = require('../dataManager');
 const modelValidator = require('../modelValidator');
+const lastModified = require('../lastModified');
 const { HttpError, route } = require('../http/errors');
 const { requireReadToken, requireApiAdmin, loadApi } = require('../http/access');
 
@@ -26,7 +27,13 @@ router.get('/apis', route('APIs error', (req, res) => {
 
 // CONFIGURACIÓN DE UNA API
 // dic-26 (fase 2): las credenciales ya no están en la configuración (sólo el nombre del secreto)
-router.get('/apis/:apiId', requireReadToken, loadApi, route('API error', (req, res) => {
+// dic-26: con la fecha de la última modificación de sus datos (configuración, ficheros y APIs que compone) en
+// Last-Modified, y no-cache para que el navegador no sirva una configuración vieja de su caché HTTP
+router.get('/apis/:apiId', requireReadToken, loadApi, route('API error', async (req, res) => {
+	const fecha = await lastModified.of(req.params.apiId);
+	if (fecha > 0)
+		res.set('Last-Modified', new Date(fecha).toUTCString());
+	res.set('Cache-Control', 'no-cache');
 	res.json(res.locals.api.config);
 }));
 
@@ -67,6 +74,7 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 
 	const api = apiRegistry.create(apiconf, false, owner);
 	await apiRegistry.save(apiconf, owner);
+	lastModified.invalidate(apiId);
 	const nueva = apiRegistry.get(apiId) == null;
 	try {
 		await apiRegistry.deploy(api);
@@ -120,6 +128,7 @@ router.delete('/apis/:apiId', requireApiAdmin, loadApi, route('API deletion erro
 	if (users.length > 0)
 		throw new HttpError(409, `The API "${apiId}" is used by ${users.map(id => `"${id}"`).join(', ')}; change or delete them first`);
 	await apiRegistry.remove(res.locals.api, userStore.ownerOf(apiId));
+	lastModified.invalidate(apiId);
 	res.json({ status: 200, message: `API "${apiId}" has been deleted` });
 }));
 

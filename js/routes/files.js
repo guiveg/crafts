@@ -7,6 +7,7 @@ const userStore = require('../userStore');
 const apiRegistry = require('../apiRegistry');
 const dataManager = require('../dataManager');
 const duckdbManager = require('../duckdbManager');
+const lastModified = require('../lastModified');
 const { HttpError, route, sendError } = require('../http/errors');
 const { requireReadAccess, requireWriteAccess, loadApi, loadFilesEndpoint } = require('../http/access');
 const upload = require('../http/upload');
@@ -16,8 +17,10 @@ const FILES = '/apis/:apiId/:endpoint/files';
 
 // dic-26 (fase 2): un dataset puede estar en varias APIs; se limpian las cachés de todas
 function cleanSharingCaches(apiId, endpoint) {
-	for (const sharing of duckdbManager.apisSharing(apiId, endpoint))
-		dataManager.cleanAPICache(sharing);
+	const sharing = duckdbManager.apisSharing(apiId, endpoint);
+	for (const id of sharing)
+		dataManager.cleanAPICache(id);
+	return sharing;
 }
 
 // LISTADO
@@ -107,7 +110,8 @@ router.put(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint, ro
 	} finally {
 		await target.cleanup().catch(error => logger.warn('Could not remove an upload', { event: 'files', error: error.message }));
 	}
-	cleanSharingCaches(apiId, endpoint);
+	// dic-26: cambian los datos de las APIs que comparten el dataset (su Last-Modified)
+	lastModified.invalidate(apiId, ...cleanSharingCaches(apiId, endpoint));
 	const location = `${config.prepath}/${config.apisPath}/${apiId}/${endpoint}/files/${alias}`;
 	const body = {
 		status: result.created ? 201 : 200,
@@ -127,7 +131,8 @@ router.delete(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint,
 	const deleted = await duckdbManager.deleteFile(apiId, endpoint, alias);
 	if (deleted == null)
 		throw new HttpError(404, `File not found: "${alias}"`);
-	cleanSharingCaches(apiId, endpoint);
+	// dic-26: con el fichero desaparece su fecha; toco las configuraciones para que Last-Modified avance
+	await lastModified.touch(...new Set([apiId, ...cleanSharingCaches(apiId, endpoint)]));
 	res.status(200).json({ status: 200, message: 'File deleted' });
 }));
 
