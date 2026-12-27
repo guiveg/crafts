@@ -58,6 +58,32 @@ components:
               type: integer
               minimum: 1
               description: Maximum number of IRIs per call to /resources for this API (at most the server limit)
+            geometries:
+              type: object
+              additionalProperties: false
+              description: >
+                Public store of polygons (POST /apis/{apiId}/geometries, GET /apis/{apiId}/geometries/{geometryId}),
+                identified by the SHA-256 of their content. Its presence enables the store; the limits are optional
+              properties:
+                maxVertices:
+                  type: integer
+                  minimum: 4
+                  description: Maximum number of vertices of a geometry (default 5000)
+                maxBytes:
+                  type: integer
+                  minimum: 1024
+                  description: Maximum size of a geometry in canonical JSON (default 307200)
+                bbox:
+                  type: array
+                  minItems: 4
+                  maxItems: 4
+                  items:
+                    type: number
+                  description: Area where the geometries must fall, [west, south, east, north] (default Spain and Portugal)
+                maxStored:
+                  type: integer
+                  minimum: 1
+                  description: Maximum number of geometries stored in the API (default 200000)
         endpoints:
           type: array
           items:

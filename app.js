@@ -53,6 +53,8 @@ function createApp() {
 	// dic-26 (fase 1): las respuestas JSON (sobre todo las de /query) comprimen muy bien
 	app.use(compression());
 
+	// dic-26: el almacén público de geometrías acepta cuerpos pequeños (los límites finos, en js/geometryStore.js)
+	app.use('/apis/:apiId/geometries', bodyParser.json({ limit: '512kb', type: ['application/json', 'application/geo+json'] }));
 	// cuerpos de las peticiones; las subidas de ficheros no pasan por aquí (se reciben en flujo a disco)
 	app.use(bodyParser.urlencoded({ extended: true, limit: '1mb', type: req => !isFileUpload(req) && Boolean(req.is('application/x-www-form-urlencoded')) }));
 	app.use(bodyParser.json({ limit: '10mb', type: req => !isFileUpload(req) && Boolean(req.is(['application/json', 'application/json-patch+json', 'application/*+json'])) }));
@@ -97,6 +99,8 @@ function createApp() {
 	// límites por IP del registro y la activación de cuentas
 	app.post('/users', rateLimits.registration);
 	app.get('/users/:login/:actKey', rateLimits.activation);
+	// dic-26: y de las geometrías subidas al almacén público de una API
+	app.post('/apis/:apiId/geometries', rateLimits.geometries);
 	// IPs bloqueadas por autenticaciones fallidas (antes del validador, que daría 500 con un 429)
 	app.use((req, res, next) => {
 		if (!/^basic\s/i.test(req.headers.authorization ?? ''))
@@ -170,6 +174,7 @@ function createApp() {
 	app.use(require('./js/routes/users'));
 	app.use(require('./js/routes/apis'));
 	app.use(require('./js/routes/files'));
+	app.use(require('./js/routes/geometries'));
 	app.use(require('./js/routes/resources'));
 	app.use(require('./js/routes/queries'));
 

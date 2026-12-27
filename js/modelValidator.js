@@ -21,7 +21,9 @@ async function validateApi(api, qinfo) {
 	// me centro en apiconfig, pero me aprovecho del resto de la api
 	const apiconfig = api.config;
 	// me aseguro de que haya al menos un endpoint definido (el formato asegurado por openApiValidator)
-	if (apiconfig.endpoints.length == 0)
+	// dic-26: salvo en una API que sólo es un almacén de geometrías (options.geometries), sin modelo ni consultas
+	const soloGeometrias = apiconfig.options?.geometries != null && apiconfig.model.length === 0 && apiconfig.queryTemplates.length === 0;
+	if (apiconfig.endpoints.length == 0 && !soloGeometrias)
 		throw new Error("The configuration has NO endpoint");
 		
 	// compruebo que funcionen los endpoints definidos
