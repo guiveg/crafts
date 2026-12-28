@@ -339,8 +339,15 @@ function includePrefixes(query) {
 }
 
 
+// dic-26: espacio de nombres de un prefijo conocido (wd -> http://www.wikidata.org/entity/), o null
+const PREFIX_NAMESPACES = Object.fromEntries(Object.entries(KNOWN_PREFIXES).map(([ns, prefix]) => [ prefix, ns ]));
+function namespaceOf(prefix) {
+	return PREFIX_NAMESPACES[prefix] ?? null;
+}
+
 module.exports = {
 	queryEndpoint,
 	removeLimiters,
-	includePrefixes
+	includePrefixes,
+	namespaceOf
 }
