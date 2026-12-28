@@ -145,9 +145,9 @@ describe('escritura de recursos (F1, F2, S4)', () => {
 		assert.match(update, /^INSERT DATA|\nINSERT DATA/);
 		assert.match(update, /"Abies 2"(?!\^)/, 'texto sin tipo de fecha');
 		assert.doesNotMatch(update, /"Abies 2"\^\^/);
-		assert.match(update, /"2026-12-05T16:00:00\.000Z"\^\^xsd:dateTime/);
-		assert.match(update, /"3\.5"\^\^xsd:decimal/);
-		assert.match(update, /"12"\^\^xsd:integer/);
+		assert.match(update, /"2026-12-05T16:00:00\.000Z"\^\^<http:\/\/www\.w3\.org\/2001\/XMLSchema#dateTime>/);
+		assert.match(update, /"3\.5"\^\^<http:\/\/www\.w3\.org\/2001\/XMLSchema#decimal>/);
+		assert.match(update, /"12"\^\^<http:\/\/www\.w3\.org\/2001\/XMLSchema#integer>/);
 		assert.match(update, /"Roble \\"viejo\\" \\\\ } ; DROP ALL #"@es/);
 	});
 	test('una etiqueta de idioma manipulada se rechaza (400)', async () => {

@@ -53,8 +53,9 @@ async function validateApi(api, qinfo) {
 			if (apiconfig.endpoints[i].sparqlUpdate != null) {
 				// cojo endpoint de sparql update normalizado
 				const epu = api.endpointsById[`${apiconfig.endpoints[i].id}_update`];
-				// preparo promesa "testInsert"
-				promesas.push( dataManager.testEndpoint(epu, "testInsert", qinfo) );
+				// preparo la prueba de inserción
+				// dic-26 (fase 5, paso 3): en el grafo del endpoint, como las escrituras
+				promesas.push( require('./resourceUpdater').testUpdate(epu, true, qinfo) );
 				// guardo epu para el borrado y dejar limpio el endpoint
 				epus.push(epu);
 			}
@@ -63,8 +64,8 @@ async function validateApi(api, qinfo) {
 		await Promise.all(promesas);
 		// promesas de borrado
 		promesas = [];
-		for (const epu of epus)	// preparo promesa "testDelete"
-			promesas.push( dataManager.testEndpoint(epu, "testDelete", qinfo) );
+		for (const epu of epus)	// preparo la prueba de borrado
+			promesas.push( require('./resourceUpdater').testUpdate(epu, false, qinfo) );
 		// espero a que terminen todas las promesas
 		await Promise.all(promesas);
 	} catch(err) {

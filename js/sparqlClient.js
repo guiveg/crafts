@@ -25,6 +25,8 @@ const MAX_RETRIES = 4;
 const INITIAL_DELAY = 1000; // 1 segundo
 const MAX_RETRY_DELAY = 8000; // 8 segundos
 const RETRY_CODES = new Set([429, 502, 503, 504]);
+// errores de una conexión que el servidor cerró (undici y node)
+const CONNECTION_CLOSED = new Set(['UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'ECONNRESET', 'EPIPE']);
 const MAX_REDIRECTS = 3;
 const USER_AGENT = `CRAFTS/${version} (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)`;
 
@@ -66,6 +68,17 @@ function removeLimiters(apiId) {
 		else
 			updateConcurrency(uri, entry);
 	}
+}
+
+// dic-26 (fase 5, paso 3): una petición de actualización (una o varias operaciones separadas por ";") a un endpoint
+// de actualización (sparqlUpdate): siempre por POST (los datos no van en la URL, que queda en los registros), con el
+// parámetro "query" (Virtuoso) o "update" (SPARQL 1.1, sparqlUpdate.parameter), sin default-graph-uri (el grafo va en
+// las operaciones) y sin esperar JSON en la respuesta
+async function updateEndpoint(endpoint, update, qinfo) {
+	const limit = getLimiter(qinfo.apiId, endpoint);
+	const detail = { endpoint: endpoint.id };
+	return limit(() => telemetry.measure(qinfo, 'sparql', detail,
+		() => sendQuery(endpoint, update, null, null, qinfo, detail, { update: true })));
 }
 
 // dic-26: cada consulta se cuenta y se mide en la telemetría de la petición (sin la espera en la cola)
@@ -154,14 +167,16 @@ async function doFetch(endpoint, url, options) {
 	throw error;
 }
 
-async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) {
+async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}, { update = false } = {}) {
 	const log = telemetry.log(qinfo);
 	// preparo consulta
 	// dic-26: sin escapado HTML; los parámetros llegan validados y escapados para SPARQL
 	// con pars null, la consulta ya viene hecha (plantillas de las APIs, ver queryTemplate.js)
 	let	query = pars == null ? querytemp : mustache.render(querytemp, pars, {}, RAW_MUSTACHE);
 	// preparo los prefijos
-	query = includePrefixes(query);
+	// (las actualizaciones van tal cual: resourceUpdater las escribe con IRIs completas y sin prólogo)
+	if (!update)
+		query = includePrefixes(query);
 	// oct-26: si hay define en la plantilla, lo incluyo al principio de la consulta
 	if (define != null)
 		query = `${define}\n${query}`;
@@ -169,14 +184,14 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) 
 
 	// preparo URL de la consulta
 	const pdata = {};
-	if (endpoint.graphURI)
+	if (endpoint.graphURI && !update)
 		pdata["default-graph-uri"] = endpoint.graphURI;
-	pdata.query = query;
+	pdata[update ? (endpoint.parameter ?? "query") : "query"] = query;
 
 	// preparo opciones de la consulta (método HTTP y cabeceras Accept y User-Agent)
 	const options = {};
 	// oct-26: si la consulta supera un threshold, hago petición POST
-	options.method = Buffer.byteLength(query, "utf8") > config.defaultOptions.endpoints.queryPostThreshold
+	options.method = update || Buffer.byteLength(query, "utf8") > config.defaultOptions.endpoints.queryPostThreshold
     	? "POST"
 	    : (endpoint.httpMethod || "GET");
 	options.headers = {
@@ -199,9 +214,16 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) 
 		try {
 			response = await doFetch(endpoint, url, options);
 		} catch (err) {
-			// guardia de red, timeout o error de conexión: no se reintenta
-			log.warn({ event: 'sparql', endpoint: endpoint.id, query, error: err.message,
+			// guardia de red, timeout o error de conexión: no se reintenta, salvo una vez si el servidor cerró la conexión
+			// (dic-26: una conexión reutilizada que el servidor ya había cerrado; las lecturas y las actualizaciones de
+			// CRAFTS se pueden repetir sin cambiar el resultado)
+			const cause = err.cause ?? err;
+			log.warn({ event: 'sparql', endpoint: endpoint.id, query, error: err.message, cause: cause.message, code: cause.code,
 				message: 'query failed before getting a response' });
+			if (CONNECTION_CLOSED.has(cause.code) && attempt === 0) {
+				log.warn({ event: 'sparql', endpoint: endpoint.id, code: cause.code, message: 'retrying after the connection was closed' });
+				continue;
+			}
 			if (err instanceof netGuard.BlockedDestinationError || err.cause instanceof netGuard.BlockedDestinationError) {
 				const error = new Error(`Endpoint "${endpoint.id}" is not allowed: ${(err.cause ?? err).message}`);
 				error.code = 403;
@@ -210,7 +232,7 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) 
 			const timeout = err.name === 'TimeoutError' || err.cause?.name === 'TimeoutError';
 			const error = new Error(timeout
 				? `Endpoint "${endpoint.id}" did not answer in time`
-				: `Endpoint "${endpoint.id}" could not be reached`);
+				: `Endpoint "${endpoint.id}" could not be reached${cause.code != null ? ` (${cause.code})` : ''}`);
 			error.code = timeout ? 504 : 502;
 			throw error;
 		}
@@ -218,6 +240,11 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) 
 
 		if (response.ok) {
 			log.debug({ event: 'sparql', endpoint: endpoint.id, query, attempt, ms: elapsed });
+			// una actualización no tiene por qué responder JSON (Fuseki o GraphDB responden texto o nada)
+			if (update) {
+				await response.text();
+				return { query };
+			}
 			const json = await response.json();
 			json.query = query;
 			// dic-26 (revisión de lecturas): Virtuoso recorta los resultados en ResultSetMaxRows y lo avisa con esta
@@ -238,9 +265,9 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) 
 			continue;
 		}
 
-		// cualquier otro error (la consulta va al log, no al mensaje que llega al cliente)
-		await response.body?.cancel();
-		log.warn({ event: 'sparql', endpoint: endpoint.id, status: response.status, query,
+		// cualquier otro error (la consulta y el principio de la respuesta van al log, no al mensaje que llega al cliente)
+		const answer = await response.text().then(text => text.slice(0, 500), () => undefined);
+		log.warn({ event: 'sparql', endpoint: endpoint.id, status: response.status, query, answer,
 			message: 'HTTP error from endpoint' });
 		const error = new Error(`HTTP error from endpoint "${endpoint.id}" of API "${qinfo.apiId}" (code ${response.status})`);
 		error.code = response.status;
@@ -347,6 +374,7 @@ function namespaceOf(prefix) {
 
 module.exports = {
 	queryEndpoint,
+	updateEndpoint,
 	removeLimiters,
 	includePrefixes,
 	namespaceOf
