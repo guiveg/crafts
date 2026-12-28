@@ -30,6 +30,15 @@ components:
         versionCode:
           description: "Version of this configuration, set by its author; shown as the version of the OpenAPI of the API"
           type: integer
+        composableBy:
+          description: >-
+            Users whose APIs may use this one as a source (endpoints "crafts" with "api"): their logins, or "*" for
+            every user. The owner of the API and root can always; without it, nobody else
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^(\*|[A-Za-z0-9_.-]{1,64})$
         options:
           description: "Options of the API; those not set take the defaults of the server (defaultOptions in data/config.js)"
           type: object

@@ -28,10 +28,13 @@ const requireSelfOrRoot = check(req => {
 });
 
 // APIS
-// lectura pública: si se manda token, tiene que ser válido
+// lectura: con un token de la API, o su dueño o root con su usuario
+// dic-26 (revisión): antes valía cualquier usuario registrado (y el registro es abierto)
 const requireReadToken = check(req => {
 	if (req.token != null && !userStore.validateToken(req.token, req.params.apiId, false))
 		throw invalidToken();
+	if (req.token == null && req.login != null && !isRoot(req) && !isOwner(req))
+		throw forbidden();
 	// dic-26 (fase 5, paso 2): el JWT de un usuario no basta para leer: hace falta el token de la API
 	if (req.token == null && req.login == null && req.jwt != null)
 		throw invalidToken();

@@ -124,8 +124,8 @@ pseudonym and the role in the `users` file.
 
 ## 4. Reads and the token of the API
 
-A user token is only for writes: reading an API still needs its read token, a CRAFTS user, or nothing more if the
-reads go through a proxy that adds the token. When a reverse proxy adds the token of the API to the requests of a
+A user token is only for writes: reading an API still needs one of its tokens (or being its owner or root), which
+a proxy can add to the requests of the app. When a reverse proxy adds the token of the API to the requests of a
 browser, it must put it in `X-Crafts-Token`, so that it does not replace the token of the user in `Authorization`
 (see [Deploy CRAFTS](deploy.md)). There, the read token does not get in the way: with a user token, the user
 writes with their identity, and without one, the request writes as `anyone`. The write token of the API, in either

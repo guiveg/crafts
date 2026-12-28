@@ -18,6 +18,7 @@ The configuration of an API, published with `PUT /apis/{apiId}` and validated ag
 | `schemaVersion` | integer | yes | Version of the configuration schema. Older configurations (without it) are migrated automatically when loaded or published — one of `3` |
 | `apiId` | string | yes | Identifier of the API, also in its URL (/apis/{apiId}) — pattern `^[A-Za-z0-9_-]{1,64}$` |
 | `versionCode` | integer | yes | Version of this configuration, set by its author; shown as the version of the OpenAPI of the API |
+| `composableBy` | array of string |  | Users whose APIs may use this one as a source (endpoints "crafts" with "api"): their logins, or "*" for every user. The owner of the API and root can always; without it, nobody else |
 | `options` | object |  | Options of the API; those not set take the defaults of the server (defaultOptions in data/config.js) |
 | `options.compactQueries` | boolean |  | Group the types and props of an element on the same endpoint into one SPARQL query (a union), except those with altResult, orderBy, limit or offset (server default: true) |
 | `options.singletonArrays` | string |  | "collapse" returns a label with one value as that value; "keep" always returns an array (server default: collapse) — one of `collapse`, `keep` |

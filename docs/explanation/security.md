@@ -10,15 +10,19 @@ beyond what it should.
 | Who | How they authenticate | What they can do |
 | --- | --- | --- |
 | Root | The `root` user (Basic) | Everything: all users, APIs, secrets, quotas and logs |
-| A user | Their login and password (Basic), after activating the account by email | Publish APIs within their quotas, manage their APIs, files and secrets, and read any API |
+| A user | Their login and password (Basic), after activating the account by email | Publish APIs within their quotas, and read and manage their own APIs, files and secrets |
 | An app or a client | The read or write token of an API (`Authorization: Bearer` or `X-Crafts-Token`) | Read the API; with the write token, also write its files and resources |
 | A user of an app | Their token (a JWT) from an issuer of the server | Write resources of elements with `write.auth`, as their rules say |
 | Anyone | Nothing | Register, read the documentation, and write where a rule says `anyone` |
 
 Some consequences:
 
-- Reading an API needs its read token or a CRAFTS user. Since registration is open, the read token protects an API
-  from anonymous clients, not from registered users.
+- Reading an API needs one of its tokens, or being its owner or root. Other users need the read token too, and
+  `GET /apis` lists only the APIs of the user who asks (root sees all).
+- Using an API of another user as a source (an endpoint `crafts` with `api`) needs the permission of its owner:
+  `"composableBy": ["alice"]` (or `"*"`) in its configuration. It is checked when the API is published and on every
+  call, so withdrawing it takes effect at once. The APIs of other users that use an API do not keep its owner from
+  deleting it: what came from it stops arriving, and the deletion is logged.
 - The write token administers: rules do not apply to it. Keep it on servers and proxies, never in a web page, unless
   the element only allows harmless operations (see [Deploy CRAFTS](../how-to/deploy.md#tokens-for-apps-in-browsers)).
 - A JWT never reads or administers: it only identifies the user of a write. CRAFTS keeps a pseudonym of the user
