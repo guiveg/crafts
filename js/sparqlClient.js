@@ -25,6 +25,8 @@ const MAX_RETRIES = 4;
 const INITIAL_DELAY = 1000; // 1 segundo
 const MAX_RETRY_DELAY = 8000; // 8 segundos
 const RETRY_CODES = new Set([429, 502, 503, 504]);
+// errores de una conexión que el servidor cerró (undici y node)
+const CONNECTION_CLOSED = new Set(['UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'ECONNRESET', 'EPIPE']);
 const MAX_REDIRECTS = 3;
 const USER_AGENT = `CRAFTS/${version} (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)`;
 
@@ -212,9 +214,16 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}, 
 		try {
 			response = await doFetch(endpoint, url, options);
 		} catch (err) {
-			// guardia de red, timeout o error de conexión: no se reintenta
-			log.warn({ event: 'sparql', endpoint: endpoint.id, query, error: err.message,
+			// guardia de red, timeout o error de conexión: no se reintenta, salvo una vez si el servidor cerró la conexión
+			// (dic-26: una conexión reutilizada que el servidor ya había cerrado; las lecturas y las actualizaciones de
+			// CRAFTS se pueden repetir sin cambiar el resultado)
+			const cause = err.cause ?? err;
+			log.warn({ event: 'sparql', endpoint: endpoint.id, query, error: err.message, cause: cause.message, code: cause.code,
 				message: 'query failed before getting a response' });
+			if (CONNECTION_CLOSED.has(cause.code) && attempt === 0) {
+				log.warn({ event: 'sparql', endpoint: endpoint.id, code: cause.code, message: 'retrying after the connection was closed' });
+				continue;
+			}
 			if (err instanceof netGuard.BlockedDestinationError || err.cause instanceof netGuard.BlockedDestinationError) {
 				const error = new Error(`Endpoint "${endpoint.id}" is not allowed: ${(err.cause ?? err).message}`);
 				error.code = 403;
@@ -223,7 +232,7 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}, 
 			const timeout = err.name === 'TimeoutError' || err.cause?.name === 'TimeoutError';
 			const error = new Error(timeout
 				? `Endpoint "${endpoint.id}" did not answer in time`
-				: `Endpoint "${endpoint.id}" could not be reached`);
+				: `Endpoint "${endpoint.id}" could not be reached${cause.code != null ? ` (${cause.code})` : ''}`);
 			error.code = timeout ? 504 : 502;
 			throw error;
 		}
@@ -256,9 +265,9 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}, 
 			continue;
 		}
 
-		// cualquier otro error (la consulta va al log, no al mensaje que llega al cliente)
-		await response.body?.cancel();
-		log.warn({ event: 'sparql', endpoint: endpoint.id, status: response.status, query,
+		// cualquier otro error (la consulta y el principio de la respuesta van al log, no al mensaje que llega al cliente)
+		const answer = await response.text().then(text => text.slice(0, 500), () => undefined);
+		log.warn({ event: 'sparql', endpoint: endpoint.id, status: response.status, query, answer,
 			message: 'HTTP error from endpoint' });
 		const error = new Error(`HTTP error from endpoint "${endpoint.id}" of API "${qinfo.apiId}" (code ${response.status})`);
 		error.code = response.status;

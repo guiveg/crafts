@@ -24,7 +24,10 @@ const sparqlClient = require('./sparqlClient');
 //   como 21 y borrado como "21"^^xsd:integer, un xsd:date leído como texto, un xsd:dateTime con zona, un xsd:int, un
 //   número con transformaciones...), el borrado no casaba y la tripla vieja se quedaba junto a la nueva. Ahora cada
 //   etiqueta se borra con DELETE ... WHERE sobre su patrón (con sus restricciones), y un valor concreto (PATCH de un
-//   elemento de una lista) se busca por su valor (FILTER), no por su forma
+//   elemento de una lista) se quita así: se leen los términos guardados de la etiqueta y se borran, tal cual están
+//   (DELETE DATA), los que dan ese valor al leerlos con la misma conversión que las lecturas (no se compara en
+//   SPARQL: Virtuoso da error al comparar valores de tipos distintos, y cada almacén normaliza a su manera); los
+//   números, por su valor (FILTER con isNumeric), porque Virtuoso devuelve redondeado un decimal largo
 // - nunca se borran etiquetas calculadas (altResult) ni caminos de propiedades: no se escriben, así que tampoco se
 //   borran (antes, un PUT borraba triplas inventadas a partir de sus valores)
 // - UNA PETICIÓN POR PUNTO DE ACTUALIZACIÓN: los borrados y las inserciones van juntos (operaciones separadas por
@@ -32,6 +35,31 @@ const sparqlClient = require('./sparqlClient');
 // - el grafo va en la propia operación (GRAPH <g>), las actualizaciones van siempre por POST (no en la URL, que
 //   queda en los registros) y su respuesta no tiene que ser JSON (ver sparqlClient)
 // - las escrituras de un mismo recurso se hacen de una en una (lectura, cálculo y escritura sin otra en medio)
+
+// dic-26 (fase 5, paso 3): un recurso embebido marcado con REPLACE (sparqlResources: uno que ya existe y que quien
+// escribe controla) se reescribe: sus etiquetas presentes se borran antes de insertar las nuevas. Sin marca, como
+// siempre, de un embebido sólo se añade (puede ser compartido, como el creador)
+const REPLACE = Symbol('crafts.replaceEmbedded');
+function embeddedReplaceOps(api, items, objr, ops, objcache) {
+	for (const item of items) {
+		if (item.targetId == null || objr?.[item.label] == null)
+			continue;
+		const embmel = api.modelById[item.targetId];
+		if (embmel == null)
+			continue;
+		for (const v of Array.isArray(objr[item.label]) ? objr[item.label] : [ objr[item.label] ]) {
+			if (v == null || typeof v !== 'object' || typeof v.iri !== 'string')
+				continue;
+			if (v[REPLACE] === true)
+				for (const w of writableItems(api, embmel))
+					if (Object.hasOwn(v, w.item.label)) {
+						ops[w.endpoint].push(deleteOperation(api, w, v.iri));
+						objcache.mods.add(v.iri);
+					}
+			embeddedReplaceOps(api, dataManager.getExtendedMel(api, embmel).props, v, ops, objcache);
+		}
+	}
+}
 
 // escrituras de un mismo recurso, en orden
 const locks = new Map();
@@ -80,11 +108,17 @@ function noteRefs(item, values, objcache) {
 	}
 }
 
+// dic-26 (fase 5, paso 3): options.prepare(current) se llama con la representación actual, dentro del bloqueo del
+// recurso, para decidir con ella (reglas de escritura, ver sparqlResources.js) y devolver lo que se escribe:
+// en un PUT, la representación nueva; en un PATCH, las operaciones; en un DELETE, { unlink } (enlaces a quitar)
+
 // CREACIÓN/REEMPLAZO DE RECURSO
-function putResource(iri, objr, mel, api, qinfo) {
+function putResource(iri, objr, mel, api, qinfo, { prepare } = {}) {
 	return withResourceLock(api, iri, async () => {
 		// representación actual (para la caché y para saber si existía)
 		const current = await readCurrent(iri, mel, api, qinfo);
+		if (prepare != null)
+			objr = await prepare(structuredClone(current));
 		const objcache = { mods: new Set([ iri ]), refs: new Set() };
 		const resp = { deletedTriples: 0, insertedTriples: 0, numberOfQueries: 0 };
 		const ops = newOps(api);
@@ -93,10 +127,12 @@ function putResource(iri, objr, mel, api, qinfo) {
 			const old = valuesOf(current, w.item);
 			if (old.length === 0)
 				continue;
-			ops[w.endpoint].push(deleteOperation(api, w, iri, null));
+			ops[w.endpoint].push(deleteOperation(api, w, iri));
 			resp.deletedTriples += old.length;
 			noteRefs(w.item, old, objcache);
 		}
+		// los embebidos que se reescriben
+		embeddedReplaceOps(api, dataManager.getExtendedMel(api, mel).props, objr, ops, objcache);
 		// inserto los nuevos
 		const eit = getEndpointTriples(true, iri, objr, mel, api, objcache);
 		for (const epid of Object.keys(eit)) {
@@ -115,23 +151,29 @@ function putResource(iri, objr, mel, api, qinfo) {
 }
 
 // BORRADO DE RECURSO
-function deleteResource(iri, mel, api, qinfo) {
+// (paso 3: unlink, de options.prepare, son enlaces { endpoint, predicate } que llegan al recurso desde otros —p. ej.,
+// desde los recursos que lo embeben— y se quitan en la misma petición)
+function deleteResource(iri, mel, api, qinfo, { prepare } = {}) {
 	return withResourceLock(api, iri, async () => {
 		const current = await readCurrent(iri, mel, api, qinfo);
+		const { unlink = [] } = prepare != null ? (await prepare(structuredClone(current))) ?? {} : {};
 		const objcache = { mods: new Set([ iri ]), refs: new Set() };
 		const resp = { deletedTriples: 0, numberOfQueries: 0 };
 		const ops = newOps(api);
+		for (const { endpoint, predicate } of unlink)
+			ops[endpoint].push(unlinkOperation(api, endpoint, predicate, iri));
 		for (const w of writableItems(api, mel)) {
 			const old = valuesOf(current, w.item);
 			if (old.length === 0)
 				continue;
-			ops[w.endpoint].push(deleteOperation(api, w, iri, null));
+			ops[w.endpoint].push(deleteOperation(api, w, iri));
 			resp.deletedTriples += old.length;
 			noteRefs(w.item, old, objcache);
 		}
 		await sendUpdates(api, ops, qinfo, resp);
 		dataManager.deleteReferencesCache(api, objcache);
-		dataManager.cleanAPICache(api.config.apiId, true);
+		// con enlaces quitados no se sabe qué recursos cambiaron: toda la caché de la API
+		dataManager.cleanAPICache(api.config.apiId, unlink.length === 0);
 		return resp;
 	});
 }
@@ -139,15 +181,19 @@ function deleteResource(iri, mel, api, qinfo) {
 // ACTUALIZACIÓN DE RECURSO
 // las operaciones del patch se aplican en orden sobre la representación actual (objr), y sus borrados e inserciones
 // se mandan juntos, en orden, en una petición por endpoint
-function patchResource(iri, patch, mel, api, qinfo) {
+function patchResource(iri, patch, mel, api, qinfo, { prepare } = {}) {
 	return withResourceLock(api, iri, async () => {
 		const objr = await readCurrent(iri, mel, api, qinfo);
+		if (prepare != null)
+			patch = await prepare(structuredClone(objr));
 		const objcache = { mods: new Set([ iri ]), refs: new Set() };
 		const resp = { deletedTriples: 0, insertedTriples: 0, numberOfQueries: 0 };
 		const ops = newOps(api);
+		// términos guardados de las etiquetas de las que se quita o se cambia un elemento concreto
+		const stored = await storedTermsFor(api, mel, iri, patch, qinfo, resp);
 		for (let i = 0; i < patch.length; i++) {
 			try {
-				applyPatch(iri, objr, patch[i], mel, api, objcache, ops, resp);
+				applyPatch(iri, objr, patch[i], mel, api, objcache, ops, resp, stored);
 			} catch (err) {
 				if (err.status === 400)
 					err.message = err.message + ' at patch[' + i + ']';
@@ -196,9 +242,9 @@ function graphOf(api, epid) {
 	const g = api.endpointsById[`${epid}_update`]?.graphURI;
 	return g == null ? null : iriTerm(g);
 }
-// DELETE de los valores de una etiqueta de un recurso: todos (valueFilter null) o los que cumplen el filtro; con las
-// restricciones de la etiqueta, para borrar sólo lo que el modelo ve (las restricciones usan ?s y ?o, como al leer)
-function deleteOperation(api, w, iri, valueFilter) {
+// DELETE de todos los valores de una etiqueta de un recurso, con las restricciones de la etiqueta, para borrar sólo lo
+// que el modelo ve (las restricciones usan ?s y ?o, como al leer)
+function deleteOperation(api, w, iri) {
 	const g = graphOf(api, w.endpoint);
 	const triple = w.inverse ? `?o ${w.predicate} ?s` : `?s ${w.predicate} ?o`;
 	// las restricciones del elemento van en el mismo grupo que la tripla, como al leer: un FILTER sólo ve
@@ -207,11 +253,16 @@ function deleteOperation(api, w, iri, valueFilter) {
 	const body = [ `${triple} .`, ...(w.item.restrictions ?? []) ].join("\n");
 	const where = [
 		`VALUES ?s { ${iriTerm(iri)} }`,
-		g == null ? body : `GRAPH ${g} {\n${body}\n}`,
-		...(valueFilter != null ? [ `FILTER (${valueFilter})` ] : [])
+		g == null ? body : `GRAPH ${g} {\n${body}\n}`
 	].join("\n");
 	const template = g == null ? `${triple} .` : `GRAPH ${g} { ${triple} }`;
 	return `DELETE { ${template} }\nWHERE {\n${where}\n}`;
+}
+// borrado de los enlaces ?r <predicate> <iri> que llegan a un recurso
+function unlinkOperation(api, epid, predicate, iri) {
+	const g = graphOf(api, epid);
+	const triple = `?r ${iriTerm(predicate)} ${iriTerm(iri)}`;
+	return g == null ? `DELETE WHERE { ${triple} }` : `DELETE WHERE { GRAPH ${g} { ${triple} } }`;
 }
 // INSERT DATA de unas triplas
 function insertOperation(api, epid, triples) {
@@ -220,61 +271,101 @@ function insertOperation(api, epid, triples) {
 	return g == null ? `INSERT DATA {\n${body}\n}` : `INSERT DATA { GRAPH ${g} {\n${body}\n} }`;
 }
 // filtro que reconoce un valor leído (su JSON, como lo da la lectura) en ?o, por su valor y no por su forma léxica
-function valueFilter(item, valor) {
-	if (item.proptype == null || item.proptype === "object") {
-		const oiri = typeof valor === "object" && valor != null ? valor.iri : valor;
-		return `sameTerm(?o, ${iriTerm(oiri)})`;
+// términos guardados (como los devuelve el almacén) de las etiquetas en las que el patch quita o cambia un elemento de
+// la lista: label -> [ término SPARQL JSON ]
+async function storedTermsFor(api, mel, iri, patch, qinfo, resp) {
+	const stored = new Map();
+	const melext = dataManager.getExtendedMel(api, mel);
+	for (const pe of patch) {
+		const tokens = typeof pe?.path === "string" ? pe.path.split("/") : [];
+		if (tokens[2] == null || tokens[2] === "-" || pe.op === "add")
+			continue;
+		const key = tokens[1].replace(/~1/g, '/').replace(/~0/g, '~');
+		if (stored.has(key))
+			continue;
+		const subel = melext.types.find(el => el.label === key) ?? melext.props.find(el => el.label === key);
+		const w = writableItems(api, mel).find(x => x.item === subel) ?? null;
+		if (w == null)
+			continue;
+		// con transforms, un valor leído no corresponde a un término guardado
+		if ((subel.transforms ?? []).length > 0)
+			throw Object.assign(new Error(`One value of "${key}" cannot be removed or replaced: its values are transformed when read. Replace the whole label`), { status: 400 });
+		const g = graphOf(api, w.endpoint);
+		const triple = w.inverse ? `?o ${w.predicate} ?s` : `?s ${w.predicate} ?o`;
+		const body = [ `${triple} .`, ...(subel.restrictions ?? []) ].join("\n");
+		const query = `SELECT DISTINCT ?o WHERE {\nVALUES ?s { ${iriTerm(iri)} }\n${g == null ? body : `GRAPH ${g} {\n${body}\n}`}\n}`;
+		const datos = await sparqlClient.queryEndpoint(api.endpointsById[w.endpoint], query, {}, null, qinfo);
+		resp.numberOfQueries++;
+		stored.set(key, (datos.results?.bindings ?? []).map(b => b.o).filter(o => o != null && o.type !== "bnode"));
 	}
-	if (typeof valor === "number") {
-		if (!Number.isFinite(valor))
-			throw Object.assign(new Error('Invalid number in resource data'), { status: 400 });
-		// por su valor numérico; la lectura da un número JS (un double), y un decimal largo o un entero enorme no
-		// son exactos en JS, ni todos los almacenes pasan bien un decimal a double: también vale el valor guardado
-		// pasado a double si difiere en menos de una parte en 10^15 (unos pocos ulp)
-		const text = String(valor);
-		const tolerance = Math.abs(valor) * 1e-15;
-		const close = tolerance === 0 ? "" : ` || abs(<${XSD_NS}double>(?o) - ${util.sparqlLiteral(text, { datatype: XSD_NS + "double" })}) <= ${util.sparqlLiteral(String(tolerance), { datatype: XSD_NS + "double" })}`;
-		return `(isNumeric(?o) && (?o = ${text}${close}))`;
-	}
-	if (typeof valor === "boolean")
-		return `(datatype(?o) = <${XSD_NS}boolean> && ?o = ${valor})`;
-	if (typeof valor === "object" && valor != null) {
-		const [ lang ] = Object.keys(valor);
-		if (!util.isValidLangTag(lang))
-			throw Object.assign(new Error('Invalid language tag in resource data'), { status: 400 });
-		return `(isLiteral(?o) && lcase(lang(?o)) = ${util.sparqlLiteral(lang.toLowerCase())} && str(?o) = ${util.sparqlLiteral(String(valor[lang]))})`;
-	}
-	if (typeof valor === "string") {
-		const lit = util.sparqlLiteral(valor);
-		// un xsd:dateTime se lee como instante ISO en UTC: se compara por su valor; uno sin zona se lee como UTC,
-		// y comparar uno sin zona con uno con zona no siempre se puede (error, y el filtro no casa): se le pone la Z
-		const dt = util.sparqlLiteral(valor, { datatype: XSD_NS + "dateTime" });
-		const dateTime = !util.isIsoDateTime(valor) ? "" : ` || ((datatype(?o) = <${XSD_NS}dateTime> || datatype(?o) = <${XSD_NS}dateTimeStamp>)`
-			+ ` && (?o = ${dt} || (tz(?o) = "" && strdt(concat(str(?o), "Z"), <${XSD_NS}dateTime>) = ${dt})))`;
-		return `(isLiteral(?o) && lang(?o) = "" && (str(?o) = ${lit}${dateTime}))`;
-	}
-	throw Object.assign(new Error('Invalid literal in resource data'), { status: 400 });
+	return stored;
 }
-
-// borrado de todos los valores de una etiqueta (o de uno, con valor) en ops; cuenta y caché
-function deleteItemValues(api, w, iri, ops, resp, objcache, values, one = undefined) {
+// término SPARQL de un término JSON de unos resultados (null si no se puede escribir)
+function sparqlTermOf(t) {
+	if (t.type === "uri")
+		return util.isValidIri(t.value, config.maxIriLength) ? `<${t.value}>` : null;
+	if (t["xml:lang"] != null)
+		return util.isValidLangTag(t["xml:lang"]) ? util.sparqlLiteral(t.value, { lang: t["xml:lang"] }) : null;
+	if (t.datatype != null)
+		return util.isValidIri(t.datatype, config.maxIriLength) ? util.sparqlLiteral(t.value, { datatype: t.datatype }) : null;
+	return util.sparqlLiteral(t.value);
+}
+const sameValue = (a, b) => a === b || (a != null && b != null && typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
+function deleteItemValues(api, w, iri, ops, resp, objcache, values, one = undefined, stored = new Map()) {
 	if (w == null)
 		return;
 	if (one === undefined) {
 		if (values.length === 0)
 			return;
-		ops[w.endpoint].push(deleteOperation(api, w, iri, null));
+		ops[w.endpoint].push(deleteOperation(api, w, iri));
 		resp.deletedTriples += values.length;
 		noteRefs(w.item, values, objcache);
+		return;
 	}
-	else {
-		ops[w.endpoint].push(deleteOperation(api, w, iri, valueFilter(w.item, one)));
-		resp.deletedTriples += 1;
+	// los términos guardados que dan ese valor al leerlos (los de un objeto embebido, por su IRI)
+	const target = typeof one === "object" && one != null && (w.item.proptype == null || w.item.proptype === "object") ? one.iri : one;
+	const terms = stored.get(w.item.label) ?? [];
+	const solouri = dataManager.uriOnly(w.item);
+	const matches = terms.filter(t => sameValue(dataManager.extractSPARQLValue(t, solouri), target));
+	stored.set(w.item.label, terms.filter(t => !matches.includes(t)));
+	// un número se borra por su valor (Virtuoso escribe un decimal largo redondeado, y ese texto ya no es el valor
+	// guardado); comparar números en SPARQL sí funciona en todos los almacenes, sin mezclar tipos (isNumeric)
+	const numeric = matches.filter(t => typeof dataManager.extractSPARQLValue(t, solouri) === "number");
+	if (numeric.length > 0) {
+		ops[w.endpoint].push(numericDeleteOperation(api, w, iri, target));
+		resp.deletedTriples += numeric.length;
+	}
+	const triples = matches.filter(t => !numeric.includes(t)).map(sparqlTermOf).filter(term => term != null)
+		.map(term => w.inverse ? `${term} ${w.predicate} ${iriTerm(iri)} .` : `${iriTerm(iri)} ${w.predicate} ${term} .`);
+	if (triples.length > 0) {
+		const g = graphOf(api, w.endpoint);
+		ops[w.endpoint].push(g == null ? `DELETE DATA {\n${triples.join("\n")}\n}` : `DELETE DATA { GRAPH ${g} {\n${triples.join("\n")}\n} }`);
+		resp.deletedTriples += triples.length;
+	}
+	if (numeric.length > 0 || triples.length > 0)
 		noteRefs(w.item, [ one ], objcache);
-	}
+}
+// DELETE de los números de una etiqueta con un valor: el leído (un double de JS) o uno que difiere en menos de una
+// parte en 10^15 (un decimal largo o un entero enorme no son exactos en JS, ni todos los almacenes pasan bien un
+// decimal a double)
+function numericDeleteOperation(api, w, iri, value) {
+	if (!Number.isFinite(value))
+		throw Object.assign(new Error('Invalid number in resource data'), { status: 400 });
+	const text = String(value);
+	const double = v => util.sparqlLiteral(String(v), { datatype: XSD_NS + "double" });
+	const tolerance = Math.abs(value) * 1e-15;
+	const close = tolerance === 0 ? "" : ` || abs(<${XSD_NS}double>(?o) - ${double(value)}) <= ${double(tolerance)}`;
+	const g = graphOf(api, w.endpoint);
+	const triple = w.inverse ? `?o ${w.predicate} ?s` : `?s ${w.predicate} ?o`;
+	const body = [ `${triple} .`, ...(w.item.restrictions ?? []) ].join("\n");
+	const where = [ `VALUES ?s { ${iriTerm(iri)} }`, g == null ? body : `GRAPH ${g} {\n${body}\n}`,
+		`FILTER (isNumeric(?o) && (?o = ${text}${close}))` ].join("\n");
+	const template = g == null ? `${triple} .` : `GRAPH ${g} { ${triple} }`;
+	return `DELETE { ${template} }\nWHERE {\n${where}\n}`;
 }
 // inserción de unos valores de una etiqueta (con sus embebidos) en ops
 function insertItemValues(api, item, iri, values, ops, resp, objcache) {
+	embeddedReplaceOps(api, [ item ], { [item.label]: values }, ops, objcache);
 	const et = newOps(api);
 	getSubelementEndpointTriples(et, true, iri, { [item.label]: values }, item, api, objcache);
 	for (const epid of Object.keys(et)) {
@@ -286,7 +377,7 @@ function insertItemValues(api, item, iri, values, ops, resp, objcache) {
 	}
 }
 
-function applyPatch(iri, objr, pe, mel, api, objcache, ops, resp) {
+function applyPatch(iri, objr, pe, mel, api, objcache, ops, resp, stored) {
 	// obtengo datos del path
 	const tokens = pe.path.split("/");
 	const key = tokens[1].replace(/~1/g, '/').replace(/~0/g, '~');
@@ -344,7 +435,7 @@ function applyPatch(iri, objr, pe, mel, api, objcache, ops, resp) {
 		}
 		else {
 			// el valor que se quita, por su valor (no por su forma léxica)
-			deleteItemValues(api, w, iri, ops, resp, objcache, current, list[pind]);
+			deleteItemValues(api, w, iri, ops, resp, objcache, current, list[pind], stored);
 			if (pe.op === 'remove')
 				list.splice(pind, 1);
 			else {
@@ -610,5 +701,6 @@ module.exports = {
 	deleteResource,
 	patchResource,
 	testUpdate,
-	writableItems
+	writableItems,
+	REPLACE
 }

@@ -94,7 +94,7 @@ function check(name, ok, detail) {
 					{ label: 'species', propiri: P('species'), proptype: 'object', endpoint: id, restrictions: [ `?o a <${P('Species')}> .` ] },
 					{ label: 'parts', propiri: P('hasPart'), proptype: 'object', targetId: 'Part', embed: true, endpoint: id },
 					{ label: 'container', propexpr: `^<${P('contains')}>`, proptype: 'object', endpoint: id },
-					{ label: 'ntags', propiri: P('tag'), proptype: 'datatype', altResult: '(concat("#", str(?o)) as ?n)', altVariable: 'n', endpoint: id },
+					{ label: 'ntags', propiri: P('tag'), proptype: 'datatype', altResult: '(?o as ?n)', altVariable: 'n', endpoint: id },
 					{ label: 'deep', propexpr: `<${P('a')}>/<${P('b')}>`, proptype: 'datatype', endpoint: id }
 				] },
 			{ id: 'Part', notest: true, props: [{ label: 'partName', propiri: P('partName'), proptype: 'datatype', endpoint: id }] }

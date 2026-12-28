@@ -1821,6 +1821,9 @@ function computeExtendedMel(api, mel) {
 
 module.exports = {
 	testEndpoint,
+	// dic-26 (fase 5, paso 3): para quitar un valor concreto de una etiqueta (resourceUpdater)
+	extractSPARQLValue,
+	uriOnly,
 	
 	answerQuery,
 	getData,
