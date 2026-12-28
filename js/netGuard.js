@@ -20,7 +20,12 @@ for (const [address, prefix] of [
 	['192.168.0.0', 16],   // privada
 	['198.18.0.0', 15],    // pruebas de rendimiento
 	['224.0.0.0', 4],      // multidifusión
-	['240.0.0.0', 4]       // reservada y difusión
+	['240.0.0.0', 4],      // reservada y difusión
+	// dic-26 (revisión): documentación y relé 6to4
+	['192.0.2.0', 24],
+	['192.88.99.0', 24],
+	['198.51.100.0', 24],
+	['203.0.113.0', 24]
 ])
 	blockList.addSubnet(address, prefix, 'ipv4');
 for (const [address, prefix] of [
@@ -29,7 +34,14 @@ for (const [address, prefix] of [
 	['fc00::', 7],         // ULA
 	['fe80::', 10],        // enlace local
 	['ff00::', 8],         // multidifusión
-	['64:ff9b::', 96]      // NAT64 (puede apuntar a IPv4 privadas)
+	['64:ff9b::', 96],     // NAT64 (puede apuntar a IPv4 privadas)
+	// dic-26 (revisión): otras formas de llevar una IPv4 dentro de una IPv6, y las reservadas
+	['::', 96],            // IPv4 compatible (::a.b.c.d, obsoleta)
+	['::ffff:0:0:0', 96],  // IPv4 traducida (SIIT)
+	['64:ff9b:1::', 48],   // NAT64 local
+	['2002::', 16],        // 6to4 (2002:aabb:ccdd::, una IPv4 cualquiera)
+	['100::', 64],         // descarte
+	['2001:db8::', 32]     // documentación
 ])
 	blockList.addSubnet(address, prefix, 'ipv6');
 

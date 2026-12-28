@@ -793,7 +793,7 @@ async function upsertEndpointFile(connection,
 	}
 }
 function normalizeFileMetadata(row) {
-	return {
+	const metadata = {
 		fileId: String(row.file_id),
 		alias: row.alias,
 		mediaType: row.media_type,
@@ -802,6 +802,11 @@ function normalizeFileMetadata(row) {
 		createdAt: normalizeTimestamp(row.created_at),
 		updatedAt: normalizeTimestamp(row.updated_at)
 	};
+	// dic-26 (revisión): la fecha con sus microsegundos, para la ETag (dos escrituras en el mismo milisegundo con las
+	// mismas filas tenían la misma); no enumerable, así que no sale en las respuestas
+	Object.defineProperty(metadata, "updatedMicros",
+		{ value: typeof row.updated_at?.micros === "bigint" ? String(row.updated_at.micros) : null });
+	return metadata;
 }
 function normalizeInteger(value) {
     if (typeof value === "number") {
@@ -1763,7 +1768,7 @@ async function writeRows(apiId, endpoint, decl, changes, options = {}) {
 }
 // etiqueta (ETag) de un fichero: cambia con cada escritura
 function fileEtag(metadata) {
-	return `"${crypto.createHash("sha256").update(`${metadata.fileId}|${metadata.updatedAt}|${metadata.rowCount}`).digest("base64url").slice(0, 16)}"`;
+	return `"${crypto.createHash("sha256").update(`${metadata.fileId}|${metadata.updatedMicros ?? metadata.updatedAt}|${metadata.rowCount}`).digest("base64url").slice(0, 16)}"`;
 }
 async function getFileEtag(apiId, endpoint, alias) {
 	validateAlias(alias);

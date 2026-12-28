@@ -79,7 +79,7 @@ function buildMapping(api, mel) {
 	const labelToColumn = new Map();
 	const columnToLabel = new Map();
 	for (const out of ext.output) {
-		if (!(out.column in decl.columns))
+		if (!Object.hasOwn(decl.columns, out.column))
 			fail(`the output "${out.label}" uses "${out.column}", which is not a declared column`);
 		if (columnToLabel.has(out.column))
 			fail(`the column "${out.column}" is the output of two labels`);
@@ -261,8 +261,17 @@ async function create(api, mel, body, { identity } = {}) {
 	const result = await duckdbManager.writeRows(mapping.apiId, mapping.endpoint, mapping.decl, { insert: [ prepared ] });
 	return { iri: iriOf(mapping, prepared.values), created: result.inserted > 0 };
 }
+// dic-26 (revisión): las escrituras de un mismo recurso, de una en una (leer la fila, decidir y escribir sin otra
+// escritura en medio: dos PATCH a la vez perdían uno de los cambios)
+const withRowLock = (mapping, key, operation) =>
+	util.withLock(`files|${mapping.apiId}|${mapping.endpoint}|${mapping.decl.alias}|${fileWriter.canonicalJson(key)}`, operation);
+
 // PUT: crea o reemplaza el recurso de una IRI; con ifNoneMatch ("*"), sólo crear; { created }
-async function put(api, mel, iri, body, { ifNoneMatch = false, identity } = {}) {
+async function put(api, mel, iri, body, options = {}) {
+	const mapping = mappingOf(api, mel);
+	return withRowLock(mapping, keyFromIri(mapping, iri), () => putLocked(api, mel, iri, body, options));
+}
+async function putLocked(api, mel, iri, body, { ifNoneMatch = false, identity } = {}) {
 	const mapping = mappingOf(api, mel);
 	checkBodySize(mel, body);
 	const key = keyFromIri(mapping, iri);
@@ -280,7 +289,11 @@ async function put(api, mel, iri, body, { ifNoneMatch = false, identity } = {}) 
 	return { created: current == null };
 }
 // PATCH: JSON Patch sobre las etiquetas del recurso
-async function patch(api, mel, iri, operations, { identity } = {}) {
+async function patch(api, mel, iri, operations, options = {}) {
+	const mapping = mappingOf(api, mel);
+	return withRowLock(mapping, keyFromIri(mapping, iri), () => patchLocked(api, mel, iri, operations, options));
+}
+async function patchLocked(api, mel, iri, operations, { identity } = {}) {
 	const mapping = mappingOf(api, mel);
 	requireOperation(mapping, 'update');
 	checkBodySize(mel, operations);
@@ -294,7 +307,11 @@ async function patch(api, mel, iri, operations, { identity } = {}) {
 	await duckdbManager.writeRows(mapping.apiId, mapping.endpoint, mapping.decl, { upsert: [ prepared ] });
 }
 // DELETE
-async function remove(api, mel, iri, { identity } = {}) {
+async function remove(api, mel, iri, options = {}) {
+	const mapping = mappingOf(api, mel);
+	return withRowLock(mapping, keyFromIri(mapping, iri), () => removeLocked(api, mel, iri, options));
+}
+async function removeLocked(api, mel, iri, { identity } = {}) {
 	const mapping = mappingOf(api, mel);
 	requireOperation(mapping, 'delete');
 	if (identity != null && !identity.admin) {

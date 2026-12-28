@@ -183,6 +183,18 @@ describe('usuarios finales con JWT', () => {
 			{ headers: { Authorization: `Bearer ${sign()}`, 'X-Crafts-Token': tokens.readToken } });
 		assert.equal(read.status, 200, JSON.stringify(read.data));
 		assert.equal(read.data.text, 'otra');
+		// dic-26 (revisión): con el token de lectura en X-Crafts-Token (un proxy que lo pone en todas las peticiones), el
+		// usuario del JWT sigue escribiendo con su identidad
+		const behind = await request(server, 'POST', '/apis/notas/resource?id=Note',
+			{ headers: { Authorization: `Bearer ${sign()}`, 'X-Crafts-Token': tokens.readToken }, json: { text: 'tras el proxy' } });
+		assert.equal(behind.status, 201, JSON.stringify(behind.data));
+		const mine = await request(server, 'GET', '/apis/notas/resource?' + qs({ id: 'Note', iri: behind.data.iri }), { auth: ROOT });
+		assert.equal(mine.data.author, (await request(server, 'GET', '/apis/notas/me?id=Note', bearer(sign()))).data.subject);
+		// y sin JWT, con el de lectura, es anónimo: vale para "anyone" (Guest) y no para lo demás
+		assert.equal((await request(server, 'POST', '/apis/notas/resource?id=Guest', { headers: { 'X-Crafts-Token': tokens.readToken }, json: { text: 'x' } })).status, 201);
+		assert.equal((await request(server, 'POST', '/apis/notas/resource?id=Note', { headers: { 'X-Crafts-Token': tokens.readToken }, json: { text: 'x' } })).status, 401);
+		// un token que no es de la API, sin JWT, sigue siendo 401
+		assert.equal((await request(server, 'POST', '/apis/notas/resource?id=Note', { headers: { 'X-Crafts-Token': 'nada' }, json: { text: 'x' } })).status, 401);
 		// un JWT no administra ficheros
 		assert.equal((await request(server, 'PATCH', '/apis/notas/f/files/usuarios', { ...bearer(sign()), json: { upsert: [{ usuario: 'x', rol: 'moderator' }] } })).status, 403);
 		// una contraseña mala, 401 (no pasa por anónima)
