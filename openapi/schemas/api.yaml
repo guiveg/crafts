@@ -602,8 +602,10 @@ components:
                 type: object
                 additionalProperties: false
                 description: >-
-                  The element is written in the writable file of its only extractor (an invertible mapping, checked
-                  when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource
+                  Writes of the element with a policy. With one extractor, in its writable file (an invertible
+                  mapping, checked when the API is published): POST (key set by the server), PUT, PATCH and DELETE of
+                  /resource. Without extractors, in the SPARQL endpoints of its labels (those with "sparqlUpdate"):
+                  PUT, PATCH and DELETE, with "owner", "generated" and "blocked"
                 properties:
                   operations:
                     type: array
@@ -664,12 +666,52 @@ components:
                     required:
                       - issuer
                       - audience
+                  owner:
+                    type: object
+                    additionalProperties: false
+                    description: >-
+                      SPARQL elements: the label with the owner of each resource, set by the server when a user creates
+                      it (from the pseudonym of the user) and never changed by users. An object property takes the IRI
+                      of "iriTemplate" ({subject} is the pseudonym); a datatype property, the pseudonym. The "owner"
+                      rule matches the owner of the resource and the owner of a resource that embeds it
+                    properties:
+                      label:
+                        description: Label of the element (a direct property) with the owner
+                        type: string
+                      iriTemplate:
+                        description: IRI of the resource of a user, with "{subject}" (for an object property)
+                        type: string
+                    required:
+                      - label
+                  generated:
+                    type: object
+                    description: 'SPARQL elements: labels set by the server: "createdAt" (fixed when the resource is created) or "modifiedAt" (each write), as xsd:dateTime'
+                    additionalProperties:
+                      type: string
+                      enum:
+                        - createdAt
+                        - modifiedAt
+                  blocked:
+                    type: object
+                    additionalProperties: false
+                    description: 'SPARQL elements: users whose resource (the IRI of "owner.iriTemplate") has this label set to true cannot write (403)'
+                    properties:
+                      element:
+                        description: Element of the resource of the user
+                        type: string
+                      label:
+                        description: Label of that element
+                        type: string
+                    required:
+                      - element
+                      - label
                   rules:
                     type: object
                     additionalProperties: false
                     description: >-
                       Who can do each operation: "anyone" (no token), "user" (a valid user token), "owner" (the user in
-                      the "subject" column of the row) or a role of "roles". "replace" takes the rule of "update" if it
+                      the "subject" column of the row; in SPARQL elements, the user of "owner", or the owner of a
+                      resource that embeds it) or a role of "roles". "replace" takes the rule of "update" if it
                       has none. An operation without a rule is only for the owner of the API, root and the write token,
                       who can always do everything. Without "rules", only they write
                     properties:
@@ -684,9 +726,11 @@ components:
                   roles:
                     type: object
                     description: >-
-                      Roles of the users: from a claim of the token ({"claim": "groups", "values": ["moderators"]}) or
-                      from a declared file of the same endpoint with the pseudonym and the role of each user
-                      ({"file": "users", "subject": "user", "role": "role"}; GET /apis/{apiId}/me gives the pseudonym)
+                      Roles of the users: from a claim of the token ({"claim": "groups", "values": ["moderators"]}),
+                      from a declared file with the pseudonym and the role of each user ({"file": "users", "subject":
+                      "user", "role": "role"}, in the endpoint of the element or in "endpoint"; GET /apis/{apiId}/me
+                      gives the pseudonym) or, in SPARQL elements, from a label of the resource of the user that is
+                      true ({"element": "Person", "label": "isModerator"}, with the IRI of "owner.iriTemplate")
                     additionalProperties:
                       oneOf:
                         - type: object
@@ -711,10 +755,22 @@ components:
                               type: string
                             role:
                               type: string
+                            endpoint:
+                              type: string
                           required:
                             - file
                             - subject
                             - role
+                        - type: object
+                          additionalProperties: false
+                          properties:
+                            element:
+                              type: string
+                            label:
+                              type: string
+                          required:
+                            - element
+                            - label
             required:
               - id
         queryTemplates:

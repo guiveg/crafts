@@ -3,68 +3,14 @@
 // también con "query" (o "update")
 const { describe, test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('node:http');
-// (oxigraph es una dependencia de desarrollo: sin ella, estas pruebas se saltan)
-let oxigraph = null;
-try {
-	oxigraph = require('oxigraph');
-} catch {
-	// npm install --save-dev oxigraph
-}
-const skip = oxigraph == null ? 'oxigraph no está instalado (npm install --save-dev oxigraph)' : false;
+const { oxigraph, skip, startOxigraph: start } = require('./oxigraphServer');
 const { startCrafts, request, qs, USERS } = require('./helpers');
 
 const ROOT = 'root:changeme';
 const EX = 'http://ex.org/';
 const G = 'http://ex.org/graph/data';
 const XSD = 'http://www.w3.org/2001/XMLSchema#';
-
-// punto SPARQL sobre Oxigraph; guarda las peticiones (método, parámetros) para comprobarlas
-async function startOxigraph() {
-	const store = new oxigraph.Store();
-	const requests = [];
-	let failUpdates = false;
-	const server = http.createServer((req, res) => {
-		let body = '';
-		req.on('data', c => body += c);
-		req.on('end', () => {
-			const url = new URL(req.url, 'http://localhost');
-			const params = new URLSearchParams(req.method === 'POST' ? body : url.search);
-			const text = params.get('update') ?? params.get('query') ?? '';
-			const isUpdate = params.has('update') || /^\s*(PREFIX[^\n]*\n\s*)*(INSERT|DELETE|WITH|CLEAR|DROP)/i.test(text);
-			requests.push({ method: req.method, path: url.pathname, isUpdate, text, defaultGraph: params.get('default-graph-uri'), inUrl: url.search.length > 1 });
-			try {
-				if (isUpdate) {
-					if (failUpdates)
-						throw new Error('simulated failure');
-					store.update(text);
-					res.writeHead(200, { 'Content-Type': 'text/plain' });
-					return res.end('ok');
-				}
-				const options = { results_format: 'json' };
-				if (params.get('default-graph-uri'))
-					options.default_graph = oxigraph.namedNode(params.get('default-graph-uri'));
-				const out = store.query(text, options);
-				res.writeHead(200, { 'Content-Type': 'application/sparql-results+json' });
-				res.end(out);
-			} catch (error) {
-					res.writeHead(500, { 'Content-Type': 'text/plain' });
-				res.end(error.message);
-			}
-		});
-	});
-	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-	const base = `http://127.0.0.1:${server.address().port}`;
-	return {
-		store, requests, base,
-		failUpdates: value => failUpdates = value,
-		// triplas de un sujeto en un grafo, como "p o" en N-Triples (ordenadas)
-		triples: (s, graph = G) => store.match(oxigraph.namedNode(s), null, null, oxigraph.namedNode(graph))
-			.map(q => `${q.predicate.value.replace(EX, 'ex:')} ${q.object.termType === 'NamedNode' ? '<' + q.object.value.replace(EX, 'ex:') + '>' : JSON.stringify(q.object.value) + (q.object.language ? '@' + q.object.language : '^^' + q.object.datatype.value.replace(XSD, 'xsd:').replace(EX, 'ex:'))}`).sort(),
-		load: (turtle, graph = G) => store.load(turtle, { format: 'text/turtle', to_graph_name: oxigraph.namedNode(graph) }),
-		close: () => new Promise(resolve => server.close(resolve))
-	};
-}
+const startOxigraph = () => start({ graph: G, prefix: EX });
 
 const api = sparql => ({
 	schemaVersion: 3, apiId: 'w', versionCode: 1,

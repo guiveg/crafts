@@ -14,6 +14,7 @@ const modelValidator = require('../modelValidator');
 const { HttpError, route } = require('../http/errors');
 const access = require('../http/access');
 const writeAuth = require('../writeAuth');
+const sparqlResources = require('../sparqlResources');
 
 const router = express.Router();
 
@@ -70,6 +71,29 @@ async function fileWrite(req, res, operation) {
 		}
 		throw error;
 	}
+}
+// dic-26 (fase 5, paso 3): escritura con "write" en un elemento SPARQL: quién escribe y límite de escrituras
+// (las reglas, el dueño y las fechas las aplica sparqlResources dentro del bloqueo del recurso)
+async function sparqlWrite(req, res, operation) {
+	const { api, mel } = res.locals;
+	let identity = null;
+	if (writeAuth.hasRules(mel)) {
+		try {
+			identity = await writeAuth.identify(req, api, mel);
+		} catch (error) {
+			throw new HttpError(error.status ?? 401, error.message);
+		}
+	}
+	if (req.login == null) {
+		try {
+			fileResources.checkRateLimit(mel, api.config.apiId, req.ip, identity?.user?.subject);
+		} catch (error) {
+			if (error.retryAfter != null)
+				res.set('Retry-After', String(error.retryAfter));
+			throw new HttpError(error.status ?? 429, error.message);
+		}
+	}
+	return operation(identity);
 }
 const resourceLocation = (apiId, melId, iri) => `${config.prepath}/apis/${apiId}/resource?id=${encodeURIComponent(melId)}&iri=${encodeURIComponent(iri)}`;
 
@@ -129,7 +153,16 @@ router.put('/apis/:apiId/resource', access.requireResourceWriteAccess, access.lo
 		} catch (error) {
 			throw new HttpError(400, 'Invalid request: ' + error.message);
 		}
-		const datos = await resourceUpdater.putResource(iri, req.body, mel, api, writeInfo(req));
+		let datos;
+		if (sparqlResources.isSparqlWritable(mel)) {
+			const ifNoneMatch = req.get('If-None-Match');
+			if (ifNoneMatch != null && ifNoneMatch.trim() !== '*')
+				throw new HttpError(400, 'Invalid request: only "If-None-Match: *" is supported');
+			({ datos } = await sparqlWrite(req, res, identity => sparqlResources.put(api, mel, iri, req.body,
+				{ identity, qinfo: writeInfo(req), ifNoneMatch: ifNoneMatch != null })));
+		}
+		else
+			datos = await resourceUpdater.putResource(iri, req.body, mel, api, writeInfo(req));
 		noteTriples(res, datos);
 		// dic-26: la localización incluye el prefijo del despliegue (antes, sólo req.url)
 		const loc = config.prepath + req.url;
@@ -174,7 +207,9 @@ router.patch('/apis/:apiId/resource', access.requireResourceWriteAccess, access.
 		} catch (error) {
 			throw new HttpError(400, 'Invalid request: ' + error.message);
 		}
-		const datos = await resourceUpdater.patchResource(req.query.iri, req.body, mel, api, writeInfo(req));
+		const datos = sparqlResources.isSparqlWritable(mel)
+			? await sparqlWrite(req, res, identity => sparqlResources.patch(api, mel, req.query.iri, req.body, { identity, qinfo: writeInfo(req) }))
+			: await resourceUpdater.patchResource(req.query.iri, req.body, mel, api, writeInfo(req));
 		noteTriples(res, datos);
 		res.status(200).json({
 			status: 200,
@@ -190,7 +225,9 @@ router.delete('/apis/:apiId/resource', access.requireResourceWriteAccess, access
 			await fileWrite(req, res, identity => fileResources.remove(api, mel, req.query.iri, { identity }));
 			return res.status(200).json({ status: 200, message: 'Resource deleted' });
 		}
-		const datos = await resourceUpdater.deleteResource(req.query.iri, mel, api, writeInfo(req));
+		const datos = sparqlResources.isSparqlWritable(mel)
+			? await sparqlWrite(req, res, identity => sparqlResources.remove(api, mel, req.query.iri, { identity, qinfo: writeInfo(req) }))
+			: await resourceUpdater.deleteResource(req.query.iri, mel, api, writeInfo(req));
 		noteTriples(res, datos);
 		res.status(200).json({
 			status: 200,
@@ -223,7 +260,8 @@ router.get('/apis/:apiId/me', access.loadApi, route('User error', async (req, re
 		throw new HttpError(error.status ?? 401, error.message);
 	}
 	req.subject = identity.user.subject;
-	const roles = await writeAuth.rolesOf(api, mel, fileResources.mappingOf(api, mel), identity.user);
+	const mapping = fileResources.isFileWritable(mel) ? fileResources.mappingOf(api, mel) : null;
+	const roles = await writeAuth.rolesOf(api, mel, mapping, identity.user, undefined, { qinfo: qinfo(req) });
 	res.json({ subject: identity.user.subject, element: mel.id, roles });
 }));
 

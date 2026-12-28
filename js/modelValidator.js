@@ -140,7 +140,14 @@ async function validateApi(api, qinfo) {
 		validateExtractors(api, mel, i);
 		validateRegexes(mel, i);
 		// dic-26 (fase 5): un elemento con "write" necesita una correspondencia invertible con su fichero
-		if (mel.write != null) {
+		if (mel.write != null && require('./sparqlResources').isSparqlWritable(mel)) {
+			// dic-26 (fase 5, paso 3): un elemento SPARQL con "write": dueño, fechas y la misma política
+			const problems = [ ...require('./sparqlResources').policyProblems(api, mel),
+				...require('./writeAuth').policyProblems(mel, null, [], config.issuers, { api, sparql: true }) ];
+			if (problems.length > 0)
+				throw new Error(`Wrong "write" in model[${i}] (${mel.id}): ${problems.join('; ')}`);
+		}
+		else if (mel.write != null) {
 			const problems = require('./fileResources').mappingProblems(api, mel);
 			if (problems.length > 0)
 				throw new Error(`Wrong "write" in model[${i}]: ${problems.join('; ')}`);
@@ -148,7 +155,7 @@ async function validateApi(api, qinfo) {
 			const source = mel.extractors[0].source;
 			const files = api.config.endpoints.find(ep => ep.id === source.endpoint)?.files ?? [];
 			const decl = files.find(f => f.alias === source.file) ?? null;
-			const policy = require('./writeAuth').policyProblems(mel, decl, files, config.issuers);
+			const policy = require('./writeAuth').policyProblems(mel, decl, files, config.issuers, { api });
 			if (policy.length > 0)
 				throw new Error(`Wrong "write" in model[${i}] (${mel.id}): ${policy.join('; ')}`);
 		}
