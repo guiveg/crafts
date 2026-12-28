@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 3,
+  "apiId": "trees",
+  "versionCode": 1,
+  "endpoints": [
+    {
+      "id": "data",
+      "type": "files",
+      "files": [
+        {
+          "alias": "trees",
+          "format": "csv",
+          "columns": { "id": "INTEGER", "species": "VARCHAR", "height": "DOUBLE", "city": "VARCHAR" },
+          "primaryKey": ["id"]
+        }
+      ]
+    }
+  ],
+  "model": [
+    {
+      "id": "Tree",
+      "extractors": [
+        {
+          "match": { "iriRegex": "^http://example\\.org/tree/(?<id>\\d+)$", "groups": { "id": "integer" } },
+          "source": { "endpoint": "data", "file": "trees", "join": [{ "input": "id", "column": "id" }] },
+          "labels": ["species", "height", "city"],
+          "output": [
+            { "column": "species", "label": "species" },
+            { "column": "height", "label": "height", "datatype": "xsd:decimal" },
+            { "column": "city", "label": "city" }
+          ]
+        }
+      ]
+    }
+  ],
+  "queryTemplates": [
+    {
+      "id": "treesInCity",
+      "description": "Trees of a city, tallest first",
+      "endpoint": "data",
+      "parameters": [
+        { "label": "city", "type": "string" },
+        { "label": "minHeight", "type": "number", "optional": true, "min": 0 }
+      ],
+      "variables": [
+        { "label": "tree", "type": "iri" },
+        { "label": "species", "type": "string" },
+        { "label": "height", "type": "number" }
+      ],
+      "template": "SELECT 'http://example.org/tree/' || id AS tree, species, height FROM trees WHERE city = {{city}} {{#minHeight}}AND height >= {{minHeight}}{{/minHeight}} ORDER BY height DESC"
+    }
+  ]
+}

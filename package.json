@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node app.js",
     "test": "node --test test/*.test.js",
-    "migrate": "node scripts/migrate-apis.js"
+    "migrate": "node scripts/migrate-apis.js",
+    "docs": "node scripts/docs-reference.js"
   },
   "author": "Guillermo Vega-Gorgojo",
   "license": "Apache-2.0",

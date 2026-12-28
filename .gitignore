@@ -15,7 +15,7 @@ files/
 repoAPIS_V3/
 
 # Local notes and previous versions
-docs/
+notas/
 js/duckdbManager_ficheros.js
 
 # Visual code
