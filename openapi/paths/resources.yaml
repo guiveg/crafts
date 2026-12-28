@@ -1,0 +1,415 @@
+paths:
+  /apis/{apiId}/resource:
+    get:
+      summary: Get the data about a resource from a configured API
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - resource
+      operationId: getResource
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: The id of the API
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: The id of a model element defined in the API
+        - name: iri
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+          allowReserved: true # IRIs sin codificar en la consulta
+          description: The IRI of the resource
+      responses:
+        "200":
+          description: The data about a resource
+          content:
+            application/json:
+              schema:
+                type: object
+                description: The object schema is defined in the corresponding model element of the API
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    put:
+      summary: Create or replace a resource from a configured API
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - resource
+      operationId: putResource
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: The id of the API
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: The id of a model element defined in the API
+        - name: iri
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+          allowReserved: true # IRIs sin codificar en la consulta
+          description: The IRI of the resource
+      requestBody:
+        description: The data about the resource
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: The object schema is defined in the corresponding model element of the API
+      responses:
+        "200":
+          description: Resource replaced
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "201":
+          description: Resource created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    patch:
+      summary: Update a resource from a configured API
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - resource
+      operationId: patchResource
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: The id of the API
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: The id of a model element defined in the API
+        - name: iri
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+          allowReserved: true # IRIs sin codificar en la consulta
+          description: The IRI of the resource
+      requestBody:
+        description: The data about the resource to be patched
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  op:
+                    type: string
+                    enum:
+                      - add
+                      - remove
+                      - replace
+                  path:
+                    type: string
+                    description: A JSON-Pointer value (RFC 6901)
+                  value:
+                    description: Required in add and replace operations
+                required:
+                  - op
+                  - path
+              description: JSON Patch notation is used (RFC 6902). Supported operations are "add", "remove", "replace"
+      responses:
+        "200":
+          description: Resource updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      summary: Delete a resource from a configured API
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - resource
+      operationId: deleteResource
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: The id of the API
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: The id of a model element defined in the API
+        - name: iri
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+          allowReserved: true # IRIs sin codificar en la consulta
+          description: The IRI of the resource
+      responses:
+        "200":
+          description: Resource deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: Resource not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/resources:
+    get:
+      summary: Get the data about a set of resources from a configured API
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - resource
+      operationId: getResources
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: The id of the API
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: The id of a model element defined in the API
+        - name: iris
+          in: query
+          required: true
+          schema:
+            type: array
+            items:
+              type: string
+          allowReserved: true # IRIs sin codificar en la consulta
+          description: The IRIs of the resources (can be abbreviated if `nspref` is used)
+        - name: ns
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uri
+          allowReserved: true # IRIs sin codificar en la consulta
+          description: The namespace IRI of the prefix `nspref`
+        - name: nspref
+          in: query
+          required: false
+          schema:
+            type: string
+          description: The label of the prefix (can be used to abbreviate `iris`)
+      responses:
+        "200":
+          description: The data about the set of resources
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  description: The object schema is defined in the corresponding model element of the API
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: API not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
