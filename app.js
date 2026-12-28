@@ -24,6 +24,7 @@ const duckdbManager = require('./js/duckdbManager');
 const apiOpenapi = require('./js/apiOpenapi');
 const { loadSpec } = require('./js/openapi');
 const requestLog = require('./js/http/requestLog');
+const jwtVerifier = require('./js/jwtVerifier');
 const rateLimits = require('./js/http/rateLimits');
 const { HttpError, sendError } = require('./js/http/errors');
 
@@ -156,12 +157,27 @@ function createApp() {
 				},
 				BearerAuth: req => {
 					// el token se valida en las rutas
-					req.token = (req.headers.authorization || '').split(' ')[1] || '';
+					// dic-26 (fase 5, paso 2): un JWT es la identidad de un usuario final (req.jwt), no un token de la API
+					const value = (req.headers.authorization || '').split(' ')[1] || '';
+					if (jwtVerifier.looksLikeJwt(value))
+						req.jwt = value;
+					else
+						req.token = value;
 					return true;
-				}
+				},
+				// dic-26 (fase 5, paso 2): el token de la API en X-Crafts-Token, para que un proxy lo ponga sin
+				// pisar el JWT del usuario en Authorization
+				CraftsToken: req => req.get('x-crafts-token') != null
 			}
 		}
 	}));
+	// el token de X-Crafts-Token manda sobre el de Authorization
+	app.use((req, res, next) => {
+		const header = req.get('x-crafts-token');
+		if (header != null)
+			req.token = header;
+		next();
+	});
 
 	// rutas por área
 	// (dic-26: los secretos antes que los usuarios, para que /users/{login}/secrets no se tome por

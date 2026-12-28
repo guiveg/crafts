@@ -143,6 +143,13 @@ async function validateApi(api, qinfo) {
 			const problems = require('./fileResources').mappingProblems(api, mel);
 			if (problems.length > 0)
 				throw new Error(`Wrong "write" in model[${i}]: ${problems.join('; ')}`);
+			// dic-26 (fase 5, paso 2): emisor, reglas y roles
+			const source = mel.extractors[0].source;
+			const files = api.config.endpoints.find(ep => ep.id === source.endpoint)?.files ?? [];
+			const decl = files.find(f => f.alias === source.file) ?? null;
+			const policy = require('./writeAuth').policyProblems(mel, decl, files, config.issuers);
+			if (policy.length > 0)
+				throw new Error(`Wrong "write" in model[${i}] (${mel.id}): ${policy.join('; ')}`);
 		}
 		// dic-26 (fase 3): elemento delegado y etiquetas que vienen de otras APIs
 		validateComposition(api, mel, i, melext);

@@ -5,6 +5,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       description: |
         This operation needs to reference a valid query template (parameter `id`) in the API. 
         Note that a query template may define parameters (and some MAY BE REQUIRED). These parameters 

@@ -2,7 +2,8 @@
 // Un fichero declarado con "writable": true se puede escribir fila a fila (PATCH .../files/{alias}) y a través de
 // los recursos de los elementos cuya correspondencia es invertible (ver fileResources.js). Aquí, lo que no depende
 // de DuckDB: tipos de las columnas, comprobaciones ("checks"), valores que pone el servidor ("generated") y el hash
-// - generated: { columna: "uuid" | "createdAt" | "modifiedAt" | { hash: [columnas], length } }
+// - generated: { columna: "uuid" | "createdAt" | "modifiedAt" | "subject" | "modifiedBy" | { hash: [columnas], length } }
+//   (subject y modifiedBy, paso 2: el seudónimo del usuario que crea la fila y del último que la cambia)
 // - checks: { columna: { geojson: { types, maxVertices, bbox, precision } } }
 // - limits: { maxRows, maxRowBytes }
 const crypto = require('node:crypto');
@@ -232,6 +233,10 @@ function declarationProblems(decl) {
 			problems.push(`the uuid column "${col}" must be VARCHAR or UUID`);
 		else if ((gen === 'createdAt' || gen === 'modifiedAt') && (list || !(base === 'TIMESTAMP' || base === 'TIMESTAMPTZ')))
 			problems.push(`the column "${col}" (${gen}) must be TIMESTAMP`);
+		else if ((gen === 'subject' || gen === 'modifiedBy') && (list || !STRING_TYPES.has(base)))
+			problems.push(`the column "${col}" (${gen}) must be VARCHAR`);
+		else if (typeof gen === 'string' && !GENERATED.has(gen))
+			problems.push(`unknown generated value "${gen}" of "${col}"`);
 	}
 	for (const [col, check] of Object.entries(decl.checks ?? {})) {
 		if (!(col in columns)) {
@@ -250,7 +255,9 @@ function declarationProblems(decl) {
 // mode: "create" (fila nueva), "replace" (fila completa: lo que no llega queda a NULL) o "update" (fusión con la actual,
 // "current"). Devuelve { values: {columna: valor}, columns: [...] }, con los valores comprobados y los del servidor puestos.
 // "keyFromIri": valores de la clave que vienen de la IRI (se pueden dar aunque sean generados)
-function prepareRow(decl, input, { mode = 'create', current = null, keyFromIri = null, now = new Date() } = {}) {
+const GENERATED = new Set([ 'uuid', 'createdAt', 'modifiedAt', 'subject', 'modifiedBy' ]);
+// subject: seudónimo de quien escribe (null si escribe el dueño, root o el token de la API)
+function prepareRow(decl, input, { mode = 'create', current = null, keyFromIri = null, now = new Date(), subject = null } = {}) {
 	if (input == null || typeof input !== 'object' || Array.isArray(input))
 		throw new WriteError('Each row must be a JSON object');
 	const columns = decl.columns;
@@ -302,6 +309,11 @@ function prepareRow(decl, input, { mode = 'create', current = null, keyFromIri =
 		}
 		else if (gen === 'modifiedAt')
 			values[col] = stamp;
+		// el creador no cambia nunca; el último que cambia la fila, sí
+		else if (gen === 'subject')
+			values[col] = mode === 'create' || current == null ? subject : current[col] ?? null;
+		else if (gen === 'modifiedBy')
+			values[col] = subject;
 	}
 	for (const [col, gen] of Object.entries(generated)) {
 		if (typeof gen !== 'object')

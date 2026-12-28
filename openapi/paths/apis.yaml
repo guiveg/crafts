@@ -40,6 +40,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       tags:
         - api
       operationId: getApi
@@ -211,6 +212,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       tags:
         - api
       operationId: getApiOpenapi

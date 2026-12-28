@@ -30,6 +30,9 @@ const ROOT_LIMITS = Object.freeze({
 });
 
 config.trustedHosts ??= [];
+// dic-26 (fase 5, paso 2): emisores de JWT que pueden usar las APIs (write.auth), por nombre
+// { nombre: { issuer, jwksUri, algorithms?, clockToleranceS? } }; ver js/jwtVerifier.js
+config.issuers ??= {};
 config.maxIriLength ??= 2048;
 config.defaultQuotas = { ...DEFAULT_QUOTAS, ...(config.defaultQuotas ?? {}) };
 config.rootLimits = { ...ROOT_LIMITS, ...(config.rootLimits ?? {}) };

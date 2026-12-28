@@ -13,6 +13,7 @@ const { LRUCache } = require('lru-cache');
 const util = require('./util');
 const duckdbManager = require('./duckdbManager');
 const fileWriter = require('./fileWriter');
+const writeAuth = require('./writeAuth');
 const { WriteError } = fileWriter;
 
 const OPERATIONS = ['create', 'replace', 'update', 'delete'];
@@ -205,11 +206,13 @@ function requireOperation(mapping, operation) {
 }
 // límite por IP de cada elemento (write.rateLimit: { windowMs, max })
 const counters = new LRUCache({ max: 100000, ttlAutopurge: true, ttl: 24 * 3600 * 1000 });
-function checkRateLimit(mel, apiId, ip) {
+// dic-26 (paso 2): con "per": "subject", por usuario (seudónimo) cuando escribe con su JWT
+function checkRateLimit(mel, apiId, ip, subject = null) {
 	const limit = mel.write?.rateLimit;
 	if (limit == null)
 		return;
-	const key = `${apiId}|${mel.id}|${ip}`;
+	const who = limit.per === 'subject' && subject != null ? `s:${subject}` : `ip:${ip}`;
+	const key = `${apiId}|${mel.id}|${who}`;
 	const now = Date.now();
 	let entry = counters.get(key);
 	if (entry == null || now - entry.start >= limit.windowMs) {
@@ -217,7 +220,8 @@ function checkRateLimit(mel, apiId, ip) {
 		counters.set(key, entry, { ttl: limit.windowMs });
 	}
 	if (++entry.count > limit.max) {
-		const error = new WriteError('Too many writes from this address. Please try again later', 429);
+		const error = new WriteError(who.startsWith('s:') ? 'Too many writes from this user. Please try again later'
+			: 'Too many writes from this address. Please try again later', 429);
 		error.retryAfter = Math.ceil((entry.start + limit.windowMs - now) / 1000);
 		throw error;
 	}
@@ -233,19 +237,32 @@ async function currentRow(mapping, key) {
 	const [ row ] = await duckdbManager.readRowsByKey(mapping.apiId, mapping.endpoint, mapping.decl, [ key ]);
 	return row ?? null;
 }
+// dic-26 (paso 2): identity es quien escribe (writeAuth.identify); sin ella, administración (dueño, root o token)
+async function authorize(identity, api, mel, mapping, operation, current) {
+	if (identity == null || identity.admin)
+		return;
+	try {
+		await writeAuth.check(identity, api, mel, mapping, operation, current);
+	} catch (error) {
+		throw new WriteError(error.message, error.status ?? 403);
+	}
+}
+const subjectOf = identity => identity?.user?.subject ?? null;
+
 // POST: crea un recurso con la clave del servidor; { iri, created }
-async function create(api, mel, body) {
+async function create(api, mel, body, { identity } = {}) {
 	const mapping = mappingOf(api, mel);
 	requireOperation(mapping, 'create');
 	if (!mapping.serverKey)
 		throw new WriteError(`The element "${mel.id}" has no key set by the server: create its resources with PUT and their IRI`, 405);
+	await authorize(identity, api, mel, mapping, 'create', null);
 	checkBodySize(mel, body);
-	const prepared = fileWriter.prepareRow(mapping.decl, columnsFromBody(mapping, body, null), { mode: 'create' });
+	const prepared = fileWriter.prepareRow(mapping.decl, columnsFromBody(mapping, body, null), { mode: 'create', subject: subjectOf(identity) });
 	const result = await duckdbManager.writeRows(mapping.apiId, mapping.endpoint, mapping.decl, { insert: [ prepared ] });
 	return { iri: iriOf(mapping, prepared.values), created: result.inserted > 0 };
 }
 // PUT: crea o reemplaza el recurso de una IRI; con ifNoneMatch ("*"), sólo crear; { created }
-async function put(api, mel, iri, body, { ifNoneMatch = false } = {}) {
+async function put(api, mel, iri, body, { ifNoneMatch = false, identity } = {}) {
 	const mapping = mappingOf(api, mel);
 	checkBodySize(mel, body);
 	const key = keyFromIri(mapping, iri);
@@ -253,8 +270,9 @@ async function put(api, mel, iri, body, { ifNoneMatch = false } = {}) {
 	if (current != null && ifNoneMatch)
 		throw new WriteError('Precondition failed: the resource already exists', 412);
 	requireOperation(mapping, current == null ? 'create' : 'replace');
+	await authorize(identity, api, mel, mapping, current == null ? 'create' : 'replace', current);
 	const prepared = fileWriter.prepareRow(mapping.decl, columnsFromBody(mapping, body, iri),
-		{ mode: current == null ? 'create' : 'replace', current, keyFromIri: key });
+		{ mode: current == null ? 'create' : 'replace', current, keyFromIri: key, subject: subjectOf(identity) });
 	const changes = current == null ? { insert: [ prepared ] } : { upsert: [ prepared ] };
 	const result = await duckdbManager.writeRows(mapping.apiId, mapping.endpoint, mapping.decl, changes);
 	if (current == null && result.inserted === 0)
@@ -262,7 +280,7 @@ async function put(api, mel, iri, body, { ifNoneMatch = false } = {}) {
 	return { created: current == null };
 }
 // PATCH: JSON Patch sobre las etiquetas del recurso
-async function patch(api, mel, iri, operations) {
+async function patch(api, mel, iri, operations, { identity } = {}) {
 	const mapping = mappingOf(api, mel);
 	requireOperation(mapping, 'update');
 	checkBodySize(mel, operations);
@@ -270,14 +288,24 @@ async function patch(api, mel, iri, operations) {
 	const current = await currentRow(mapping, key);
 	if (current == null)
 		throw new WriteError('Resource not found', 404);
+	await authorize(identity, api, mel, mapping, 'update', current);
 	const input = applyPatch(mapping, labelsFromRow(mapping, current), operations);
-	const prepared = fileWriter.prepareRow(mapping.decl, input, { mode: 'update', current, keyFromIri: key });
+	const prepared = fileWriter.prepareRow(mapping.decl, input, { mode: 'update', current, keyFromIri: key, subject: subjectOf(identity) });
 	await duckdbManager.writeRows(mapping.apiId, mapping.endpoint, mapping.decl, { upsert: [ prepared ] });
 }
 // DELETE
-async function remove(api, mel, iri) {
+async function remove(api, mel, iri, { identity } = {}) {
 	const mapping = mappingOf(api, mel);
 	requireOperation(mapping, 'delete');
+	if (identity != null && !identity.admin) {
+		// con reglas, hace falta la fila para decidir (owner) y para no decir si existe a quien no puede borrarla
+		const current = await currentRow(mapping, keyFromIri(mapping, iri));
+		if (current == null && writeAuth.ruleOf(mel, 'delete')?.some(r => r === 'anyone' || r === 'user'))
+			throw new WriteError('Resource not found', 404);
+		await authorize(identity, api, mel, mapping, 'delete', current);
+		if (current == null)
+			throw new WriteError('Resource not found', 404);
+	}
 	const key = fileWriter.prepareKey(mapping.decl, keyFromIri(mapping, iri));
 	const result = await duckdbManager.writeRows(mapping.apiId, mapping.endpoint, mapping.decl, { delete: [ key ] });
 	if (result.deleted === 0)
@@ -287,4 +315,4 @@ async function remove(api, mel, iri) {
 // ¿se escribe en ficheros? (elementos con "write")
 const isFileWritable = mel => mel?.write != null;
 
-module.exports = { OPERATIONS, mappingProblems, mappingOf, isFileWritable, checkRateLimit, create, put, patch, remove };
+module.exports = { authorize, OPERATIONS, mappingProblems, mappingOf, isFileWritable, checkRateLimit, create, put, patch, remove };

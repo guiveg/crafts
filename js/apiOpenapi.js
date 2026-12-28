@@ -170,21 +170,30 @@ function buildSpec(api) {
 			const limits = [...(mel.write.rateLimit != null ? [429] : []), ...(mel.write.maxBodyBytes != null ? [413] : [])];
 			const decl = fileDeclarationOf(conf, mel);
 			const serverKey = decl != null && decl.primaryKey.every(col => decl.generated?.[col] != null);
+			// dic-26 (fase 5, paso 2): quién puede cada operación, si hay reglas
+			const who = op => {
+				const rule = mel.write.rules?.[op] ?? (op === 'replace' ? mel.write.rules?.update : null);
+				if (mel.write.rules == null)
+					return 'Only the owner of the API, root and the write token of the API.';
+				return rule == null
+					? 'Only the owner of the API, root and the write token of the API.'
+					: `Allowed to: ${rule.join(', ')} (with a user token, a JWT in "Authorization: Bearer"), and always to the owner of the API, root and its write token.`;
+			};
 			if (ops.has('create') && serverKey)
-				resource.post = { operationId: `post_${mel.id}`, tags: ['resources'], summary: `Create a resource of ${mel.id} (its IRI is set by the server)`, security,
+				resource.post = { operationId: `post_${mel.id}`, tags: ['resources'], summary: `Create a resource of ${mel.id} (its IRI is set by the server)`, description: who('create'), security,
 					requestBody: body, responses: { 200: { ...done, description: 'It already existed' }, 201: { ...done, description: 'Created (the IRI is in "iri" and Location)' },
 						...errors([400, 401, 403, 405, 409, 507, ...limits]) } };
 			if (ops.has('replace') || (ops.has('create') && !serverKey))
-				resource.put = { operationId: `put_${mel.id}`, tags: ['resources'], summary: `Create or replace a resource of ${mel.id}`, security,
+				resource.put = { operationId: `put_${mel.id}`, tags: ['resources'], summary: `Create or replace a resource of ${mel.id}`, description: who('replace'), security,
 					parameters: [iriParameter, { name: 'If-None-Match', in: 'header', schema: { type: 'string', enum: ['*'] }, description: 'Only create it' }],
 					requestBody: body, responses: { 200: done, 201: done, ...errors([400, 401, 403, 405, 409, 412, 507, ...limits]) } };
 			if (ops.has('update'))
-				resource.patch = { operationId: `patch_${mel.id}`, tags: ['resources'], summary: `Update a resource of ${mel.id} (JSON Patch)`, security,
+				resource.patch = { operationId: `patch_${mel.id}`, tags: ['resources'], summary: `Update a resource of ${mel.id} (JSON Patch)`, description: who('update'), security,
 					parameters: [iriParameter],
 					requestBody: { required: true, content: { 'application/json-patch+json': { schema: { type: 'array', items: { type: 'object' } } } } },
 					responses: { 200: done, ...errors([400, 401, 403, 404, 405, ...limits]) } };
 			if (ops.has('delete'))
-				resource.delete = { operationId: `delete_${mel.id}`, tags: ['resources'], summary: `Delete a resource of ${mel.id}`, security,
+				resource.delete = { operationId: `delete_${mel.id}`, tags: ['resources'], summary: `Delete a resource of ${mel.id}`, description: who('delete'), security,
 					parameters: [iriParameter], responses: { 200: done, ...errors([400, 401, 403, 404, 405, ...limits]) } };
 		}
 		else if (canWrite && mel.writable !== false && mel.source == null) {

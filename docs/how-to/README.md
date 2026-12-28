@@ -8,6 +8,7 @@ Planned:
 - Read resources from a SPARQL endpoint (types, props, joins, restrictions)
 - Declare files and write SQL query templates
 - Write rows and resources in files (writable files, elements with `write`)
+- Let the users of an app write with their own identity (JWT, rules and roles)
 - Compose APIs: delegate elements, extract labels and call query templates of another API
 - Use a third-party REST API as a source
 - Keep credentials in secrets

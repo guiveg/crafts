@@ -4,6 +4,8 @@ node_modules/
 # Local configuration and runtime data (see data/config.example.js)
 data/config.js
 data/users.json
+# key of the pseudonyms of end users (fase 5, paso 2): never commit or change it
+data/pseudonym.key
 
 # DuckDB databases and uploaded files of "files" endpoints
 duckdb/

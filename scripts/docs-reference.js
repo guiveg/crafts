@@ -36,7 +36,8 @@ const REF_DESCRIPTIONS = {
 	TransformsBasic: 'Transforms applied in order to each value',
 	TransformsFull: 'Transforms applied in order to the labels of each resource (or of each row of the container)',
 	JoinInput: 'Values of the resource used as inputs',
-	RestRequest: 'The HTTP request'
+	RestRequest: 'The HTTP request',
+	WriteRule: 'Who can do the operation: "anyone", "user", "owner" or the name of a role (an array)'
 };
 const escape = text => String(text).replace(/</g, '&lt;').replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ').trim();
 const code = value => '`' + (typeof value === 'string' ? value : JSON.stringify(value)) + '`';
@@ -49,6 +50,8 @@ function typeOf(schema, schemas) {
 	const ref = refName(schema);
 	if (ref === 'Extractor')
 		return `[file](#file-extractor), [CRAFTS](#crafts-extractor) or [REST](#rest-extractor) extractor`;
+	if (ref === 'WriteRule')
+		return 'array of string';
 	if (ref)
 		return `[${SECTIONS.find(s => s.schema === ref)?.title ?? (ref === 'TransformsBasic' ? 'Transforms' : ref)}](#${ANCHORS[ref] ?? ref.toLowerCase()})`;
 	if (schema.oneOf)
