@@ -117,7 +117,28 @@ const config = {
 
 	// calls to a source (SPARQL query, query on files, call to an API of another server) that take
 	// longer than this go to the log as warnings (event "slow")
-	slowCallMs: 5000
+	slowCallMs: 5000,
+
+	// third-party REST sources (fase 4, dic-26): User-Agent of every request (with a contact, as
+	// Wikimedia and OSM ask), hosts that the APIs of non-root users may use (null: any public host),
+	// limits per host for the whole server (requests per window and simultaneous requests; these two
+	// are the defaults), the largest response and time limit (an endpoint can lower them; the time
+	// counts from when the request is sent), the longest wait for a turn within those limits, the most
+	// requests to a REST endpoint in one call to an API, and the limits of the hosts that are not in
+	// hostLimits (null: no limit of the server for them)
+	rest: {
+		userAgent: "CRAFTS/3 (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)",
+		allowedHosts: null, // e.g. ["*.wikipedia.org", "commons.wikimedia.org", "overpass-api.de"]
+		hostLimits: {
+			"nominatim.openstreetmap.org": { requests: 1, perMs: 1000, concurrency: 1 },
+			"overpass-api.de": { concurrency: 2 }
+		},
+		maxResponseBytes: 5242880,
+		timeoutMs: 15000,
+		queueTimeoutMs: 20000,
+		maxRequestsPerCall: 100,
+		defaultHostLimit: { requests: 20, perMs: 1000, concurrency: 8 }
+	}
 
 	// Google Analytics 4 (optional, uncomment to enable): one "api_call" event per request, sent in
 	// batches (Measurement Protocol); see README for the parameters to register in GA4

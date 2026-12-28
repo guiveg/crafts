@@ -21,7 +21,9 @@ async function validateApi(api, qinfo) {
 	// me centro en apiconfig, pero me aprovecho del resto de la api
 	const apiconfig = api.config;
 	// me aseguro de que haya al menos un endpoint definido (el formato asegurado por openApiValidator)
-	if (apiconfig.endpoints.length == 0)
+	// dic-26: salvo en una API que sólo es un almacén de geometrías (options.geometries), sin modelo ni consultas
+	const soloGeometrias = apiconfig.options?.geometries != null && apiconfig.model.length === 0 && apiconfig.queryTemplates.length === 0;
+	if (apiconfig.endpoints.length == 0 && !soloGeometrias)
 		throw new Error("The configuration has NO endpoint");
 		
 	// compruebo que funcionen los endpoints definidos
@@ -36,6 +38,12 @@ async function validateApi(api, qinfo) {
 					throw new Error('Duplicate id in endpoints[' + j + '] and endpoints[' + i + ']');
 			}
 			
+			// dic-26 (fase 4): un endpoint REST no se prueba (no hay una petición neutra), pero se
+			// comprueban sus cabeceras y, si la API no es de root, que su host esté permitido
+			if (apiconfig.endpoints[i].type === "rest") {
+				validateRestEndpoint(api, apiconfig.endpoints[i]);
+				continue;
+			}
 			// si es de tipo files o crafts, no hay test
 			if (apiconfig.endpoints[i].type === "files" || apiconfig.endpoints[i].type === "crafts")
 				continue;
@@ -161,7 +169,7 @@ async function validateApi(api, qinfo) {
 					);
 				}
 				// dic-26 (fase 3): types, props y joins son consultas SPARQL
-				if (["files", "crafts"].includes(api.endpointsById[item.endpoint].type)) {
+				if (["files", "crafts", "rest"].includes(api.endpointsById[item.endpoint].type)) {
 					throw new Error(
 						`Wrong "endpoint" in model[${i}].${collectionName}[${idx}] (${mel.id}.${item.label}): it must be a "sparql" endpoint`
 					);
@@ -284,6 +292,9 @@ async function validateApi(api, qinfo) {
 		}
 	}	
 	
+	// dic-26 (fase 4): sintaxis del SQL de los extractores REST
+	await checkRestExtractorsSql(api);
+
 	// comprobaciones de las plantillas de consultas
 	for (const [i, qt] of apiconfig.queryTemplates.entries()) {	
 		// comprobación de id no repetido
@@ -306,6 +317,21 @@ async function validateApi(api, qinfo) {
 		}
 		if (ep.type === "crafts")
 			throw new Error(`Wrong queryTemplates[${i}] (${qt.id}): a "crafts" endpoint is used with "calls"`);
+		// dic-26 (fase 4): "request" sólo en las plantillas de un endpoint REST, y ahí es obligatorio
+		if (ep.type === "rest") {
+			if (qt.request == null)
+				throw new Error(`Missing "request" in queryTemplates[${i}] (${qt.id}): a "rest" endpoint needs it`);
+			checkRequest(qt.request, new Set(qt.parameters.map(par => par.label)), `queryTemplates[${i}] (${qt.id})`, "a parameter of the template");
+			for (const [j, variable] of qt.variables.entries()) {
+				if (variable.type == null)
+					throw new Error(`Missing "type" in queryTemplates[${i}].variables[${j}] (${qt.id}): REST templates need typed variables`);
+			}
+			checkTemplate(qt, i, "files");
+			await checkSqlTemplate(qt, i);
+			continue;
+		}
+		if (qt.request != null)
+			throw new Error(`Wrong queryTemplates[${i}] (${qt.id}): "request" is only for "rest" endpoints`);
 
 		// dic-26: plantilla (SPARQL o SQL) bien formada: huecos y secciones de parámetros declarados,
 		// ningún hueco dentro de un literal y, en SPARQL, IRIs sin "<" y ">" alrededor
@@ -944,6 +970,10 @@ function validateExtractors(api, mel, i) {
 			validateCraftsExtractor(api, ext, where);
 			continue;
 		}
+		if (ext.request != null) {
+			validateRestExtractor(api, mel, ext, where);
+			continue;
+		}
 		if (ep == null || ep.type !== "files")
 			throw new Error(`Wrong "source.endpoint" in ${where}: it must be a "files" endpoint`);
 		try {
@@ -970,6 +1000,139 @@ function validateExtractors(api, mel, i) {
 		for (const target of ext.targets ?? []) {
 			if (api.modelById[target.targetId] == null)
 				throw new Error(`Wrong "targets" in ${where}: "${target.targetId}" does not exist in the model`);
+		}
+	}
+}
+
+// dic-26 (fase 4): FUENTES REST
+function validateRestEndpoint(api, ep) {
+	const restClient = require('./restClient');
+	for (const name of Object.keys(ep.headers ?? {})) {
+		if (restClient.RESERVED_HEADERS.has(name.toLowerCase()))
+			throw new Error(`Wrong "headers" in endpoint "${ep.id}": "${name}" cannot be set (the server sets it, or it goes in "auth")`);
+	}
+	if (api.owner !== "root") {
+		const host = new URL(ep.baseURL).hostname;
+		if (!restClient.hostAllowed(host))
+			throw new Error(`Wrong "baseURL" in endpoint "${ep.id}": the host ${host} is not allowed on this server`);
+	}
+	// dic-26 (R3): errorWhen es una condición; su sintaxis se comprueba en checkRestExtractorsSql
+	if (ep.auth?.apiKey != null) {
+		const secret = require('./secretStore').resolve(ep.auth, api.owner);
+		if (secret != null && secret.type !== "bearer")
+			throw new Error(`Wrong "auth" in endpoint "${ep.id}": "apiKey" needs a bearer secret (a token)`);
+	}
+}
+// plantillas de una petición: sintaxis y nombres conocidos (parámetros, o grupos y entradas)
+function checkRequest(request, names, where, what) {
+	if (request.method === "GET" && request.body != null)
+		throw new Error(`Wrong "request" in ${where}: a GET request has no body`);
+	for (const [field, template] of queryTemplate.requestTemplates(request)) {
+		let used;
+		try {
+			used = queryTemplate.names(template);
+		} catch (err) {
+			throw new Error(`Wrong "request.${field}" in ${where}: ${err.message}`);
+		}
+		for (const name of used) {
+			if (!names.has(name))
+				throw new Error(`Wrong "request.${field}" in ${where}: "${name}" is not ${what}`);
+		}
+	}
+}
+function validateRestExtractor(api, mel, ext, where) {
+	const ep = api.endpointsById[ext.source.endpoint];
+	if (ep == null || ep.type !== "rest")
+		throw new Error(`Wrong "source.endpoint" in ${where}: it must be a "rest" endpoint`);
+	const groups = [];
+	if (ext.match != null) {
+		try {
+			groups.push(...Object.keys(new RegExp(`${new RegExp(ext.match.iriRegex).source}|`).exec('')?.groups ?? {}));
+		} catch (err) {
+			throw new Error(`Wrong "match.iriRegex" in ${where}: ${err.message}`);
+		}
+		for (const name of Object.keys(ext.match.groups ?? {})) {
+			if (!groups.includes(name))
+				throw new Error(`Wrong "match.groups" in ${where}: "${name}" is not a named group of "iriRegex"`);
+		}
+	}
+	// entradas: de una plantilla sobre los grupos o de una etiqueta de este elemento que no salga de
+	// otro extractor con entradas de etiquetas (esos van después) ni de otra API de este servidor
+	const names = new Set(groups);
+	const melext = dataManager.getExtendedMel(api, mel);
+	const isLocalCrafts = e => api.endpointsById[e.source.endpoint]?.type === "crafts" && api.endpointsById[e.source.endpoint]?.baseURL == null;
+	const firstPass = new Set([...melext.types, ...melext.props, ...melext.joins].map(item => item.label));
+	for (const other of melext.extractors) {
+		if (isLocalCrafts(other) || (other.inputs ?? []).some(input => input.label != null))
+			continue;
+		if (other.container != null)
+			firstPass.add(other.container);
+		else
+			for (const label of other.labels ?? other.output.map(out => out.as ?? out.label))
+				firstPass.add(label);
+	}
+	for (const [k, input] of (ext.inputs ?? []).entries()) {
+		if (names.has(input.name))
+			throw new Error(`Wrong "inputs[${k}]" in ${where}: "${input.name}" is repeated (or is a named group of "iriRegex")`);
+		if ((input.template == null) === (input.label == null))
+			throw new Error(`Wrong "inputs[${k}]" in ${where}: it needs either "template" or "label"`);
+		if (input.template != null) {
+			let tokens;
+			try {
+				tokens = mustache.parse(input.template);
+			} catch (err) {
+				throw new Error(`Wrong "inputs[${k}].template" in ${where}: ${err.message}`);
+			}
+			for (const token of tokens) {
+				if (token[0] !== "text" && !names.has(token[1]))
+					throw new Error(`Wrong "inputs[${k}].template" in ${where}: "${token[1]}" is neither a named group of "iriRegex" nor a previous input`);
+			}
+		} else if (!firstPass.has(input.label))
+			throw new Error(`Wrong "inputs[${k}].label" in ${where}: "${input.label}" is not a label of ${mel.id} from its types, props, joins or extractors without inputs from labels`);
+		names.add(input.name);
+	}
+	checkRequest(ext.request, names, where, "a named group of \"iriRegex\" nor an input");
+	if (ext.batch?.input != null && !names.has(ext.batch.input))
+		throw new Error(`Wrong "batch.input" in ${where}: "${ext.batch.input}" is neither a named group of "iriRegex" nor an input`);
+	// SQL: nombres conocidos, huecos fuera de literales e identificadores
+	const types = new Map([...names].map(name => [name, "string"]));
+	try {
+		for (const name of queryTemplate.names(ext.template)) {
+			if (!names.has(name))
+				throw new Error(`"${name}" is neither a named group of "iriRegex" nor an input`);
+		}
+		queryTemplate.toSqlWith(ext.template, types, Object.fromEntries([...names].map(name => [name, "x"])));
+	} catch (err) {
+		throw new Error(`Wrong "template" in ${where}: ${err.message}`);
+	}
+	validateTargets(api, ext, where);
+}
+// sintaxis del SQL de los extractores REST (aparte: es asíncrona)
+async function checkRestExtractorsSql(api) {
+	const duckdbManager = require('./duckdbManager');
+	// dic-26 (R3): condición de error de los endpoints REST
+	for (const ep of api.config.endpoints) {
+		if (ep.type !== "rest" || ep.errorWhen == null)
+			continue;
+		try {
+			await duckdbManager.checkSql(require('./restClient').errorWhenSql(ep.errorWhen));
+		} catch (err) {
+			throw new Error(`Wrong "errorWhen" in endpoint "${ep.id}": ${err.message}`);
+		}
+	}
+	for (const [i, mel] of api.config.model.entries()) {
+		for (const [k, ext] of (mel.extractors ?? []).entries()) {
+			if (ext.request == null)
+				continue;
+			const names = new Set([...Object.keys(ext.match != null ? (new RegExp(`${new RegExp(ext.match.iriRegex).source}|`).exec('')?.groups ?? {}) : {}),
+				...(ext.inputs ?? []).map(input => input.name)]);
+			const { sql } = queryTemplate.toSqlWith(ext.template, new Map([...names].map(name => [name, "string"])),
+				Object.fromEntries([...names].map(name => [name, "x"])));
+			try {
+				await duckdbManager.checkSql(sql);
+			} catch (err) {
+				throw new Error(`Wrong SQL in model[${i}].extractors[${k}] (${mel.id}): ${err.message}`);
+			}
 		}
 	}
 }
@@ -1065,13 +1228,31 @@ function validateComposition(api, mel, i, melext) {
 	const usesOtherApis = melext.source != null || melext.extractors.some(ext => ext.source.element != null);
 	if (!usesOtherApis)
 		return;
-	const seen = new Set();
-	for (const label of labelsOf(api, mel)) {
-		if (label === "iri")
-			throw new Error(`Wrong label name in ${where}: "iri" is forbidden for a label name`);
-		if (seen.has(label))
-			throw new Error(`Duplicate label "${label}" in ${where}: rename it with "as"`);
-		seen.add(label);
+	// dic-26: se comparan las fuentes, no los extractores. Una etiqueta puede repetirse dentro de una
+	// misma fuente (p. ej. los extractores de un elemento remoto para IRIs distintos, o los heredados
+	// con extends), porque esa fuente ya junta sus valores; solo choca si la dan dos fuentes distintas
+	const owner = new Map(); // etiqueta -> fuente que la da
+	const add = (source, labels) => {
+		for (const label of new Set(labels)) {
+			if (label === "iri")
+				throw new Error(`Wrong label name in ${where}: "iri" is forbidden for a label name`);
+			if (owner.has(label) && owner.get(label) !== source)
+				throw new Error(`Duplicate label "${label}" in ${where}: rename it with "as"`);
+			owner.set(label, source);
+		}
+	};
+	// lo local del elemento: tipos, propiedades, joins y extractores sobre sus propios endpoints
+	add("local", [...melext.types, ...melext.props, ...melext.joins].map(item => item.label));
+	for (const ext of melext.extractors) {
+		const labels = ext.container != null ? [ext.container] : (ext.labels ?? ext.output.map(out => out.as ?? out.label));
+		add(ext.source.element != null ? `${ext.source.endpoint}/${ext.source.element}` : "local", labels);
+	}
+	// el elemento delegado (de una API remota de otro servidor no se conocen las etiquetas)
+	if (melext.source != null && api.endpointsById[melext.source.endpoint]?.baseURL == null) {
+		const target = require('./apiRegistry').get(api.endpointsById[melext.source.endpoint]?.api);
+		const targetMel = target?.modelById[melext.source.element];
+		if (targetMel != null)
+			add(`${melext.source.endpoint}/${melext.source.element}`, labelsOf(target, targetMel));
 	}
 }
 // dic-26 (fase 3): targets de un elemento delegado: etiquetas del elemento de la otra API
@@ -1141,6 +1322,10 @@ function validateCalls(api, qt, i) {
 		}
 		else if (target.qtempsById[call.query] == null)
 			throw new Error(`Wrong "query" in ${where}: "${call.query}" does not exist in the API "${target.config.apiId.replace(/_testing$/, "")}"`);
+		for (const param of call.when == null ? [] : [call.when].flat()) {
+			if (!declared.has(param))
+				throw new Error(`Wrong "when" in ${where}: "${param}" is not a parameter of the template`);
+		}
 		for (const [name, value] of Object.entries(call.args ?? {})) {
 			if (typeof value !== "string" || !value.includes("{{"))
 				continue;

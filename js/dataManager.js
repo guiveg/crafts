@@ -8,6 +8,7 @@ const telemetry = require('./telemetry');
 const mustache = require('mustache');
 const queryTemplate = require('./queryTemplate');
 const composition = require('./composition');
+const restClient = require('./restClient');
 const { LRUCache } = require('lru-cache');
 
 
@@ -236,6 +237,8 @@ async function answerQuery(api, qtemp, aux, qinfo) {
 		// actualizaciones de resourceUpdater (sin parámetros) ya vienen hechas y van tal cual
 		salida.data = endpoint.type === "files"
 			? await duckdbManager.queryFile(qtemp, aux, qinfo)
+			: endpoint.type === "rest"
+			? await answerRestQuery(endpoint, qtemp, aux, qinfo)
 			: await sparqlClient.queryEndpoint(endpoint,
 				qtemp.parameters == null ? qtemp.template : queryTemplate.toSparql(qtemp, aux),
 				null, qtemp.define, qinfo);
@@ -255,6 +258,23 @@ async function answerQuery(api, qtemp, aux, qinfo) {
 	}
 	
 	return salida;
+}
+
+
+// dic-26 (fase 4): plantilla sobre un endpoint REST: la petición, la respuesta en la tabla "response"
+// y el SQL de la plantilla; un 404 no da filas
+async function answerRestQuery(endpoint, qtemp, aux, qinfo) {
+	const parameters = queryTemplate.parameterTypes(qtemp);
+	let rendered;
+	try {
+		rendered = queryTemplate.renderRequest(qtemp.request, parameters, aux);
+	} catch (err) {
+		throw Object.assign(new Error(err.message), { status: 400 });
+	}
+	const answer = await restClient.fetchJson(endpoint, rendered, qinfo, { text: true });
+	const { sql, params } = queryTemplate.toSql(qtemp, aux);
+	const rows = answer == null ? [] : await duckdbManager.queryJson(answer.text, sql, params);
+	return duckdbManager.toBindings(qtemp, rows, sql);
 }
 
 
@@ -367,6 +387,11 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 
 	// extractors
 	for (const item of melext.extractors ?? []) {
+		// dic-26: sólo los extractores cuya iriRegex encaja con la IRI aportan datos a este recurso. Si no, una etiqueta
+		// que es un container en un extractor y un valor en otro (species de las teselas y de las teselas agregadas
+		// del MCA) se mezclaba: los valores de uno se formateaban como filas del otro (una IRI, letra a letra)
+		if (!extractorApplies(item, iri))
+			continue;
 		// preparo mapa de targets
 		const targets = new Map((item.targets ?? []).map(target => [target.label, target]));
 		// caso del container (el complicado)
@@ -574,7 +599,8 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			promesas.push(extractSingleElement(work, el, api, qinfo));
 		for (const ep in groups)
 			promesas.push(extractMultipleElements(work, groups[ep], api, qinfo));
-		for (const ext of ownExtractors)
+		// dic-26 (fase 4): los extractores con entradas de etiquetas, después de las demás fuentes
+		for (const ext of ownExtractors.filter(ext => !hasLabelInputs(ext)))
 			promesas.push(processExtractors(work, ext, api, qinfo));
 		if (melext.source != null && !localDelegation)
 			promesas.push(processDelegation(work, melext.source, melext.targets, api, qinfo));
@@ -586,6 +612,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 
 		// los joins, una vez extraídos tipos y props (pueden usar sus valores como entrada)
 		await Promise.all(melext.joins.map(join => extractJoin(work, join, api, qinfo)));
+		await Promise.all(ownExtractors.filter(hasLabelInputs).map(ext => processExtractors(work, ext, api, qinfo)));
 
 		// a la caché sólo los recursos con datos (los vacíos devuelven {iri} sin ocupar la caché),
 		// salvo que la API pida guardarlos también (options.cache.storeEmpty)
@@ -595,6 +622,9 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 		for (const [iri, ent] of building) {
 			if (!storeEmpty && !hasData(ent))
 				continue;
+			// dic-26 (fase 4): no se guarda lo que salió incompleto porque falló una fuente REST
+			if (ent[INCOMPLETE])
+				continue;
 			cache.set(resourceKey(api, mel.id, iri), ent, setOptions);
 			cacheModelIndex[api.config.apiId][mel.id].add(iri);
 		}
@@ -603,7 +633,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 	// recursos embebidos (retargets): agrupo por modelo destino las IRIs a extraer
 	const retargets = new Map();
 	const candels = [];
-	const addCandel = (el, container = null) => {
+	const addCandel = (el, container = null, ext = null) => {
 		if (el.targetId == null || !el.embed)
 			return;
 		let target = retargets.get(el.targetId);
@@ -611,7 +641,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			target = { mel: api.modelById[el.targetId], iris: new Set() };
 			retargets.set(el.targetId, target);
 		}
-		candels.push({ label: el.label, container, iris: target.iris });
+		candels.push({ label: el.label, container, ext, iris: target.iris });
 	};
 	for (const collection of [types, props, melext.joins]) {
 		for (const el of collection)
@@ -619,7 +649,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 	}
 	for (const ext of melext.extractors) {
 		for (const el of ext.targets ?? [])
-			addCandel(el, ext.container);
+			addCandel(el, ext.container, ext);
 	}
 	// dic-26 (fase 3): targets de un elemento delegado (sus valores están en los datos remotos)
 	for (const el of melext.targets) {
@@ -641,7 +671,10 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			const ent = entData(ctx, resourceKey(api, mel.id, iri));
 			if (!ent)
 				continue;
-			for (const { label, container, iris: targetIris } of candels) {
+			for (const { label, container, ext, iris: targetIris } of candels) {
+				// los targets de un extractor, sólo en las IRIs en las que encaja (ver formatResource)
+				if (ext != null && !extractorApplies(ext, iri))
+					continue;
 				if (container == null) {
 					for (const value of ent[label] ?? [])
 						targetIris.add(value);
@@ -689,7 +722,7 @@ async function extractSingleElement(work, el, api, qinfo) {
 	// no itero si hay límite u offset
 	const iterar = el.limit == null && el.offset == null;
 	// sólo admito IRIs si es un type o una object property
-	const solouri = el.proptype == null || el.proptype === "object";
+	const solouri = uriOnly(el);
 
 	await Promise.all(pages(work.iris, pagina).map(async loteiris => {
 		const objaux = Object.create(null);
@@ -758,7 +791,7 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 				if (!el)
 					continue;
 				// sólo admito IRIs si es un type o una object property
-				const solouri = el.proptype == null || el.proptype === "object";
+				const solouri = uriOnly(el);
 				const value = extractSPARQLValue(row.o, solouri);
 				if (value != null)
 					objaux[miiri][pl].push(value);
@@ -881,7 +914,7 @@ async function extractJoin(work, el, api, qinfo) {
 	// solouri es para limitar los valores a extraer a uris
 	// ya no me puedo fiar sólo de el.targetId != null
 	// simplemente sólo admito uris si es un type o un object property
-	const solouri = el.proptype == null || el.proptype === "object";
+	const solouri = uriOnly(el);
 
 	// páginas de entradas en paralelo (bajo el limitador del punto SPARQL)
 	await Promise.all(pages(inputs, pagina).map(async loteinputs => {
@@ -937,6 +970,15 @@ async function extractJoin(work, el, api, qinfo) {
 }
 
 
+
+// sólo se admiten IRIs en un type o una object property; con altResult el valor es lo que diga la
+// expresión (p. ej. "(true as ?isSpecies)"), así que se admiten literales salvo si hay targetId
+// (dic-26: en la v3 se perdían los literales de los types con altResult)
+function uriOnly(el) {
+	if (el.altResult != null)
+		return el.targetId != null;
+	return el.proptype == null || el.proptype === "object";
+}
 
 function extractSPARQLValue(val, solouri) {
 	if (val == null || val.type === "bnode") // nunca incluyo blank nodes 
@@ -1005,8 +1047,14 @@ const OUTPUT_EXPRESSIONS = {
 	"xsd:decimal": col => `TRY_CAST(${col} AS DOUBLE)`,
 	"xsd:boolean": col => `TRY_CAST(${col} AS BOOLEAN)`,
 	"iri": col => `TRY_CAST(${col} AS VARCHAR)`,
-	"wkt": col => `TRY_CAST(${col} AS VARCHAR)`
+	"wkt": col => `TRY_CAST(${col} AS VARCHAR)`,
+	"json": col => `TRY_CAST(${col} AS JSON)`
 };
+// valor de una salida: las de tipo json llegan de DuckDB como texto JSON válido (TRY_CAST da NULL
+// si no lo es) y se devuelven como el valor JSON (objeto, array, texto, número…)
+function outputValue(outel, value) {
+	return outel.datatype === 'json' && typeof value === 'string' ? JSON.parse(value) : value;
+}
 // valor de una entrada según su tipo; undefined si no encaja
 function typedInput(value, type) {
 	if (value == null)
@@ -1022,6 +1070,11 @@ function typedInput(value, type) {
 	}
 }
 // etiquetas de un extractor: las declaradas o, en uno sobre "crafts", las de su salida
+// dic-26: si un extractor se aplica a una IRI (sin match, a todas)
+function extractorApplies(ext, iri) {
+	return ext.match == null || compiledRegex(ext.match.iriRegex).test(iri);
+}
+
 function extractorLabels(ext) {
 	return ext.labels ?? (ext.output ?? []).map(out => out.as ?? out.label);
 }
@@ -1140,6 +1193,8 @@ function remoteWithTargets(resource, targets) {
 async function processExtractors(work, ext, api, qinfo) {
 	if (api.endpointsById[ext.source.endpoint]?.type === "crafts")
 		return processCraftsExtractor(work, ext, api, qinfo);
+	if (api.endpointsById[ext.source.endpoint]?.type === "rest")
+		return processRestExtractor(work, ext, api, qinfo);
 	const eviris = work.iris;
 	// expresión regular de las IRIs del recurso (compilada una sola vez)
 	const ire = compiledRegex(ext.match.iriRegex);
@@ -1208,6 +1263,14 @@ ${valueRows.join(",\n")}
 ON ${joinCondition}`;
 	const rows = await duckdbManager.executeQuery(qinfo.apiId, ext.source.endpoint, sql, { params, alias: ext.source.file, qinfo });
 
+	applyExtractorRows(work, ext, mapaux, rows, qinfo);
+}
+
+// dic-26 (fase 4): filas de un extractor (de ficheros o REST, con su "iri") a las entidades:
+// salidas a etiquetas o filas de un container, transformaciones y etiquetas declaradas
+// mapaux: IRI -> valores de los grupos y entradas (la base de cada entidad)
+function applyExtractorRows(work, ext, mapaux, rows, qinfo) {
+	const eviris = work.iris;
 	// proceso cada fila
 	for (const row of rows) {
 		// sólo guardo si es una de las iris en cuestión
@@ -1223,7 +1286,7 @@ ON ${joinCondition}`;
 			const rowobj = {};
 			for (const outel of ext.output) {
 				if (row[outel.label] != null)
-					rowobj[outel.label] = row[outel.label];
+					rowobj[outel.label] = outputValue(outel, row[outel.label]);
 			}
 			// guardo
 			objaux[ext.container].push(rowobj);
@@ -1231,10 +1294,11 @@ ON ${joinCondition}`;
 		else {
 			// incluyo los valores
 			for (const outel of ext.output) {
-				const value = row[outel.label];
+				const value = outputValue(outel, row[outel.label]);
 				if (value == null)
 					continue;
-				if (!objaux[outel.label])
+				// dic-26 (fase 4): una salida con el nombre de un grupo o una entrada la sustituye
+				if (!Array.isArray(objaux[outel.label]))
 					objaux[outel.label] = [];
 				objaux[outel.label].push(value);
 			}
@@ -1298,6 +1362,173 @@ ON ${joinCondition}`;
 		}
 	}
 }
+
+// dic-26 (fase 4): EXTRACTOR REST
+// recurso que no se guarda en la caché porque alguna fuente REST falló (puede ir bien más tarde)
+const INCOMPLETE = Symbol('incomplete');
+// ¿tiene el extractor entradas que salen de etiquetas del recurso? (se ejecuta después)
+function hasLabelInputs(ext) {
+	return (ext.inputs ?? []).some(input => input.label != null);
+}
+// valores escalares de una etiqueta del recurso (de un recurso embebido o un objeto, su iri)
+function labelValues(ent, label) {
+	const value = ent?.[label];
+	const items = value == null ? [] : Array.isArray(value) ? value : [value];
+	return items.map(v => v != null && typeof v === "object" ? v.iri : v).filter(v => v != null);
+}
+const decodeGroup = value => {
+	if (value == null)
+		return value;
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		return value;
+	}
+};
+async function processRestExtractor(work, ext, api, qinfo) {
+	const endpoint = api.endpointsById[ext.source.endpoint];
+	const ire = ext.match != null ? compiledRegex(ext.match.iriRegex) : null;
+	const rnames = ire != null ? namedGroups(ire) : [];
+	const groupTypes = ext.match?.groups ?? {};
+	const inputTypes = Object.fromEntries((ext.inputs ?? []).map(input => [input.name, input.type ?? "string"]));
+	const typeOf = name => inputTypes[name] ?? groupTypes[name] ?? "string";
+	// valores de cada IRI: grupos (descodificados), entradas de plantilla y de etiquetas, con su tipo
+	const mapaux = new Map();
+	for (const iri of work.iris) {
+		let groups = {};
+		if (ire != null) {
+			const match = iri.match(ire);
+			if (!match)
+				continue;
+			groups = Object.fromEntries(rnames.map(name => [name, decodeGroup(match.groups?.[name])]));
+		}
+		const values = { ...groups };
+		for (const input of ext.inputs ?? []) {
+			if (input.template != null)
+				values[input.name] = mustache.render(input.template, values, {}, util.RAW_MUSTACHE);
+			else {
+				const items = labelValues(work.get(iri), input.label);
+				values[input.name] = items.length === 0 ? null : items.length === 1 ? items[0] : items;
+			}
+		}
+		let ok = true;
+		for (const name of Object.keys(values)) {
+			const v = values[name];
+			const typed = Array.isArray(v) ? v.map(item => typedInput(item, typeOf(name))) : typedInput(v, typeOf(name));
+			if (typed === undefined || (Array.isArray(typed) && typed.includes(undefined)) || typed == null || (Array.isArray(typed) && typed.length === 0)) {
+				ok = false;
+				break;
+			}
+			values[name] = typed;
+		}
+		if (ok)
+			mapaux.set(iri, values);
+	}
+	if (mapaux.size === 0)
+		return;
+	const names = new Map([...rnames, ...(ext.inputs ?? []).map(input => input.name)].map(name => [name, typeOf(name)]));
+	// SQL final: el de la plantilla y, por fuera, las salidas tipadas como en los ficheros
+	const q = util.quoteSqlIdentifier;
+	const qpath = util.sqlColumnPath;
+	const outputCols = ext.output.map(out => {
+		const col = `f.${qpath(out.column)}`;
+		const expr = out.datatype != null ? OUTPUT_EXPRESSIONS[out.datatype](col) : col;
+		return `${expr} AS ${q(out.label)}`;
+	});
+	const keyCol = ext.batch != null ? `CAST(f.${qpath(ext.batch.key)} AS VARCHAR) AS "__key", ` : "";
+	const wrap = sql => `SELECT ${keyCol}${outputCols.join(", ")}\nFROM (\n${sql}\n) AS f`;
+
+	// peticiones: una por IRI o una por lote; las iguales se hacen una vez
+	const groups = [];
+	const iris = [...mapaux.keys()];
+	if (ext.batch == null) {
+		for (const iri of iris)
+			groups.push({ iris: [iri], values: mapaux.get(iri) });
+	} else {
+		for (let i = 0; i < iris.length; i += ext.batch.size) {
+			const chunk = iris.slice(i, i + ext.batch.size);
+			const values = {};
+			for (const name of names.keys()) {
+				const seen = new Set();
+				values[name] = [];
+				for (const iri of chunk) {
+					const v = mapaux.get(iri)[name];
+					for (const item of Array.isArray(v) ? v : [v]) {
+						if (!seen.has(item)) {
+							seen.add(item);
+							values[name].push(item);
+						}
+					}
+				}
+			}
+			groups.push({ iris: chunk, values });
+		}
+	}
+	const rows = [];
+	const pendingRequests = new Map();
+	await Promise.all(groups.map(async group => {
+		let rendered;
+		try {
+			rendered = queryTemplate.renderRequest(ext.request, names, group.values);
+		} catch (err) {
+			// un valor que no puede ir en la petición: esos recursos se quedan sin estos datos
+			telemetry.log(qinfo).warn({ event: 'http', endpoint: ext.source.endpoint, error: err.message });
+			return;
+		}
+		const requestKey = JSON.stringify(rendered);
+		let promise = pendingRequests.get(requestKey);
+		if (promise == null) {
+			promise = restClient.fetchJson(endpoint, rendered, qinfo, { text: true });
+			pendingRequests.set(requestKey, promise);
+		}
+		let answer;
+		try {
+			answer = await promise;
+		} catch (err) {
+			if (!(err instanceof restClient.RestError))
+				throw err;
+			// la fuente falló: sin estos datos y sin guardar estos recursos en la caché
+			for (const iri of group.iris) {
+				const ent = work.get(iri);
+				if (ent)
+					ent[INCOMPLETE] = true;
+			}
+			return;
+		}
+		if (answer == null)
+			return;
+		const { sql, params } = queryTemplate.toSqlWith(ext.template, names, group.values);
+		const result = await duckdbManager.queryJson(answer.text, wrap(sql), params);
+		if (ext.batch == null) {
+			for (const row of result)
+				rows.push({ ...row, iri: group.iris[0] });
+			return;
+		}
+		// reparto por la columna key: la IRI o el valor de la entrada batch.input
+		const owners = new Map();
+		for (const iri of group.iris) {
+			const keys = ext.batch.input == null ? [iri] : [mapaux.get(iri)[ext.batch.input]].flat();
+			for (const key of keys) {
+				const k = String(key);
+				if (!owners.has(k))
+					owners.set(k, []);
+				owners.get(k).push(iri);
+			}
+		}
+		for (const row of result) {
+			for (const iri of owners.get(row.__key) ?? [])
+				rows.push({ ...row, iri });
+		}
+	}));
+	// sólo los recursos con filas reciben datos (sin filas, tampoco los valores de sus grupos)
+	const withRows = new Set(rows.map(row => row.iri));
+	for (const iri of [...mapaux.keys()]) {
+		if (!withRows.has(iri))
+			mapaux.delete(iri);
+	}
+	applyExtractorRows(work, ext, mapaux, rows, qinfo);
+}
+
 function getNamedGroupNames(regex) {
   const source = regex instanceof RegExp ? regex.source : String(regex);
   const names = [];
@@ -1391,6 +1622,13 @@ function transformValue(transform, value, context, qinfo = null) {
 	switch (transform.operation) {
 		case "mustache":
 			return mustache.render(transform.template, context, {}, util.RAW_MUSTACHE);
+		case "map": {
+			// las claves son el texto del valor; sin correspondencia se queda igual y null lo quita
+			const key = String(value);
+			return Object.hasOwn(transform.mappings, key)
+				? transform.mappings[key]
+				: value;
+		}
 		case "regex":
 			return String(value).replace(compiledRegex(transform.pattern, transform.flags ?? ""), transform.replacement);
 		case "toNumber": {

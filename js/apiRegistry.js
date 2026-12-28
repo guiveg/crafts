@@ -83,7 +83,7 @@ function authTargets(apiConfig) {
 	const out = [];
 	for (const ep of apiConfig.endpoints ?? []) {
 		if (ep.auth?.secret != null)
-			out.push({ ep, where: `endpoint "${ep.id}"`, auth: ep.auth, url: ep.type === 'crafts' ? ep.baseURL : ep.sparqlURI });
+			out.push({ ep, where: `endpoint "${ep.id}"`, auth: ep.auth, url: ep.type === 'crafts' || ep.type === 'rest' ? ep.baseURL : ep.sparqlURI });
 		const update = ep.sparqlUpdate;
 		const updateAuth = update?.auth ?? (update != null ? ep.auth : null);
 		if (updateAuth?.secret != null)
@@ -186,7 +186,10 @@ function create(apiConf, test, owner) {
 		if (sparqlUpdate != null)
 			runtimeEp.sparqlUpdate = sparqlUpdate;
 		Object.defineProperty(runtimeEp, '_netGuard', { value: netGuard && ep.type !== 'files' });
-		withAuth(runtimeEp, auth, ep.type === 'crafts' ? ep.baseURL : ep.sparqlURI);
+		withAuth(runtimeEp, auth, ep.type === 'crafts' || ep.type === 'rest' ? ep.baseURL : ep.sparqlURI);
+		// dic-26 (fase 4): dónde va el token de un endpoint REST con apiKey (no enumerable, como auth)
+		if (ep.type === 'rest' && auth?.apiKey != null)
+			Object.defineProperty(runtimeEp, 'apiKey', { value: auth.apiKey });
 		api.endpointsById[ep.id] = runtimeEp;
 		// endpoint de actualización normalizado, con type "sparql"
 		if (sparqlUpdate) {
@@ -340,5 +343,6 @@ module.exports = {
 	deploy,
 	remove,
 	usedBytes,
-	reconfigureFilesEndpoints
+	reconfigureFilesEndpoints,
+	apiFilePath
 };

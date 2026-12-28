@@ -30,6 +30,7 @@ function limiter(name, message) {
 
 const registration = limiter('registration', 'Too many registrations from this address. Please try again later');
 const activation = limiter('activation', 'Too many activation attempts from this address. Please try again later');
+const geometries = limiter('geometries', 'Too many geometries from this address. Please try again later');
 
 // autenticaciones Basic fallidas por IP (los aciertos no cuentan)
 const failedAuthSettings = config.rateLimits.failedAuth;
@@ -50,4 +51,4 @@ function recordFailure(ip) {
 		logger.warn('too many failed authentications; address blocked for a while', { event: 'security', ip });
 }
 
-module.exports = { registration, activation, checkNotBlocked, recordFailure };
+module.exports = { registration, activation, geometries, checkNotBlocked, recordFailure };

@@ -58,6 +58,32 @@ components:
               type: integer
               minimum: 1
               description: Maximum number of IRIs per call to /resources for this API (at most the server limit)
+            geometries:
+              type: object
+              additionalProperties: false
+              description: >
+                Public store of polygons (POST /apis/{apiId}/geometries, GET /apis/{apiId}/geometries/{geometryId}),
+                identified by the SHA-256 of their content. Its presence enables the store; the limits are optional
+              properties:
+                maxVertices:
+                  type: integer
+                  minimum: 4
+                  description: Maximum number of vertices of a geometry (default 5000)
+                maxBytes:
+                  type: integer
+                  minimum: 1024
+                  description: Maximum size of a geometry in canonical JSON (default 307200)
+                bbox:
+                  type: array
+                  minItems: 4
+                  maxItems: 4
+                  items:
+                    type: number
+                  description: Area where the geometries must fall, [west, south, east, north] (default Spain and Portugal)
+                maxStored:
+                  type: integer
+                  minimum: 1
+                  description: Maximum number of geometries stored in the API (default 200000)
         endpoints:
           type: array
           items:
@@ -190,6 +216,99 @@ components:
                 required:
                   - id
                   - type
+              - type: object
+                additionalProperties: false
+                description: >-
+                  Third-party REST API that answers JSON (fase 4), used by query templates and extractors
+                  with "request". Every request carries the User-Agent of the server and goes through its
+                  limits per host
+                properties:
+                  id:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,64}$
+                  type:
+                    type: string
+                    enum:
+                      - rest
+                  baseURL:
+                    type: string
+                    pattern: ^https?://
+                    description: Start of every URL; the "path" of a request is appended to it
+                  headers:
+                    type: object
+                    description: Fixed headers of every request (not User-Agent, Authorization, Cookie, Host or Content-Length)
+                    additionalProperties:
+                      type: string
+                  auth:
+                    type: object
+                    additionalProperties: false
+                    description: >-
+                      Secret with the credentials (basic, digest or bearer). With "apiKey", the token of a
+                      bearer secret goes as an API key in that header or query parameter instead of
+                      "Authorization: Bearer"
+                    properties:
+                      secret:
+                        type: string
+                        pattern: ^[A-Za-z0-9_.-]{1,64}$
+                      owner:
+                        type: string
+                        description: Owner of the secret, when it is not the owner of the API (a secret shared with it)
+                      apiKey:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          in:
+                            type: string
+                            enum:
+                              - header
+                              - query
+                          name:
+                            type: string
+                            pattern: ^[A-Za-z0-9_.-]{1,64}$
+                        required:
+                          - in
+                          - name
+                    required:
+                      - secret
+                  rateLimit:
+                    type: object
+                    additionalProperties: false
+                    description: At most "requests" requests every "perMs" milliseconds to this endpoint (the limits of the server per host apply too)
+                    properties:
+                      requests:
+                        type: integer
+                        minimum: 1
+                      perMs:
+                        type: integer
+                        minimum: 1
+                    required:
+                      - requests
+                      - perMs
+                  maxConcurrentQueries:
+                    type: integer
+                    minimum: 1
+                    description: Simultaneous requests to this endpoint (default 4)
+                  timeoutMs:
+                    type: integer
+                    minimum: 1
+                    description: Time limit of each request (at most the limit of the server)
+                  maxResponseBytes:
+                    type: integer
+                    minimum: 1
+                    description: Largest response accepted (at most the limit of the server)
+                  maxRequestsPerCall:
+                    type: integer
+                    minimum: 1
+                    description: Most requests to this endpoint in one call to the API (at most the limit of the server); the resources beyond it are returned without these labels and are not cached
+                  errorWhen:
+                    type: string
+                    minLength: 1
+                    maxLength: 2000
+                    description: SQL condition over the table "response" (column "json") that marks a 200 answer as a failure, e.g. "json->>'remark' LIKE 'runtime error%'" for Overpass; the answer is then not used nor cached
+                required:
+                  - id
+                  - type
+                  - baseURL
         model:
           type: array
           items:
@@ -470,6 +589,21 @@ components:
               - operation
               - pattern
               - replacement
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - map
+              mappings:
+                type: object
+                description: "Output value for each input value: any JSON value (text, number, boolean, object or array). Keys are the input value as text (1 and \"1\" are the same key); a value without a key is kept as it is, and a key whose value is null removes it"
+                minProperties: 1
+                additionalProperties: true
+            required:
+              - operation
+              - mappings
     TransformsFull:
       type: array
       minItems: 1
@@ -536,6 +670,27 @@ components:
               - variable
               - pattern
               - replacement
+          - type: object
+            additionalProperties: false
+            properties:
+              operation:
+                type: string
+                enum:
+                  - map
+              source:
+                type: string
+              variable:
+                type: string
+              mappings:
+                type: object
+                description: "Output value for each input value: any JSON value (text, number, boolean, object or array). Keys are the input value as text (1 and \"1\" are the same key); a value without a key is kept as it is, and a key whose value is null removes it"
+                minProperties: 1
+                additionalProperties: true
+            required:
+              - operation
+              - source
+              - variable
+              - mappings
     JoinInput:
       type: object
       description: Si se indica container, se recoge label de cada fila, se omiten las filas que no lo contengan y se aplanan los valores que sean arrays
@@ -631,6 +786,188 @@ components:
       oneOf:
         - $ref: "#/components/schemas/FileExtractor"
         - $ref: "#/components/schemas/CraftsExtractor"
+        - $ref: "#/components/schemas/RestExtractor"
+    RestRequest:
+      type: object
+      additionalProperties: false
+      description: >-
+        Request to a "rest" endpoint. {{name}} (a parameter of the template, or a named group or an input
+        of the extractor) can go in "path", in the values of "query" and "body.form", and in the strings of
+        "body.json"; {{#name}}...{{/name}} and {{^name}}...{{/name}} as in the templates. A value that is a
+        whole field goes as it is, encoded (a list joined with "separator"; in "body.json", its JSON
+        value); one inside a text only admits numbers, booleans and strings of letters, digits, spaces and
+        "_:.-" (so that it cannot change a query language such as that of Overpass). A field whose value
+        is a parameter without value is left out
+      properties:
+        method:
+          type: string
+          enum:
+            - GET
+            - POST
+        path:
+          type: string
+          description: Appended to the baseURL of the endpoint; each value is encoded as a part of the path
+        query:
+          type: object
+          additionalProperties:
+            type: string
+        body:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          maxProperties: 1
+          properties:
+            form:
+              type: object
+              description: Body application/x-www-form-urlencoded
+              additionalProperties:
+                type: string
+            json:
+              description: Body application/json
+        separator:
+          type: string
+          minLength: 1
+          maxLength: 3
+          description: Between the values of a list (default ",")
+    RestExtractor:
+      type: object
+      additionalProperties: false
+      description: >-
+        Labels from a "rest" endpoint (fase 4): one request per resource, or per batch of resources with
+        "batch", and an SQL template over the table "response" (column "json", the JSON answer) whose
+        columns go to the labels as in a file extractor. A 404 answer means no data
+      properties:
+        match:
+          type: object
+          additionalProperties: false
+          description: Resources whose IRI matches (all of them, without "match")
+          properties:
+            iriRegex:
+              type: string
+            groups:
+              type: object
+              additionalProperties:
+                type: string
+                enum:
+                  - string
+                  - integer
+                  - number
+          required:
+            - iriRegex
+        inputs:
+          type: array
+          description: >-
+            Values of the request: from the named groups with a Mustache template ("template"), or from a
+            label of this element ("label", all its values; a list if there are several). Extractors with
+            inputs from labels run after the other sources of the element
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              name:
+                type: string
+                pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+              template:
+                type: string
+              label:
+                type: string
+              type:
+                type: string
+                enum:
+                  - string
+                  - integer
+                  - number
+            required:
+              - name
+        source:
+          type: object
+          additionalProperties: false
+          properties:
+            endpoint:
+              type: string
+          required:
+            - endpoint
+        request:
+          $ref: "#/components/schemas/RestRequest"
+        template:
+          type: string
+          description: SQL (one SELECT statement) over the table "response"; {{name}} are bound values
+        batch:
+          type: object
+          additionalProperties: false
+          description: >-
+            One request for up to "size" resources: each value of the request is the list of the values of
+            the batch, and the column "key" of each row says whose it is (the IRI or, with "input", the value
+            of that named group or input)
+          properties:
+            size:
+              type: integer
+              minimum: 1
+              maximum: 500
+            key:
+              type: string
+            input:
+              type: string
+          required:
+            - size
+            - key
+        labels:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          uniqueItems: true
+        container:
+          type: string
+        output:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              column:
+                type: string
+              label:
+                type: string
+              datatype:
+                type: string
+                enum:
+                  - xsd:string
+                  - xsd:date
+                  - xsd:dateTime
+                  - xsd:integer
+                  - xsd:decimal
+                  - xsd:boolean
+                  - iri
+                  - wkt
+                  - json
+            required:
+              - column
+              - label
+        transforms:
+          $ref: "#/components/schemas/TransformsFull"
+        targets:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              label:
+                type: string
+              targetId:
+                type: string
+              embed:
+                type: boolean
+            required:
+              - label
+              - targetId
+      required:
+        - source
+        - request
+        - template
+        - labels
+        - output
     CraftsExtractor:
       type: object
       additionalProperties: false
@@ -816,6 +1153,7 @@ components:
                   - xsd:boolean
                   - iri
                   - wkt
+                  - json
             required:
               - column
               - label
@@ -844,7 +1182,7 @@ components:
     QueryTemplate:
       type: object
       additionalProperties: false
-      description: SPARQL template for a sparql endpoint, or SQL template (one SELECT statement) for a files endpoint. In both, {{name}} is the whole value of a parameter according to its type (SPARQL <iri>, "string" or number; SQL bound parameter) and {{#name}}...{{/name}} or {{^name}}...{{/name}} include a part only if the parameter has (or has not) a value. With "calls" instead of "endpoint" and "template", the query calls query templates of other APIs ("crafts" endpoints) and joins their rows, each with a "source" variable (the endpoint)
+      description: SPARQL template for a sparql endpoint, or SQL template (one SELECT statement) for a files endpoint, or "request" and an SQL template over the table "response" (the JSON answer, column "json") for a rest endpoint. In all of them, {{name}} is the whole value of a parameter according to its type (SPARQL <iri>, "string" or number; SQL bound parameter) and {{#name}}...{{/name}} or {{^name}}...{{/name}} include a part only if the parameter has (or has not) a value. With "calls" instead of "endpoint" and "template", the query calls query templates of other APIs ("crafts" endpoints) and joins their rows, each with a "source" variable (the endpoint)
       oneOf:
         - required:
             - endpoint
@@ -887,6 +1225,8 @@ components:
                   - number
                   - integer
                   - boolean
+                  - json
+                description: 'With json, the value is a literal with datatype rdf:JSON whose value is the JSON text (a JSON column, or a list or struct of the file)'
             required:
               - label
         parameters:
@@ -914,9 +1254,19 @@ components:
                     - type: string
                     - type: number
                     - type: boolean
+              when:
+                description: 'Parameter (or parameters: any of them) of this template that must have a value for the call to be made; false (or "false") counts as no value. Without "when", the call is always made'
+                oneOf:
+                  - type: string
+                  - type: array
+                    minItems: 1
+                    items:
+                      type: string
             required:
               - endpoint
               - query
+        request:
+          $ref: "#/components/schemas/RestRequest"
         notest:
           type: boolean
       required:

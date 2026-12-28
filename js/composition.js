@@ -22,6 +22,7 @@ const DEFAULT_RESOURCE_PAGE = 100;
 const DEFAULT_REMOTE_PAGE = 50; // IRIs por petición a una API remota (la URL lleva todas)
 const DEFAULT_REMOTE_CONCURRENCY = 4;
 const telemetry = require('./telemetry');
+const { performance } = require('node:perf_hooks');
 const { DEPTH_HEADER } = telemetry;
 const USER_AGENT = `CRAFTS/${version} (https://crafts.gsic.uva.es/; crafts@gsic.uva.es)`;
 
@@ -109,12 +110,13 @@ function remoteUrl(endpoint, path, params) {
 async function remoteGet(endpoint, url, qinfo) {
 	const detail = { endpoint: endpoint.id, url: logUrl(url) };
 	const log = telemetry.log(qinfo);
+	const start = performance.now();
 	try {
 		const body = await sendRemote(endpoint, url, qinfo, detail);
-		log.debug({ event: 'remote', ...detail });
+		log.debug({ event: 'remote', ...detail, ms: Math.round(performance.now() - start) });
 		return body;
 	} catch (err) {
-		log.warn({ event: 'remote', ...detail, error: err.message });
+		log.warn({ event: 'remote', ...detail, error: err.message, ms: Math.round(performance.now() - start) });
 		throw err;
 	}
 }
@@ -287,10 +289,27 @@ function callArguments(call, values) {
 	return args;
 }
 
+// una llamada con "when" sólo se hace si alguno de sus parámetros tiene valor (false no cuenta)
+function hasValue(value) {
+	if (value === undefined || value === null || value === false || value === "")
+		return false;
+	if (typeof value === "string" && value.toLowerCase() === "false")
+		return false;
+	return !(Array.isArray(value) && value.length === 0);
+}
+function callApplies(call, values) {
+	if (call.when == null)
+		return true;
+	const params = Array.isArray(call.when) ? call.when : [call.when];
+	return params.some(param => hasValue(values[param]));
+}
+
 // plantilla con "calls": une las filas de las llamadas, cada una con la variable "source"
 // (remoteCall, si se da, guarda en caché las llamadas a APIs de otros servidores)
 async function answerCalls(api, qtemp, values, qinfo, remoteCall = null) {
-	const answers = await Promise.all(qtemp.calls.map(call => {
+	// dic-26: "when" deja fuera las llamadas cuyo parámetro (o todos sus parámetros) no tiene valor
+	const calls = qtemp.calls.filter(call => callApplies(call, values));
+	const answers = await Promise.all(calls.map(call => {
 		const args = callArguments(call, values);
 		const run = () => runQuery(api, call.endpoint, call.query, args, qinfo);
 		return remoteCall != null && api.endpointsById[call.endpoint]?.baseURL != null
@@ -301,12 +320,12 @@ async function answerCalls(api, qtemp, values, qinfo, remoteCall = null) {
 	const bindings = [];
 	answers.forEach((data, k) => {
 		for (const binding of data?.results?.bindings ?? [])
-			bindings.push({ ...binding, source: { type: 'literal', value: qtemp.calls[k].endpoint } });
+			bindings.push({ ...binding, source: { type: 'literal', value: calls[k].endpoint } });
 	});
 	return {
 		head: { link: [], vars: vars.includes('source') ? vars : [...vars, 'source'] },
 		results: { distinct: false, ordered: false, bindings },
-		query: qtemp.calls.map((call, k) => `${call.endpoint}: ${answers[k]?.query ?? call.query}`).join('\n')
+		query: calls.map((call, k) => `${call.endpoint}: ${answers[k]?.query ?? call.query}`).join('\n')
 	};
 }
 

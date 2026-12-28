@@ -1,5 +1,6 @@
 const logger = require('./logger'); // para el logging
 const telemetry = require('./telemetry');
+const { performance } = require('node:perf_hooks');
 const queryTemplate = require('./queryTemplate');
 const path = require("node:path");
 const fs = require("node:fs/promises");
@@ -18,13 +19,19 @@ const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 // GESTIÓN DE RUTAS
 const DUCKDB_ROOT_DIRECTORY = path.resolve("duckdb");
-// dic-26: única carpeta del sistema de ficheros a la que DuckDB puede acceder (subidas y descargas)
+// dic-26: carpeta de intercambio de DuckDB (subidas y descargas)
 // se resuelve con realpath porque DuckDB compara rutas reales (p.ej. /var -> /private/var en macOS)
+// dic-26 (D1): cada almacenamiento tiene su subcarpeta y su instancia sólo puede acceder a ella;
+// antes todas compartían la misma, y una plantilla SQL podía listar (glob) y leer las subidas y las
+// descargas en curso de otras APIs
 const SANDBOX_DIRECTORY = (() => {
 	const dir = path.join(os.tmpdir(), "crafts-duckdb");
 	fsSync.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	return fsSync.realpathSync(dir);
 })();
+function sandboxOf(storageKey) {
+	return path.join(SANDBOX_DIRECTORY, crypto.createHash("sha256").update(storageKey).digest("hex").slice(0, 32));
+}
 const SAFE_PATH_COMPONENT_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 function validatePathComponent(value, name) {
     if (typeof value !== "string" || !SAFE_PATH_COMPONENT_PATTERN.test(value))
@@ -137,7 +144,7 @@ async function initializeEndpoint(apiId, endpoint, limits, options = {}) {
 		await unregisterEndpoint(apiId, endpoint);
 	let storage = storages.get(storageInfo.key);
 	if (storage == null) {
-		storage = { ...storageInfo, limits: null, endpoints: new Set() };
+		storage = { ...storageInfo, sandbox: sandboxOf(storageInfo.key), limits: null, endpoints: new Set() };
 		storages.set(storageInfo.key, storage);
 	}
 	storage.limits = { ...DEFAULT_LIMITS, ...(limits ?? {}) };
@@ -199,13 +206,14 @@ async function withEndpoint(apiId, endpoint, operation) {
 }
 
 async function createEndpointContext(storage) {
-	const { databasePath, limits } = storage;
+	const { databasePath, limits, sandbox } = storage;
 	// creo los directorios
 	await fs.mkdir(path.dirname(databasePath), { recursive: true });
+	await fs.mkdir(sandbox, { recursive: true, mode: 0o700 });
 	// creo la BD y la configuro
 	const instance = await DuckDBInstance.create(databasePath);
 	try {
-		await configureInstance(instance, databasePath, limits);
+		await configureInstance(instance, databasePath, limits, sandbox);
 		await initializeDatabase(instance);
 	} catch (error) {
 		instance.closeSync?.();
@@ -216,6 +224,7 @@ async function createEndpointContext(storage) {
 	return {
 		storageKey: storage.key,
 		databasePath,
+		sandbox,
 		instance,
 		limits,
 		closing: false,
@@ -249,7 +258,7 @@ async function closeContext(storageKey, context) {
 // las plantillas SQL las escribe quien publica la API, así que DuckDB no puede leer ni escribir
 // fuera de su base de datos y de la carpeta de intercambio, ni salir a la red, ni cargar extensiones;
 // al final se bloquea la configuración para que una consulta no pueda deshacerlo
-async function configureInstance(instance, databasePath, limits) {
+async function configureInstance(instance, databasePath, limits, sandbox) {
 	const connection = await instance.connect();
 	const settings = [
 		"SET GLOBAL TimeZone = 'UTC'",
@@ -263,7 +272,7 @@ async function configureInstance(instance, databasePath, limits) {
 	if (limits.duckdbThreads != null)
 		settings.push(`SET threads = ${Number(limits.duckdbThreads)}`);
 	settings.push(
-		`SET allowed_directories = [${quoteStringLiteral(SANDBOX_DIRECTORY + path.sep)}]`,
+		`SET allowed_directories = [${quoteStringLiteral(sandbox + path.sep)}]`,
 		"SET enable_external_access = false",
 		"SET lock_configuration = true"
 	);
@@ -340,6 +349,7 @@ async function unregisterEndpoint(apiId, endpoint) {
 	storages.delete(storage.key);
 	await closeStorage(storage.key);
 	await removeDatabaseFiles(storage.databasePath);
+	await fs.rm(storage.sandbox, { recursive: true, force: true });
 	logger.info(`DuckDB storage "${storage.key}" removed`, { event: 'storage' });
 	return true;
 }
@@ -506,7 +516,7 @@ async function checkDeclaration(connection, table, declaration) {
 async function putFile(apiId, endpoint, alias, representation, mediaType, declaration = null) {
 	validateAlias(alias);
 	// dic-26 (fase 1): la representación puede ser un Buffer o un fichero ya recibido en disco
-	// ({ path, size }, creado con createUploadTarget dentro del directorio aislado)
+	// ({ path, size }, creado con createUploadTarget en la carpeta de intercambio del endpoint)
 	const isUpload = representation != null && typeof representation.path === 'string';
 	if (!Buffer.isBuffer(representation) && !isUpload)
 		throw new TypeError("File representation must be a Buffer or an uploaded file");
@@ -530,9 +540,12 @@ async function putFile(apiId, endpoint, alias, representation, mediaType, declar
 }
 
 // dic-26 (fase 1): destino de una subida dentro del directorio aislado (DuckDB sólo puede leer ahí)
-async function createUploadTarget(mediaType) {
+// dic-26 (D1): en la carpeta de intercambio del almacenamiento del endpoint, la única que ve su instancia
+async function createUploadTarget(apiId, endpoint, mediaType) {
 	const format = getFormatByMediaType(mediaType);
-	const directory = await fs.mkdtemp(path.join(SANDBOX_DIRECTORY, "upload-"));
+	const { sandbox } = storageOf(apiId, endpoint);
+	await fs.mkdir(sandbox, { recursive: true, mode: 0o700 });
+	const directory = await fs.mkdtemp(path.join(sandbox, "upload-"));
 	return {
 		path: path.join(directory, `upload.${format.extension}`),
 		cleanup: () => fs.rm(directory, { recursive: true, force: true })
@@ -564,7 +577,7 @@ async function putTabularFile(context, alias, representation,
 	try {
 		let temporaryPath;
 		if (Buffer.isBuffer(representation)) {
-			temporaryDirectory = await fs.mkdtemp(path.join(SANDBOX_DIRECTORY, "upload-"));
+			temporaryDirectory = await fs.mkdtemp(path.join(context.sandbox, "upload-"));
 			temporaryPath = path.join(temporaryDirectory, `upload.${extension}`);
 			await fs.writeFile(temporaryPath, representation);
 		}
@@ -816,7 +829,7 @@ async function exportFile(context, alias, outputFormatName) {
             ? getFormatByMediaType(metadata.mediaType)
             : getFormatByName(outputFormatName);
 
-        exportDirectory = await fs.mkdtemp(path.join(SANDBOX_DIRECTORY, "export-"));
+        exportDirectory = await fs.mkdtemp(path.join(context.sandbox, "export-"));
         const fileName = `${alias}.${format.extension}`;
         const filePath = path.join(exportDirectory, `export.${format.extension}`);
         await exportTable(
@@ -971,12 +984,21 @@ async function executeQuery(apiId, endpoint, sql, options = {}) {
 	const run = () => withEndpoint(apiId, endpoint, context => runQuery(context, sql, options));
 	if (options.qinfo == null)
 		return run();
-	telemetry.log(options.qinfo).debug({ event: 'files', endpoint, query: sql });
-	return telemetry.measure(options.qinfo, 'files', { endpoint, query: sql }, run);
+	const start = performance.now();
+	const rows = await telemetry.measure(options.qinfo, 'files', { endpoint, query: sql }, run);
+	telemetry.log(options.qinfo).debug({ event: 'files', endpoint, query: sql, rows: rows.length, ms: Math.round(performance.now() - start) });
+	return rows;
 }
 async function runQuery(context, sql, { params, alias } = {}) {
-	const { queryTimeoutMs, maxQueryRows } = context.limits;
 	const connection = await context.instance.connect();
+	try {
+		return await selectRows(connection, sql, params, context.limits, alias);
+	} finally {
+		connection.closeSync();
+	}
+}
+// una sentencia SELECT con parámetros enlazados, tiempo máximo y máximo de filas
+async function selectRows(connection, sql, params, { queryTimeoutMs, maxQueryRows }, alias) {
 	let timer;
 	let prepared;
 	try {
@@ -987,7 +1009,7 @@ async function runQuery(context, sql, { params, alias } = {}) {
 			throw translateQueryError(error, alias);
 		}
 		if (prepared.statementType !== StatementType.SELECT)
-			throw new FileQueryError(400, "INVALID_QUERY", "Only SELECT queries are allowed on files endpoints");
+			throw new FileQueryError(400, "INVALID_QUERY", "Only SELECT queries are allowed");
 		// dic-26 (fase 2): parámetros enlazados, por posición (lista) o por nombre ($nombre);
 		// los que no vienen en la petición van como NULL
 		if (params != null) {
@@ -1015,6 +1037,54 @@ async function runQuery(context, sql, { params, alias } = {}) {
 	} finally {
 		clearTimeout(timer);
 		prepared?.destroySync?.();
+	}
+}
+
+// dic-26 (fase 4): SQL sobre la respuesta JSON de un endpoint REST: tabla temporal "response" con una
+// fila y una columna "json" (tipo JSON), en una instancia en memoria aparte, sin acceso a ficheros ni
+// a la red, con los límites de un usuario; la tabla es de la conexión, así que no se ve desde otras
+const JSON_LIMITS = () => ({
+	queryTimeoutMs: config.defaultQuotas.queryTimeoutMs,
+	maxQueryRows: config.defaultQuotas.maxQueryRows
+});
+let jsonInstancePromise = null;
+function jsonInstance() {
+	jsonInstancePromise ??= (async () => {
+		const instance = await DuckDBInstance.create(":memory:");
+		const connection = await instance.connect();
+		const settings = [
+			"SET GLOBAL TimeZone = 'UTC'",
+			"SET autoinstall_known_extensions = false",
+			"SET autoload_known_extensions = false",
+			"SET allow_community_extensions = false",
+			`SET memory_limit = '${Number(config.defaultQuotas.duckdbMemoryMB)}MB'`,
+			`SET threads = ${Number(config.defaultQuotas.duckdbThreads)}`,
+			"SET enable_external_access = false",
+			"SET lock_configuration = true"
+		];
+		try {
+			for (const statement of settings)
+				await connection.run(statement);
+		} finally {
+			connection.closeSync();
+		}
+		return instance;
+	})();
+	return jsonInstancePromise;
+}
+async function queryJson(jsonText, sql, params) {
+	const instance = await jsonInstance();
+	const connection = await instance.connect();
+	try {
+		const load = await connection.prepare("CREATE TEMP TABLE response AS SELECT CAST($json AS JSON) AS json");
+		try {
+			load.bind({ json: jsonText });
+			await load.run();
+		} finally {
+			load.destroySync?.();
+		}
+		return await selectRows(connection, sql, params, JSON_LIMITS());
+	} finally {
 		connection.closeSync();
 	}
 }
@@ -1102,6 +1172,10 @@ async function queryFile(qtemp, aux, qinfo) {
 	// ejecuto la consulta
 	const rows = await executeQuery(qinfo.apiId, qtemp.endpoint, query, { params, qinfo });
 
+	return toBindings(qtemp, rows, query);
+}
+// filas como resultados SPARQL JSON, con las variables tipadas de la plantilla
+function toBindings(qtemp, rows, query) {
 	// si no hay variables, simplemente devuelvo las filas
 	if (!qtemp.variables)
 		return rows;
@@ -1157,9 +1231,27 @@ function formatBinding(value, type) {
 			return formatNumber(value);
 		case "boolean":
 			return formatBoolean(value);
+		case "json":
+			return formatJson(value);
 		default:
 			return null;
 	}
+}
+// dic-26: literal rdf:JSON con el texto JSON; de una columna JSON (texto que DuckDB ya ha
+// validado), de un texto que sea JSON válido, o de una lista o estructura del fichero
+const RDF_JSON = "http://www.w3.org/1999/02/22-rdf-syntax-ns#JSON";
+function formatJson(value) {
+	let text;
+	if (typeof value === "string") {
+		try {
+			JSON.parse(value);
+			text = value;
+		} catch {
+			return null;
+		}
+	} else
+		text = JSON.stringify(value, (key, v) => typeof v === "bigint" ? Number(v) : v);
+	return text === undefined ? null : { type: "literal", datatype: RDF_JSON, value: text };
 }
 function formatInteger(value) {
 	try {
@@ -1254,6 +1346,8 @@ module.exports = {
 	getFile,
 	deleteFile,
 	queryFile,
+	queryJson,
+	toBindings,
 	checkSql,
 	executeQuery,
 	validateAlias,

@@ -20,7 +20,8 @@ const COLUMN_SCHEMAS = {
 	'xsd:decimal': { type: 'number' },
 	'xsd:boolean': { type: 'boolean' },
 	iri: { type: 'string', description: 'IRI' },
-	wkt: { type: 'string', description: 'WKT geometry' }
+	wkt: { type: 'string', description: 'WKT geometry' },
+	json: { description: 'JSON value (object, array, text, number or boolean)' }
 };
 
 const ERROR = { $ref: '#/components/responses/Error' };

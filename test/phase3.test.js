@@ -1,6 +1,6 @@
 // Pruebas de la fase 3: composición de APIs del mismo servidor (endpoints "crafts"):
 // elementos delegados, extractores sobre otra API, plantillas con "calls", caché en cascada y
-// comprobaciones al publicar (APIs inexistentes, ciclos, etiquetas repetidas…)
+// comprobaciones al publicar (APIs inexistentes, ciclos, etiquetas repetidas entre fuentes…)
 const { describe, test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startMockSparql, startCrafts, request, qs, USERS } = require('./helpers');
@@ -51,7 +51,14 @@ const composedApi = () => ({ schemaVersion: 3, apiId: 'comp', versionCode: 1,
 	queryTemplates: [{ id: 'todas', description: 'Parcelas de las dos APIs (IRIs con el patrón `^http://ex\\.org/p[12]/[a-z0-9]+$`)',
 		calls: [{ endpoint: 'b', query: 'grandes', args: { min: '{{min}}' } }, { endpoint: 'b2', query: 'grandes', args: { min: '{{min}}' } }],
 		variables: [{ label: 'plot', type: 'iri' }, { label: 'area', type: 'number' }, { label: 'source', type: 'string' }],
-		parameters: [{ label: 'min', type: 'number', optional: true }] }]
+		parameters: [{ label: 'min', type: 'number', optional: true }] },
+	// dic-26: llamadas condicionales
+	{ id: 'elegidas', calls: [
+		{ endpoint: 'b', query: 'grandes', args: { min: '{{min}}' }, when: 'uno' },
+		{ endpoint: 'b2', query: 'grandes', args: { min: '{{min}}' }, when: ['dos', 'todas'] }],
+		variables: [{ label: 'plot', type: 'iri' }, { label: 'source', type: 'string' }],
+		parameters: [{ label: 'min', type: 'number', optional: true }, { label: 'uno', type: 'boolean', optional: true },
+			{ label: 'dos', type: 'boolean', optional: true }, { label: 'todas', type: 'string', optional: true }] }]
 });
 
 // especificación que swagger-ui-init.js da a Swagger UI: se ejecuta el fichero con un SwaggerUIBundle
@@ -63,6 +70,15 @@ function swaggerUiSpec(js) {
 	require('node:vm').runInNewContext(js, context);
 	context.window.onload();
 	return JSON.parse(JSON.stringify(received?.spec));
+}
+// opciones de Swagger UI en swagger-ui-init.js (sin la especificación)
+function swaggerUiOptions(js) {
+	let received = null;
+	const bundle = Object.assign(options => { received = options; return {}; }, { presets: { apis: {} }, plugins: { DownloadUrl: {} } });
+	const context = { window: { location: { search: '', origin: 'http://localhost' } }, SwaggerUIBundle: bundle, SwaggerUIStandalonePreset: {} };
+	require('node:vm').runInNewContext(js, context);
+	context.window.onload();
+	return received;
 }
 
 describe('composición de APIs del mismo servidor', () => {
@@ -104,6 +120,26 @@ describe('composición de APIs del mismo servidor', () => {
 		// sin "min", la otra plantilla usa su valor por defecto
 		const all = await get('/apis/comp/query?id=todas');
 		assert.equal(all.data.results.bindings.length, 5);
+	});
+
+	test('"when": una llamada sólo se hace si alguno de sus parámetros tiene valor (false no cuenta)', async () => {
+		const sources = async params => {
+			const r = await get('/apis/comp/query?' + qs({ id: 'elegidas', min: 5, ...params }));
+			assert.equal(r.status, 200, JSON.stringify(r.data));
+			return [...new Set(r.data.results.bindings.map(b => b.source.value))].sort();
+		};
+		assert.deepEqual(await sources({}), []);
+		assert.deepEqual(await sources({ uno: true }), ['b']);
+		assert.deepEqual(await sources({ uno: false, dos: true }), ['b2']);
+		assert.deepEqual(await sources({ uno: true, todas: 'si' }), ['b', 'b2']);
+		const r = await get('/apis/comp/query?' + qs({ id: 'elegidas', dos: true }));
+		assert.doesNotMatch(r.data.query, /^b: /m, 'la llamada que no se hace no sale en "query"');
+		// al publicar, "when" sólo puede nombrar parámetros de la plantilla
+		const conf = composedApi();
+		conf.queryTemplates[1].calls[0].when = 'tres';
+		const bad = await put('/apis/comp', conf);
+		assert.equal(bad.status, 400);
+		assert.match(bad.data.message, /"tres" is not a parameter of the template/);
 	});
 
 	test('al cambiar los datos de una API se limpia la caché de las que la usan', async () => {
@@ -160,6 +196,9 @@ describe('composición de APIs del mismo servidor', () => {
 		assert.equal(crafts.status, 200);
 		assert.match(String(crafts.data), /\/apis\/\{apiId\}\/docs\//);
 		assert.doesNotMatch(String(crafts.data), /\/query\/todas/);
+		// dic-26: sin resaltado de sintaxis (con respuestas grandes bloqueaba el navegador), en las dos
+		assert.equal(swaggerUiOptions(String(init.data)).syntaxHighlight, false);
+		assert.equal(swaggerUiOptions(String(crafts.data)).syntaxHighlight, false);
 	});
 
 	test('no se borra una API que usan otras', async () => {
@@ -195,6 +234,33 @@ describe('composición de APIs del mismo servidor', () => {
 		// dos niveles de delegación funcionan
 		const x = await get('/apis/otra/resource?' + qs({ id: 'X', iri: 'http://ex.org/p1/b' }));
 		assert.deepEqual(x.data, { iri: 'http://ex.org/p1/b', area: 10, prov: 47 });
+	});
+
+	// dic-26: una etiqueta puede repetirse dentro de una misma fuente (los extractores de un elemento
+	// remoto para IRIs distintas); sólo se rechaza si la dan dos fuentes distintas
+	test('se admiten etiquetas repetidas dentro de un elemento remoto, no entre fuentes distintas', async () => {
+		const doble = filesApi('doble', 'p1');
+		const ext = doble.model[0].extractors[0];
+		doble.model[0].extractors.push({ ...structuredClone(ext), match: { iriRegex: '^http://ex\\.org/q1/(?<id>[a-z0-9]+)$' } });
+		assert.equal((await put('/apis/doble', doble)).status, 201);
+		assert.equal((await upload('doble', 'parcelas', 'id,area,prov\na,2.5,47\nb,10,47\n')).status, 201);
+		const usa = { schemaVersion: 3, apiId: 'usadoble', versionCode: 1,
+			endpoints: [{ id: 'd', type: 'crafts', api: 'doble' }, { id: 'b2', type: 'crafts', api: 'base2' }],
+			model: [{ id: 'Copia', source: { endpoint: 'd', element: 'Plot' } }], queryTemplates: [] };
+		const r = await put('/apis/usadoble', usa);
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+		const res = await get('/apis/usadoble/resources?' + qs([['id', 'Copia'], ['iris', 'http://ex.org/p1/a'], ['iris', 'http://ex.org/q1/b']]));
+		assert.deepEqual(res.data, [{ iri: 'http://ex.org/p1/a', area: 2.5, prov: 47 }, { iri: 'http://ex.org/q1/b', area: 10, prov: 47 }]);
+		// la misma etiqueta del elemento delegado y de un extractor sobre otra API sí choca
+		usa.model[0].extractors = [{ match: { iriRegex: '^http://ex\\.org/p1/(?<id>[a-z0-9]+)$' },
+			source: { endpoint: 'b2', element: 'Plot', iri: 'http://ex.org/p2/{{id}}' }, output: [{ label: 'area' }] }];
+		const mal = await put('/apis/usadoble', usa);
+		assert.equal(mal.status, 400, JSON.stringify(mal.data));
+		assert.match(mal.data.message, /Duplicate label "area".*rename it with "as"/);
+		usa.model[0].extractors[0].output[0].as = 'areaAnterior';
+		assert.equal((await put('/apis/usadoble', usa)).status, 200);
+		await request(server, 'DELETE', '/apis/usadoble', { auth: ROOT });
+		await request(server, 'DELETE', '/apis/doble', { auth: ROOT });
 	});
 });
 
@@ -373,5 +439,46 @@ describe('targets en elementos delegados', () => {
 		await bad(c => { c.model[0].targets[0].targetId = 'Region'; }, /"Region" does not exist in the model/);
 		await bad(c => { c.model[0].targets.push({ label: 'province', targetId: 'Especie' }); }, /"province" is repeated/);
 		await bad(c => { c.model[0].targets[0].targetId = 'Parcela'; }, /Cycle in the model/);
+	});
+});
+
+// dic-26: la misma etiqueta como valor en un extractor y como container en otro (con iriRegex disjuntas), como
+// species en las teselas y las teselas agregadas del MCA: cada recurso con lo suyo
+describe('una etiqueta que es un valor en un extractor y un container en otro', () => {
+	const conf = () => ({ schemaVersion: 3, apiId: 'tmix', versionCode: 1,
+		endpoints: [{ id: 'f', type: 'files', files: [
+			{ alias: 'te', format: 'csv', columns: { id: 'VARCHAR', sp: 'VARCHAR' } },
+			{ alias: 'ag', format: 'csv', columns: { id: 'VARCHAR', sp: 'VARCHAR', pct: 'DOUBLE' } }] }],
+		model: [{ id: 'Patch', notest: true, extractors: [
+			{ match: { iriRegex: '^http://ex\\.org/t/(?<id>\\d+)$' },
+				source: { endpoint: 'f', file: 'te', join: [{ input: 'id', column: 'id' }] },
+				labels: ['species'], output: [{ column: 'sp', label: 'species', datatype: 'iri' }] },
+			{ match: { iriRegex: '^http://ex\\.org/a/(?<id>\\d+)$' },
+				source: { endpoint: 'f', file: 'ag', join: [{ input: 'id', column: 'id' }] }, container: 'species',
+				labels: ['species', 'percentage'], output: [{ column: 'sp', label: 'species', datatype: 'iri' }, { column: 'pct', label: 'percentage', datatype: 'xsd:decimal' }] }] }],
+		queryTemplates: [] });
+	const S = 'http://ex.org/sp/';
+
+	before(async () => {
+		const r = await put('/apis/tmix', conf());
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+		assert.equal((await upload('tmix', 'te', `id,sp\n1,${S}21\n1,${S}45\n2,${S}26\n`)).status, 201);
+		assert.equal((await upload('tmix', 'ag', `id,sp,pct\n1,${S}21,60\n1,${S}45,40\n`)).status, 201);
+	});
+
+	test('las teselas dan IRIs y las agregadas filas, juntas o por separado', async () => {
+		const iris = ['http://ex.org/t/1', 'http://ex.org/t/2', 'http://ex.org/a/1'];
+		const esperado = [
+			{ iri: 'http://ex.org/t/1', species: [`${S}21`, `${S}45`] },
+			{ iri: 'http://ex.org/t/2', species: `${S}26` },
+			{ iri: 'http://ex.org/a/1', species: [{ species: `${S}21`, percentage: 60 }, { species: `${S}45`, percentage: 40 }] }];
+		const r = await get('/apis/tmix/resources?' + qs([['id', 'Patch'], ...iris.map(i => ['iris', i])]));
+		assert.equal(r.status, 200, JSON.stringify(r.data));
+		assert.deepEqual(r.data, esperado);
+		// una a una y desde la caché
+		for (const [k, iri] of iris.entries()) {
+			const u = await get('/apis/tmix/resource?' + qs({ id: 'Patch', iri }));
+			assert.deepEqual(u.data, esperado[k]);
+		}
 	});
 });
