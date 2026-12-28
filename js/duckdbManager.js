@@ -561,9 +561,41 @@ class InvalidFileContentError extends Error {
 // las mutaciones de un endpoint van en cola; quien encola tiene la instancia tomada (withEndpoint),
 // así que no se cierra hasta que termine
 function enqueueMutation(context, operation) {
-	const result = context.mutationPromise.then(operation);
+	// dic-26: tras cualquier cambio en el almacenamiento, los tipos de sus columnas se vuelven a leer
+	const result = context.mutationPromise.then(operation).finally(() => forgetColumnTypes(context.storageKey));
 	context.mutationPromise = result.catch(() => undefined);
 	return result;
+}
+
+// dic-26 (lecturas): tipos de las columnas de la tabla de un fichero, { columna: tipo de DuckDB }, o null si no existe.
+// Los usan los extractores para comparar con la columna tal cual, sin convertirla, cuando su tipo ya es el de la
+// entrada (así DuckDB puede filtrar la tabla antes de unirla). Se guardan por almacenamiento y se olvidan en cada
+// cambio de ese almacenamiento (subidas, borrados, escrituras)
+const columnTypesCache = new Map();
+function forgetColumnTypes(storageKey) {
+	for (const key of columnTypesCache.keys())
+		if (key.startsWith(storageKey + "|"))
+			columnTypesCache.delete(key);
+}
+async function fileColumnTypes(apiId, endpoint, alias) {
+	validateAlias(alias);
+	const key = `${storageKeyOf(apiId, endpoint)}|${alias}`;
+	if (columnTypesCache.has(key))
+		return columnTypesCache.get(key);
+	const types = await withEndpoint(apiId, endpoint, async context => {
+		const connection = await context.instance.connect();
+		try {
+			const reader = await connection.runAndReadAll(`
+				SELECT column_name, data_type FROM duckdb_columns()
+				WHERE schema_name = 'main' AND table_name = $alias`, { alias });
+			const rows = reader.getRowObjectsJS();
+			return rows.length === 0 ? null : Object.fromEntries(rows.map(r => [ r.column_name, String(r.data_type).toUpperCase() ]));
+		} finally {
+			connection.closeSync();
+		}
+	});
+	columnTypesCache.set(key, types);
+	return types;
 }
 async function putTabularFile(context, alias, representation,
 		{ mediaType, extension,	readExpression, declaration }) {
@@ -1801,6 +1833,7 @@ function poolStatus() {
 }
 
 module.exports = {
+	fileColumnTypes,
 	initializeEndpoint,
 	reconfigureEndpoint,
 	removeEndpoint,
