@@ -41,10 +41,15 @@ async function identify(req, api, mel) {
 			return { admin: true, via: 'login' };
 		throw Object.assign(new Error('Forbidden'), { status: 403 });
 	}
-	if (req.token != null) {
-		if (!userStore.validateToken(req.token, apiId, true))
-			throw Object.assign(new Error('Unauthorized. Your token is not valid'), { status: 401 });
+	// dic-26 (revisión): el token de escritura de la API administra; otro token (el de lectura que pone un proxy en
+	// X-Crafts-Token para todas las peticiones) no impide que escriba el usuario de un JWT
+	if (req.token != null && userStore.validateToken(req.token, apiId, true))
 		return { admin: true, via: 'token' };
+	// el de lectura no escribe, pero tampoco estorba: sin JWT, quien escribe es anónimo ("anyone")
+	if (req.token != null && req.jwt == null) {
+		if (userStore.validateToken(req.token, apiId, false))
+			return { anonymous: true };
+		throw Object.assign(new Error('Unauthorized. Your token is not valid'), { status: 401 });
 	}
 	if (req.jwt != null) {
 		const auth = mel.write?.auth;
@@ -56,7 +61,7 @@ async function identify(req, api, mel) {
 		} catch (error) {
 			throw Object.assign(new Error(error.message), { status: error.status ?? 401 });
 		}
-		const subject = jwtVerifier.pseudonym(claims, auth.pseudonymScope ?? apiId);
+		const subject = jwtVerifier.pseudonym(auth.issuer, claims.sub, auth.pseudonymScope ?? apiId);
 		req.subject = subject; // para el registro (como hash corto)
 		return { user: { subject, claims } };
 	}
@@ -185,7 +190,7 @@ function policyProblems(mel, decl, files, issuers, { api = null, sparql = false 
 				problems.push(`the file "${def.file}" of the role "${name}" is not a declared file of ${def.endpoint != null ? `the endpoint "${def.endpoint}"` : 'the endpoint of the element'}`);
 			else
 				for (const col of [ def.subject, def.role ])
-					if (!(col in (roleFile.columns ?? {})))
+					if (!Object.hasOwn(roleFile.columns ?? {}, col))
 						problems.push(`the column "${col}" of the role "${name}" is not in the file "${def.file}"`);
 		}
 	}

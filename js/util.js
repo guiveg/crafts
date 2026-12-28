@@ -247,7 +247,24 @@ function anonId(value) {
 const RAW_MUSTACHE = Object.freeze({ escape: value => String(value) });
 
 
+// dic-26 (revisión): operaciones en orden por clave (p. ej., las escrituras de un mismo recurso: leer, decidir y
+// escribir sin otra escritura en medio); en un proceso
+const locks = new Map();
+async function withLock(key, operation) {
+	const previous = locks.get(key) ?? Promise.resolve();
+	const current = previous.catch(() => undefined).then(operation);
+	const tail = current.catch(() => undefined);
+	locks.set(key, tail);
+	try {
+		return await current;
+	} finally {
+		if (locks.get(key) === tail)
+			locks.delete(key);
+	}
+}
+
 module.exports = {
+	withLock,
 	checkFile,
 	loadFile,
 	saveFile,

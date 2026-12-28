@@ -62,20 +62,7 @@ function embeddedReplaceOps(api, items, objr, ops, objcache) {
 }
 
 // escrituras de un mismo recurso, en orden
-const locks = new Map();
-async function withResourceLock(api, iri, operation) {
-	const key = `${api.config.apiId}|${iri}`;
-	const previous = locks.get(key) ?? Promise.resolve();
-	const current = previous.catch(() => undefined).then(operation);
-	const tail = current.catch(() => undefined);
-	locks.set(key, tail);
-	try {
-		return await current;
-	} finally {
-		if (locks.get(key) === tail)
-			locks.delete(key);
-	}
-}
+const withResourceLock = (api, iri, operation) => util.withLock(`sparql|${api.config.apiId}|${iri}`, operation);
 
 // representación actual del recurso, con los datos de sólo escritura (writeonly)
 async function readCurrent(iri, mel, api, qinfo) {

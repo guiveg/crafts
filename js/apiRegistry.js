@@ -74,6 +74,14 @@ async function loadAll() {
 			logger.error('The initialization of the API "' + apiId + '" has failed: ' + err.message, { event: 'api' });
 		}
 	}
+	// dic-26 (revisión): las APIs que usan otras sin permiso de su dueño (composableBy) fallarán en esas partes
+	for (const apiId of ids()) {
+		const api = get(apiId);
+		for (const ep of api.config.endpoints.filter(e => e.type === 'crafts' && e.api != null)) {
+			if (get(ep.api) != null && !require('./composition').mayCompose(api.owner, get(ep.api)))
+				logger.warn(`The API "${apiId}" uses "${ep.api}", whose owner does not let it (add "${api.owner}" to its composableBy)`, { event: 'api', apiId });
+		}
+	}
 	logger.info('The initialization of the APIs has finished', { event: 'api' });
 }
 

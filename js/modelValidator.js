@@ -85,7 +85,7 @@ async function validateApi(api, qinfo) {
 	// dic-26 (fase 3): APIs usadas por los endpoints "crafts": existen, sin ciclos ni cadenas largas;
 	// de las remotas se lee su configuración para comprobar elementos y plantillas
 	try {
-		composition.checkDependencies(apiconfig);
+		composition.checkDependencies(apiconfig, api.owner);
 	} catch (err) {
 		throw new Error(`Wrong "crafts" endpoints: ${err.message}`);
 	}

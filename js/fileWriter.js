@@ -211,13 +211,13 @@ function declarationProblems(decl) {
 	if (!Array.isArray(decl.primaryKey) || decl.primaryKey.length === 0)
 		problems.push('a writable file needs a "primaryKey"');
 	for (const col of decl.primaryKey ?? [])
-		if (!(col in columns))
+		if (!Object.hasOwn(columns, col))
 			problems.push(`the primary key column "${col}" is not in "columns"`);
 	for (const [col, type] of Object.entries(columns))
 		if (!supportedType(type))
 			problems.push(`the type "${type}" of "${col}" cannot be written`);
 	for (const [col, gen] of Object.entries(decl.generated ?? {})) {
-		if (!(col in columns)) {
+		if (!Object.hasOwn(columns, col)) {
 			problems.push(`the generated column "${col}" is not in "columns"`);
 			continue;
 		}
@@ -226,7 +226,7 @@ function declarationProblems(decl) {
 			if (list || !STRING_TYPES.has(base))
 				problems.push(`the hash column "${col}" must be VARCHAR`);
 			for (const src of gen.hash ?? [])
-				if (!(src in columns) || src === col || typeof decl.generated?.[src] === 'object')
+				if (!Object.hasOwn(columns, src) || src === col || typeof decl.generated?.[src] === 'object')
 					problems.push(`the hash of "${col}" uses "${src}", which is not a column that can be hashed`);
 		}
 		else if (gen === 'uuid' && (list || !(STRING_TYPES.has(base) || base === 'UUID')))
@@ -239,7 +239,7 @@ function declarationProblems(decl) {
 			problems.push(`unknown generated value "${gen}" of "${col}"`);
 	}
 	for (const [col, check] of Object.entries(decl.checks ?? {})) {
-		if (!(col in columns)) {
+		if (!Object.hasOwn(columns, col)) {
 			problems.push(`the checked column "${col}" is not in "columns"`);
 			continue;
 		}
@@ -263,14 +263,15 @@ function prepareRow(decl, input, { mode = 'create', current = null, keyFromIri =
 	const columns = decl.columns;
 	const generated = decl.generated ?? {};
 	for (const col of Object.keys(input)) {
-		if (!(col in columns))
+		if (!Object.hasOwn(columns, col))
 			throw new WriteError(`Unknown column "${col}"`);
-		const gen = generated[col];
+		const gen = Object.hasOwn(generated, col) ? generated[col] : null;
 		// el hash sí se puede mandar (se comprueba más abajo); lo demás que pone el servidor, no
-		if (gen != null && typeof gen !== 'object' && !(keyFromIri != null && col in keyFromIri))
+		if (gen != null && typeof gen !== 'object' && !(keyFromIri != null && Object.hasOwn(keyFromIri, col)))
 			throw new WriteError(`The column "${col}" is set by the server`);
 	}
-	const values = {};
+	// sin prototipo: una clave "__proto__" de la fila no puede dar valores a otras columnas
+	const values = Object.create(null);
 	// base: la fila actual en una actualización parcial
 	if (mode === 'update' && current != null)
 		Object.assign(values, current);

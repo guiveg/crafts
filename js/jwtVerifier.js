@@ -12,8 +12,8 @@
 // Sólo se verifica con node:crypto, sin dependencias. Las APIs citan los emisores por su nombre: una API no puede
 // hacer que CRAFTS pida claves a una URL cualquiera.
 //
-// El seudónimo de un usuario es HMAC-SHA256(clave del servidor, iss + " " + sub + " " + ámbito), en base64url de 22
-// caracteres. La clave se crea al primer arranque en data/pseudonym.key (fuera de git) y no se debe cambiar: con otra,
+// El seudónimo de un usuario es HMAC-SHA256(clave del servidor, emisor + " " + sub + " " + ámbito), en base64url de 22
+// caracteres (el emisor por su nombre en data/config.js). La clave se crea al primer arranque en data/pseudonym.key (fuera de git) y no se debe cambiar: con otra,
 // los seudónimos guardados ya no corresponden a nadie. No se guarda ni el sub, ni el correo, ni el nombre.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -184,9 +184,11 @@ function loadPseudonymKey() {
 		throw new Error(`The pseudonym key in ${file} is too short`);
 	return pseudonymKey;
 }
-function pseudonym(claims, scope) {
+// dic-26 (revisión): con el nombre del emisor en el servidor, no con el "iss" del token: Google firma unos tokens con
+// "https://accounts.google.com" y otros con "accounts.google.com", y el mismo usuario tenía dos seudónimos
+function pseudonym(issuerName, sub, scope) {
 	return crypto.createHmac('sha256', loadPseudonymKey())
-		.update(`${claims.iss} ${claims.sub} ${scope}`)
+		.update(`${issuerName} ${sub} ${scope}`)
 		.digest('base64url')
 		.slice(0, 22);
 }

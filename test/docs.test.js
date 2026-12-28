@@ -4,6 +4,11 @@
 // - "file <nombre> put <ruta>": el bloque siguiente es el fichero, que se sube (y es igual al de al lado)
 // - "get <ruta>": la petición; el siguiente bloque JSON es la respuesta esperada, que se compara entera
 // - "status <código> get <ruta>": la petición debe dar ese código
+// dic-26 (guías): también en las guías (docs/how-to), y además
+// - "write <código> <método> <ruta>": la petición, con el token de escritura de la API y el bloque JSON siguiente como
+//   cuerpo (el bloque que va justo después del marcador, si lo hay), debe dar ese código
+// - "schema": el bloque JSON siguiente es una configuración válida según el esquema (sin publicarla: sus endpoints
+//   SPARQL no existen en las pruebas)
 const { describe, test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,6 +18,9 @@ const { startCrafts, request, USERS } = require('./helpers');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const TUTORIALS = path.join(ROOT_DIR, 'docs', 'tutorials');
+const GUIDES = path.join(ROOT_DIR, 'docs', 'how-to');
+process.env.CRAFTS_CONFIG ??= path.join(ROOT_DIR, 'data', 'config.example.js');
+const { validateConfig } = require('../js/configSchema');
 const ROOT = 'root:changeme';
 
 test('docs/reference/configuration.md está al día con openapi/schemas/api.yaml', () => {
@@ -42,11 +50,12 @@ function steps(markdown) {
 	return result;
 }
 
-const tutorials = fs.existsSync(TUTORIALS) ? fs.readdirSync(TUTORIALS).filter(f => f.endsWith('.md')) : [];
-for (const name of tutorials) {
-	describe(`tutorial ${name}`, () => {
+const pages = folder => fs.existsSync(folder) ? fs.readdirSync(folder).filter(f => f.endsWith('.md'))
+	.filter(f => fs.readFileSync(path.join(folder, f), 'utf8').includes('<!-- docs-test:')).map(f => [ folder, f ]) : [];
+for (const [ folder, name ] of [ ...pages(TUTORIALS), ...pages(GUIDES) ]) {
+	describe(`${path.basename(folder)} ${name}`, () => {
 		// los ficheros se pueden presentar antes que la API: se suben en cuanto está publicada
-		let server, token, published = false;
+		let server, token, writeToken, published = false;
 		const pending = [];
 		const upload = async ({ route, text, type }) => {
 			const r = await request(server, 'PUT', route, { auth: ROOT, body: text, contentType: type });
@@ -58,8 +67,8 @@ for (const name of tutorials) {
 		after(async () => {
 			await server?.cleanup();
 		});
-		const dir = path.join(TUTORIALS, name.replace(/\.md$/, ''));
-		for (const step of steps(fs.readFileSync(path.join(TUTORIALS, name), 'utf8'))) {
+		const dir = path.join(folder, name.replace(/\.md$/, ''));
+		for (const step of steps(fs.readFileSync(path.join(folder, name), 'utf8'))) {
 			const [ kind, ...rest ] = step.words;
 			test(`línea ${step.line}: ${step.words.join(' ')}`, async () => {
 				if (kind === 'api') {
@@ -69,7 +78,7 @@ for (const name of tutorials) {
 						assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), JSON.parse(text), `${file} no coincide con el tutorial`);
 					const r = await request(server, 'PUT', '/apis/' + rest[0], { auth: ROOT, json: JSON.parse(text) });
 					assert.ok([200, 201].includes(r.status), JSON.stringify(r.data));
-					token = (await request(server, 'GET', '/users/root', { auth: ROOT })).data.apis[rest[0]].readToken;
+					({ readToken: token, writeToken } = (await request(server, 'GET', '/users/root', { auth: ROOT })).data.apis[rest[0]]);
 					published = true;
 					for (const file of pending.splice(0))
 						await upload(file);
@@ -97,6 +106,15 @@ for (const name of tutorials) {
 					const r = await request(server, method.toUpperCase(), route, { token });
 					assert.equal(r.status, Number(code), JSON.stringify(r.data));
 				}
+				else if (kind === 'write') {
+					const [ code, method, route ] = rest;
+					// el cuerpo es el bloque que va justo después del marcador (un DELETE no lleva)
+					const body = step.next[0]?.line === step.line ? step.next[0] : null;
+					const r = await request(server, method.toUpperCase(), route, { token: writeToken, ...(body != null ? { json: JSON.parse(body.text) } : {}) });
+					assert.equal(r.status, Number(code), JSON.stringify(r.data));
+				}
+				else if (kind === 'schema')
+					validateConfig(JSON.parse(step.next.find(b => b.lang === 'json').text));
 				else
 					assert.fail(`marcador desconocido: ${kind}`);
 			});

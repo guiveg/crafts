@@ -14,7 +14,16 @@ by doing, how-to guides for a given task, reference to look things up, and expla
 
 ## How-to guides
 
-See the [list of guides](how-to/README.md), in preparation.
+- [Write rows and resources in files](how-to/write-files.md): writable files, rows in transactions and resources
+  created, replaced, updated and deleted through `/resource`.
+- [Write resources in a SPARQL store](how-to/write-sparql.md): update endpoints, what each write does, checking
+  them against your store, and an owner for each resource.
+- [Let the users of an app write with their own identity](how-to/user-writes.md): issuers, tokens of users, rules
+  and roles.
+- [Deploy CRAFTS](how-to/deploy.md): server configuration, reverse proxy and tokens for apps in browsers, service,
+  backups and upgrades.
+
+More guides are planned: see the [list of guides](how-to/README.md).
 
 ## Reference
 
@@ -25,11 +34,17 @@ See the [list of guides](how-to/README.md), in preparation.
 
 ## Explanation
 
-In preparation: architecture (sources, cache and composition), the security model (users, tokens, secrets and
-quotas), and resources written in files.
+- [The security model](explanation/security.md): who can do what, and what keeps a published API from reaching
+  more than it should.
+- [How writes work](explanation/writes.md): what writes in files and SPARQL stores do underneath and what they
+  guarantee.
+
+In preparation: the architecture (sources, cache and composition).
 
 ## About this documentation
 
 The pages are Markdown in `docs/` of the repository. The configuration reference is generated with
 `node scripts/docs-reference.js` from `openapi/schemas/api.yaml`, and the tutorials are run as tests
-(`test/docs.test.js`): a request in a tutorial whose answer changes makes the tests fail.
+(`test/docs.test.js`): a request in a tutorial whose answer changes makes the tests fail. The guides are tested
+the same way: their configurations are published (or checked against the schema, when their SPARQL endpoints do not
+exist in the tests) and their writes are sent.

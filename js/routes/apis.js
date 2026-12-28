@@ -21,8 +21,10 @@ const apiPath = apiId => config.prepath + '/' + config.apisPath + '/' + apiId;
 const apiUrl = apiId => config.scheme + '://' + config.authority + apiPath(apiId);
 
 // LISTADO
+// dic-26 (revisión): root ve todas; cada usuario, las suyas
 router.get('/apis', route('APIs error', (req, res) => {
-	res.json(apiRegistry.ids().map(apiId => ({ apiId, url: apiUrl(apiId) })));
+	const ids = apiRegistry.ids().filter(apiId => req.login === 'root' || userStore.ownerOf(apiId) === req.login);
+	res.json(ids.map(apiId => ({ apiId, url: apiUrl(apiId) })));
 }));
 
 // CONFIGURACIÓN DE UNA API
@@ -124,10 +126,16 @@ router.post('/apis/:apiId/cleanCache', requireApiAdmin, loadApi, route('Clean ca
 router.delete('/apis/:apiId', requireApiAdmin, loadApi, route('API deletion error', async (req, res) => {
 	const apiId = req.params.apiId;
 	// dic-26 (fase 3): no se borra una API que usan otras (endpoints "crafts")
+	// dic-26 (revisión): sólo bloquean las APIs de su mismo dueño; las de otros usuarios no pueden impedir que la borre
+	// (lo que venía de ella deja de llegarles, y queda en el registro)
+	const owner = userStore.ownerOf(apiId);
 	const users = apiRegistry.ids().filter(id => composition.dependenciesOf(apiRegistry.get(id).config).has(apiId));
+	const own = users.filter(id => userStore.ownerOf(id) === owner);
+	if (own.length > 0)
+		throw new HttpError(409, `The API "${apiId}" is used by ${own.map(id => `"${id}"`).join(', ')}; change or delete them first`);
 	if (users.length > 0)
-		throw new HttpError(409, `The API "${apiId}" is used by ${users.map(id => `"${id}"`).join(', ')}; change or delete them first`);
-	await apiRegistry.remove(res.locals.api, userStore.ownerOf(apiId));
+		logger.warn(`API "${apiId}" deleted while other users' APIs use it: ${users.join(', ')}`, { event: 'api', apiId });
+	await apiRegistry.remove(res.locals.api, owner);
 	lastModified.invalidate(apiId);
 	res.json({ status: 200, message: `API "${apiId}" has been deleted` });
 }));

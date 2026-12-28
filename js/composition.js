@@ -43,15 +43,29 @@ function dependenciesOf(apiConfig) {
 	return new Set((apiConfig?.endpoints ?? []).filter(ep => ep.type === 'crafts' && ep.api != null).map(ep => ep.api));
 }
 
-// comprobación al publicar: las APIs existen, ninguna es la propia, no hay ciclos y la cadena más
-// larga no pasa de MAX_DEPTH saltos (con la configuración nueva en lugar de la desplegada)
-function checkDependencies(apiConfig) {
+// dic-26 (revisión): ¿puede una API de "owner" usar la API "target"? Su dueño y root siempre; los demás, si están
+// en su composableBy (o hay "*")
+function mayCompose(owner, target) {
+	if (target == null)
+		return false;
+	if (owner === 'root' || owner === target.owner)
+		return true;
+	const allowed = target.config.composableBy ?? [];
+	return allowed.includes('*') || (owner != null && allowed.includes(owner));
+}
+
+// comprobación al publicar: las APIs existen, ninguna es la propia, su dueño deja usarlas (composableBy), no hay
+// ciclos y la cadena más larga no pasa de MAX_DEPTH saltos (con la configuración nueva en lugar de la desplegada)
+function checkDependencies(apiConfig, owner) {
 	const apiId = apiConfig.apiId.replace(/_testing$/, '');
 	for (const ep of apiConfig.endpoints.filter(e => e.type === 'crafts' && e.api != null)) {
 		if (ep.api === apiId)
 			throw new Error(`endpoint "${ep.id}": an API cannot use itself`);
-		if (registry().get(ep.api) == null)
+		const target = registry().get(ep.api);
+		if (target == null)
 			throw new Error(`endpoint "${ep.id}": the API "${ep.api}" does not exist on this server`);
+		if (!mayCompose(owner, target))
+			throw new Error(`endpoint "${ep.id}": the owner of the API "${ep.api}" does not let your APIs use it (composableBy)`);
 	}
 	const depsOf = id => id === apiId ? dependenciesOf(apiConfig) : dependenciesOf(registry().get(id)?.config);
 	// profundidad máxima desde apiId, detectando ciclos
@@ -196,6 +210,10 @@ function targetOf(api, endpointId) {
 	const target = registry().get(endpoint.api);
 	if (target == null)
 		throw new CompositionError(`The API "${endpoint.api}" used by the endpoint "${endpointId}" is not available`);
+	// dic-26 (revisión): el permiso se comprueba también en cada llamada (su dueño puede retirarlo, o borrarla y otro
+	// publicar una con el mismo nombre)
+	if (!mayCompose(api.owner, target))
+		throw new CompositionError(`The API "${endpoint.api}" used by the endpoint "${endpointId}" does not let this API use it`, 403);
 	return { endpoint, target };
 }
 function nestedInfo(qinfo, target) {
@@ -337,6 +355,7 @@ module.exports = {
 	ARG_SLOT,
 	dependenciesOf,
 	checkDependencies,
+	mayCompose,
 	dependentsOf,
 	fetchResources,
 	runQuery,
