@@ -52,9 +52,10 @@ The configuration of an API, published with `PUT /apis/{apiId}` and validated ag
 | `limit` | integer |  | Rows per page of a query (LIMIT, paged with OFFSET; server default: 10000, between 1000 and 100000) — ≥ 1 |
 | `auth` | [Endpoint auth](#endpoint-auth) |  | Credentials of the endpoint, by reference to a secret |
 | `sparqlUpdate` | object |  | SPARQL Update endpoint for the writes of resources; without it, the resources of this endpoint are read-only |
+| `sparqlUpdate.parameter` | string |  | Form parameter of the updates: "query" (default, as Virtuoso takes them) or "update" (SPARQL 1.1 Protocol). Updates always go by POST — one of `query`, `update` |
 | `sparqlUpdate.sparqlURI` | string, uri |  | URL of the SPARQL Update endpoint |
 | `sparqlUpdate.graphURI` | string, uri |  | Graph where triples are written and deleted |
-| `sparqlUpdate.httpMethod` | string |  | HTTP method of the updates — one of `GET`, `POST` |
+| `sparqlUpdate.httpMethod` | string |  | Ignored since 3.2: updates always go by POST — one of `GET`, `POST` |
 | `sparqlUpdate.auth` | [Endpoint auth](#endpoint-auth) |  | Credentials of the endpoint, by reference to a secret |
 
 #### Endpoint of type `files`

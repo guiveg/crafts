@@ -12,26 +12,6 @@ WHERE {\n\
 		parameters: []
 	},
 	{ 
-		id: "testInsert",
-		description: "Test insert data of an endpoint",
-		template: 
-'INSERT DATA {\n\
-<http://prueba.es/s> <http://prueba.es/p> <http://prueba.es/o>\n\
-}',
-		variables: [],
-		parameters: []
-	},
-	{ 
-		id: "testDelete",
-		description: "Test delete data of an endpoint",
-		template: 
-'DELETE DATA {\n\
-<http://prueba.es/s> <http://prueba.es/p> <http://prueba.es/o>\n\
-}',
-		variables: [],
-		parameters: []
-	},
-	{ 
 		id: "genPredicate",
 		description: "Obtain the predicate for an \"objects\" query by directly applying a prop or type of the model",
 		template: 

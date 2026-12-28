@@ -68,6 +68,17 @@ function removeLimiters(apiId) {
 	}
 }
 
+// dic-26 (fase 5, paso 3): una petición de actualización (una o varias operaciones separadas por ";") a un endpoint
+// de actualización (sparqlUpdate): siempre por POST (los datos no van en la URL, que queda en los registros), con el
+// parámetro "query" (Virtuoso) o "update" (SPARQL 1.1, sparqlUpdate.parameter), sin default-graph-uri (el grafo va en
+// las operaciones) y sin esperar JSON en la respuesta
+async function updateEndpoint(endpoint, update, qinfo) {
+	const limit = getLimiter(qinfo.apiId, endpoint);
+	const detail = { endpoint: endpoint.id };
+	return limit(() => telemetry.measure(qinfo, 'sparql', detail,
+		() => sendQuery(endpoint, update, null, null, qinfo, detail, { update: true })));
+}
+
 // dic-26: cada consulta se cuenta y se mide en la telemetría de la petición (sin la espera en la cola)
 async function queryEndpoint(endpoint, querytemp, pars, define, qinfo) {
 	const limit = getLimiter(qinfo.apiId, endpoint);
@@ -154,14 +165,16 @@ async function doFetch(endpoint, url, options) {
 	throw error;
 }
 
-async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) {
+async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}, { update = false } = {}) {
 	const log = telemetry.log(qinfo);
 	// preparo consulta
 	// dic-26: sin escapado HTML; los parámetros llegan validados y escapados para SPARQL
 	// con pars null, la consulta ya viene hecha (plantillas de las APIs, ver queryTemplate.js)
 	let	query = pars == null ? querytemp : mustache.render(querytemp, pars, {}, RAW_MUSTACHE);
 	// preparo los prefijos
-	query = includePrefixes(query);
+	// (las actualizaciones van tal cual: resourceUpdater las escribe con IRIs completas y sin prólogo)
+	if (!update)
+		query = includePrefixes(query);
 	// oct-26: si hay define en la plantilla, lo incluyo al principio de la consulta
 	if (define != null)
 		query = `${define}\n${query}`;
@@ -169,14 +182,14 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) 
 
 	// preparo URL de la consulta
 	const pdata = {};
-	if (endpoint.graphURI)
+	if (endpoint.graphURI && !update)
 		pdata["default-graph-uri"] = endpoint.graphURI;
-	pdata.query = query;
+	pdata[update ? (endpoint.parameter ?? "query") : "query"] = query;
 
 	// preparo opciones de la consulta (método HTTP y cabeceras Accept y User-Agent)
 	const options = {};
 	// oct-26: si la consulta supera un threshold, hago petición POST
-	options.method = Buffer.byteLength(query, "utf8") > config.defaultOptions.endpoints.queryPostThreshold
+	options.method = update || Buffer.byteLength(query, "utf8") > config.defaultOptions.endpoints.queryPostThreshold
     	? "POST"
 	    : (endpoint.httpMethod || "GET");
 	options.headers = {
@@ -218,6 +231,11 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) 
 
 		if (response.ok) {
 			log.debug({ event: 'sparql', endpoint: endpoint.id, query, attempt, ms: elapsed });
+			// una actualización no tiene por qué responder JSON (Fuseki o GraphDB responden texto o nada)
+			if (update) {
+				await response.text();
+				return { query };
+			}
 			const json = await response.json();
 			json.query = query;
 			// dic-26 (revisión de lecturas): Virtuoso recorta los resultados en ResultSetMaxRows y lo avisa con esta
@@ -347,6 +365,7 @@ function namespaceOf(prefix) {
 
 module.exports = {
 	queryEndpoint,
+	updateEndpoint,
 	removeLimiters,
 	includePrefixes,
 	namespaceOf

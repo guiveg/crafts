@@ -300,8 +300,8 @@ describe('datatype declarado en las propiedades', () => {
 		assert.ok([200, 201].includes(ok.status), JSON.stringify(ok.data));
 		const update = mock.queries.at(-1);
 		assert.match(update, /"2026-12-05T16:00:00Z"(?!\^)/, 'xsd:string: sin tipo aunque parezca una fecha');
-		assert.match(update, /"2026-12-05"\^\^xsd:date\b/);
-		assert.match(update, /"7"\^\^xsd:integer/);
+		assert.match(update, /"2026-12-05"\^\^<http:\/\/www\.w3\.org\/2001\/XMLSchema#date>/);
+		assert.match(update, /"7"\^\^<http:\/\/www\.w3\.org\/2001\/XMLSchema#integer>/);
 		const before = mock.queries.length;
 		const bad = await put({ day: '5 de diciembre' });
 		assert.equal(bad.status, 400);

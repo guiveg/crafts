@@ -135,7 +135,8 @@ router.put('/apis/:apiId/resource', access.requireResourceWriteAccess, access.lo
 		const loc = config.prepath + req.url;
 		res.location(loc);
 		res.loc = loc;
-		const created = datos.deletedTriples === 0;
+		// dic-26 (fase 5, paso 3): creado si no tenía datos (antes, si no se borraba ninguna tripla)
+		const created = datos.existed === false;
 		res.status(created ? 201 : 200).json({
 			status: created ? 201 : 200,
 			message: created

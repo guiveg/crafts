@@ -120,6 +120,12 @@ components:
                     type: object
                     additionalProperties: false
                     properties:
+                      parameter:
+                        description: 'Form parameter of the updates: "query" (default, as Virtuoso takes them) or "update" (SPARQL 1.1 Protocol). Updates always go by POST'
+                        type: string
+                        enum:
+                          - query
+                          - update
                       sparqlURI:
                         description: "URL of the SPARQL Update endpoint"
                         type: string
@@ -129,7 +135,7 @@ components:
                         type: string
                         format: uri
                       httpMethod:
-                        description: "HTTP method of the updates"
+                        description: "Ignored since 3.2: updates always go by POST"
                         type: string
                         enum:
                           - GET
