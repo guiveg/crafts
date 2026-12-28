@@ -6,6 +6,10 @@ const util = require('../util');
 const dataManager = require('../dataManager');
 const telemetry = require('../telemetry');
 const resourceUpdater = require('../resourceUpdater');
+const fileResources = require('../fileResources');
+const duckdbManager = require('../duckdbManager');
+const lastModified = require('../lastModified');
+const fileWriter = require('../fileWriter');
 const modelValidator = require('../modelValidator');
 const { HttpError, route } = require('../http/errors');
 const access = require('../http/access');
@@ -21,7 +25,10 @@ function noteTriples(res, datos) {
 const qinfo = req => telemetry.qinfoOf(req);
 
 // dic-26 (fase 2): elementos del modelo de sólo lectura (writable: false, o delegados en otra API)
+// dic-26 (fase 5): los elementos con "write" se escriben en ficheros (fileResources.js)
 const requireWritable = (req, res, next) => {
+	if (fileResources.isFileWritable(res.locals.mel))
+		return next();
 	if (res.locals.mel.writable === false || dataManager.getExtendedMel(res.locals.api, res.locals.mel).source != null) {
 		res.errorMessage = `The model element "${res.locals.mel.id}" is read-only`;
 		return res.status(405).json({ status: 405, message: res.errorMessage });
@@ -29,6 +36,32 @@ const requireWritable = (req, res, next) => {
 	next();
 };
 const writeInfo = req => telemetry.qinfoOf(req, { nocache: true });
+
+// dic-26 (fase 5): escritura en ficheros: límite por IP del elemento, errores de la petición y limpieza de cachés
+async function fileWrite(req, res, operation) {
+	const { api, mel } = res.locals;
+	try {
+		// el límite por dirección es para las escrituras con los tokens de la API (no para el dueño ni root)
+		if (req.token != null)
+			fileResources.checkRateLimit(mel, api.config.apiId, req.ip);
+		const result = await operation();
+		// cambian los datos de la API y de las que comparten su almacenamiento (y su Last-Modified)
+		const { endpoint } = fileResources.mappingOf(api, mel);
+		const sharing = duckdbManager.apisSharing(api.config.apiId, endpoint);
+		for (const id of new Set([api.config.apiId, ...sharing]))
+			dataManager.cleanAPICache(id);
+		lastModified.invalidate(api.config.apiId, ...sharing);
+		return result;
+	} catch (error) {
+		if (error instanceof fileWriter.WriteError || error instanceof duckdbManager.RowWriteError) {
+			if (error.retryAfter != null)
+				res.set('Retry-After', String(error.retryAfter));
+			throw new HttpError(error.status, (error.status === 400 ? 'Invalid request: ' : '') + error.message);
+		}
+		throw error;
+	}
+}
+const resourceLocation = (apiId, melId, iri) => `${config.prepath}/apis/${apiId}/resource?id=${encodeURIComponent(melId)}&iri=${encodeURIComponent(iri)}`;
 
 // UN RECURSO
 router.get('/apis/:apiId/resource', access.requireReadToken, access.loadApi, access.loadModelElement,
@@ -68,6 +101,19 @@ router.put('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, a
 	route('Resource create or replace error', async (req, res) => {
 		const { iri } = req.query;
 		const { api, mel } = res.locals;
+		if (fileResources.isFileWritable(mel)) {
+			if (!util.isValidIri(iri, config.maxIriLength))
+				throw new HttpError(400, 'Invalid request: the "iri" is not well-formatted. Invalid IRI');
+			const ifNoneMatch = req.get('If-None-Match');
+			if (ifNoneMatch != null && ifNoneMatch.trim() !== '*')
+				throw new HttpError(400, 'Invalid request: only "If-None-Match: *" is supported');
+			const { created } = await fileWrite(req, res, () => fileResources.put(api, mel, iri, req.body, { ifNoneMatch: ifNoneMatch != null }));
+			const loc = resourceLocation(api.config.apiId, mel.id, iri);
+			res.location(loc);
+			res.loc = loc;
+			return res.status(created ? 201 : 200).json({ status: created ? 201 : 200, message: created ? 'Resource created' : 'Resource replaced',
+				iri, location: loc, url: config.scheme + '://' + config.authority + loc });
+		}
 		try {
 			modelValidator.validateResource(iri, req.body, mel, api, 'root');
 		} catch (error) {
@@ -90,10 +136,28 @@ router.put('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, a
 		});
 	}));
 
+// dic-26 (fase 5): CREACIÓN CON IDENTIFICADOR DEL SERVIDOR (elementos con "write" cuya clave pone el servidor)
+router.post('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement,
+	route('Resource creation error', async (req, res) => {
+		const { api, mel } = res.locals;
+		if (!fileResources.isFileWritable(mel))
+			throw new HttpError(405, `POST is only for elements with "write"; use PUT with the IRI of the resource`);
+		const { iri, created } = await fileWrite(req, res, () => fileResources.create(api, mel, req.body));
+		const loc = resourceLocation(api.config.apiId, mel.id, iri);
+		res.location(loc);
+		res.loc = loc;
+		res.status(created ? 201 : 200).json({ status: created ? 201 : 200, message: created ? 'Resource created' : 'Resource already exists',
+			iri, location: loc, url: config.scheme + '://' + config.authority + loc });
+	}));
+
 // ACTUALIZACIÓN PARCIAL (JSON Patch)
 router.patch('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	access.requireValidIri, route('Resource update error', async (req, res) => {
 		const { api, mel } = res.locals;
+		if (fileResources.isFileWritable(mel)) {
+			await fileWrite(req, res, () => fileResources.patch(api, mel, req.query.iri, req.body));
+			return res.status(200).json({ status: 200, message: 'Resource updated' });
+		}
 		try {
 			modelValidator.validatePatch(req.body, mel, api);
 		} catch (error) {
@@ -111,6 +175,10 @@ router.patch('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi,
 router.delete('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	access.requireValidIri, route('Resource delete error', async (req, res) => {
 		const { api, mel } = res.locals;
+		if (fileResources.isFileWritable(mel)) {
+			await fileWrite(req, res, () => fileResources.remove(api, mel, req.query.iri));
+			return res.status(200).json({ status: 200, message: 'Resource deleted' });
+		}
 		const datos = await resourceUpdater.deleteResource(req.query.iri, mel, api, writeInfo(req));
 		noteTriples(res, datos);
 		res.status(200).json({

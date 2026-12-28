@@ -238,6 +238,119 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
+    patch:
+      summary: Insert, update or delete rows of a writable file
+      description: >-
+        Only files declared with "writable": true. "upsert" inserts or replaces whole rows by their primary key
+        (the generated columns are set by the server; "createdAt" keeps its value); "delete" removes rows by key.
+        All of it in one transaction. With If-Match, the request fails with 412 if the file has changed since its
+        ETag was read
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - file
+      operationId: patchFile
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          description: Identifier of the configured API
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - name: endpoint
+          in: path
+          required: true
+          description: Identifier of the files endpoint
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - name: alias
+          in: path
+          required: true
+          description: Alias of the file
+          schema:
+            type: string
+            pattern: ^[a-z][a-z0-9_]{0,62}$
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: ETag of the file (returned by the previous write)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                upsert:
+                  type: array
+                  items:
+                    type: object
+                delete:
+                  type: array
+                  items:
+                    type: object
+      responses:
+        "200":
+          description: Rows written
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: File not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "405":
+          description: The file is not writable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "409":
+          description: Conflict (repeated key or a hash that does not match)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "412":
+          description: The file has changed (If-Match)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
     delete:
       summary: Delete a file in a configured files endpoint
       security:

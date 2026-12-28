@@ -10,6 +10,7 @@ const os = require("node:os");
 const { DuckDBInstance, DuckDBTypeId, StatementType, listValue } = require("@duckdb/node-api");
 const { quoteSqlIdentifier } = require('./util');
 const config = require('./config');
+const fileWriter = require('./fileWriter');
 
 
 const endpointPromises = new Map();
@@ -611,14 +612,36 @@ async function putTabularFile(context, alias, representation,
 
 		const rowCount = await countTableRows(connection, temporaryTable);
 
+		// dic-26 (fase 5): un fichero escribible conserva su tabla (con su clave primaria): copia de lo que había y
+		// sustitución de las filas; una clave repetida o un valor que no encaja con su tipo hace fallar la subida
+		const writable = declaration?.writable === true;
+		if (writable && !created && Number(existingFile.rowCount) > 0)
+			await snapshotTable(context, connection, alias, declaration.snapshots ?? 5);
 		await connection.run("BEGIN TRANSACTION");
 		transactionStarted = true;
-		// sustituye la tabla anterior, si existe
-		await connection.run(`DROP TABLE IF EXISTS ${quoteIdentifier(alias)}`);
-		await connection.run(`
-			ALTER TABLE ${quoteIdentifier(temporaryTable)}
-			RENAME TO ${quoteIdentifier(alias)}
-		`);
+		if (writable) {
+			if (await describeTable(connection, alias) == null)
+				await connection.run(`CREATE TABLE ${quoteIdentifier(alias)} ${tableDefinition(declaration)}`);
+			await connection.run(`DELETE FROM ${quoteIdentifier(alias)}`);
+			const cols = Object.entries(declaration.columns);
+			try {
+				await connection.run(`INSERT INTO ${quoteIdentifier(alias)} (${cols.map(([col]) => quoteIdentifier(col)).join(", ")})
+					SELECT ${cols.map(([col, type]) => `CAST(${quoteIdentifier(col)} AS ${String(type).trim()})`).join(", ")}
+					FROM ${quoteIdentifier(temporaryTable)}`);
+			} catch (error) {
+				throw new InvalidFileContentError(`The body does not fit the writable file "${alias}": `
+					+ String(error?.message ?? "").split("\n")[0], { cause: error });
+			}
+			await connection.run(`DROP TABLE ${quoteIdentifier(temporaryTable)}`);
+		}
+		else {
+			// sustituye la tabla anterior, si existe
+			await connection.run(`DROP TABLE IF EXISTS ${quoteIdentifier(alias)}`);
+			await connection.run(`
+				ALTER TABLE ${quoteIdentifier(temporaryTable)}
+				RENAME TO ${quoteIdentifier(alias)}
+			`);
+		}
 
 		// inserto o actualizo la entrada del fichero en el catálogo
 		const file = await upsertEndpointFile(connection, {
@@ -1305,6 +1328,309 @@ function formatBoolean(value) {
 }
 
 
+// ESCRITURA EN FICHEROS DECLARADOS (dic-26, fase 5, paso 1)
+// Un fichero declarado con "writable": true es una tabla con sus columnas, tipos y clave primaria (para escribir
+// fila a fila con INSERT ... ON CONFLICT). La tabla se crea al desplegar la API, vacía, si no existe; si existe con
+// otro esquema (p.ej. subida antes de declararla escribible), se convierte. Las filas se escriben en transacciones
+// de la cola de mutaciones del almacenamiento, con sentencias preparadas: los valores van siempre como parámetros
+const TYPE_SYNONYMS = new Map([ ["INT", "INTEGER"], ["INT4", "INTEGER"], ["INT8", "BIGINT"], ["TEXT", "VARCHAR"],
+	["STRING", "VARCHAR"], ["REAL", "FLOAT"], ["FLOAT4", "FLOAT"], ["FLOAT8", "DOUBLE"], ["NUMERIC", "DECIMAL"],
+	["BOOL", "BOOLEAN"], ["DATETIME", "TIMESTAMP"] ]);
+function normalizeType(type) {
+	const text = String(type).trim().toUpperCase().replace(/\s+/g, "");
+	const list = text.endsWith("[]");
+	const core = list ? text.slice(0, -2) : text;
+	const m = /^([A-Z0-9_]+)(\(.*\))?$/.exec(core);
+	const base = m ? (TYPE_SYNONYMS.get(m[1]) ?? m[1]) : core;
+	// DECIMAL sin precisión es DECIMAL(18,3) en DuckDB
+	const params = m?.[2] ?? (base === "DECIMAL" ? "(18,3)" : "");
+	return base + params + (list ? "[]" : "");
+}
+// columnas y clave primaria de una tabla (o null si no existe)
+async function describeTable(connection, alias) {
+	const cols = await connection.runAndReadAll(`
+		SELECT column_name, data_type FROM duckdb_columns()
+		WHERE schema_name = 'main' AND table_name = $alias
+		ORDER BY column_index`, { alias });
+	const rows = cols.getRowObjectsJS();
+	if (rows.length === 0)
+		return null;
+	const keys = await connection.runAndReadAll(`
+		SELECT constraint_column_names FROM duckdb_constraints()
+		WHERE schema_name = 'main' AND table_name = $alias AND constraint_type = 'PRIMARY KEY'`, { alias });
+	const [ pk ] = keys.getRowObjectsJS();
+	return {
+		columns: new Map(rows.map(r => [ r.column_name, normalizeType(r.data_type) ])),
+		primaryKey: pk?.constraint_column_names ?? []
+	};
+}
+function sameSchema(info, decl) {
+	const cols = Object.entries(decl.columns);
+	return info.columns.size === cols.length
+		&& cols.every(([col, type]) => info.columns.get(col) === normalizeType(type))
+		&& info.primaryKey.length === decl.primaryKey.length
+		&& decl.primaryKey.every((col, i) => info.primaryKey[i] === col);
+}
+function tableDefinition(decl) {
+	const cols = Object.entries(decl.columns).map(([col, type]) => `${quoteIdentifier(col)} ${String(type).trim()}`);
+	return `(${cols.join(", ")}, PRIMARY KEY (${decl.primaryKey.map(quoteIdentifier).join(", ")}))`;
+}
+// la tabla de un fichero escribible, creada o convertida a su declaración; { created, converted }
+async function ensureWritableTable(apiId, endpoint, decl) {
+	validateAlias(decl.alias);
+	return withEndpoint(apiId, endpoint, context => enqueueMutation(context, async () => {
+		const connection = await context.instance.connect();
+		let transactionStarted = false;
+		try {
+			const alias = decl.alias;
+			const info = await describeTable(connection, alias);
+			if (info != null && sameSchema(info, decl))
+				return { created: false, converted: false };
+			const existing = await findFileMetadata(connection, alias);
+			await connection.run("BEGIN TRANSACTION");
+			transactionStarted = true;
+			if (info == null)
+				await connection.run(`CREATE TABLE ${quoteIdentifier(alias)} ${tableDefinition(decl)}`);
+			else {
+				// conversión: tabla nueva con el esquema declarado y las columnas que ya había (las demás, a NULL)
+				const temporary = `_writable_${crypto.randomUUID().replaceAll("-", "")}`;
+				await connection.run(`CREATE TABLE ${quoteIdentifier(temporary)} ${tableDefinition(decl)}`);
+				const cols = Object.entries(decl.columns);
+				const select = cols.map(([col, type]) => info.columns.has(col)
+					? `CAST(${quoteIdentifier(col)} AS ${String(type).trim()})` : "NULL");
+				try {
+					await connection.run(`INSERT INTO ${quoteIdentifier(temporary)} (${cols.map(([col]) => quoteIdentifier(col)).join(", ")})
+						SELECT ${select.join(", ")} FROM ${quoteIdentifier(alias)}`);
+				} catch (error) {
+					throw new InvalidFileContentError(`The file "${alias}" cannot be made writable with its declaration: `
+						+ String(error?.message ?? "").split("\n")[0], { cause: error });
+				}
+				await connection.run(`DROP TABLE ${quoteIdentifier(alias)}`);
+				await connection.run(`ALTER TABLE ${quoteIdentifier(temporary)} RENAME TO ${quoteIdentifier(alias)}`);
+			}
+			await upsertEndpointFile(connection, {
+				fileId: existing?.fileId ?? crypto.randomUUID(),
+				alias,
+				mediaType: existing?.mediaType ?? FILE_FORMATS[decl.format ?? "parquet"].mediaType,
+				uploadedSize: existing?.uploadedSize ?? 0,
+				rowCount: await countTableRows(connection, alias)
+			});
+			await connection.run("COMMIT");
+			transactionStarted = false;
+			logger.info(`Writable file "${alias}" ${info == null ? "created" : "converted"} in "${apiId}:${endpoint}"`, { event: 'storage' });
+			return { created: info == null, converted: info != null };
+		} catch (error) {
+			if (transactionStarted)
+				await ignoreError(() => connection.run("ROLLBACK"));
+			throw error;
+		} finally {
+			connection.closeSync();
+		}
+	}));
+}
+// error de una escritura de filas que es culpa de la petición (clave repetida, conversión imposible...)
+class RowWriteError extends Error {
+	constructor(message, status = 400, options) {
+		super(message, options);
+		this.name = "RowWriteError";
+		this.status = status;
+	}
+}
+// valores de una fila leídos de DuckDB, como los manda el cliente (JSON como valor, fechas en ISO)
+function rowFromDuckdb(row, decl) {
+	const out = {};
+	for (const [col, type] of Object.entries(decl.columns)) {
+		const value = row[col];
+		const norm = normalizeType(type);
+		if (value == null)
+			out[col] = null;
+		else if (norm === "JSON")
+			out[col] = typeof value === "string" ? JSON.parse(value) : value;
+		else if (norm.startsWith("TIMESTAMP"))
+			out[col] = normalizeTimestamp(value);
+		else if (norm === "DATE")
+			out[col] = value instanceof Date ? value.toISOString().slice(0, 10) : String(value);
+		else if (typeof value === "bigint")
+			out[col] = normalizeInteger(value);
+		else
+			out[col] = value;
+	}
+	return out;
+}
+function selectColumns(decl) {
+	return Object.entries(decl.columns).map(([col, type]) => {
+		const norm = normalizeType(type);
+		const q = quoteIdentifier(col);
+		if (norm === "JSON")
+			return `CAST(${q} AS VARCHAR) AS ${q}`;
+		if (norm === "DATE")
+			return `strftime(${q}, '%Y-%m-%d') AS ${q}`;
+		if (norm.startsWith("TIMESTAMP"))
+			return `strftime(${q}, '%Y-%m-%dT%H:%M:%S.%gZ') AS ${q}`;
+		if (norm === "UUID")
+			return `CAST(${q} AS VARCHAR) AS ${q}`;
+		return q;
+	}).join(", ");
+}
+// filas por clave (las que existan), como objetos con los valores del cliente
+async function readRowsByKey(apiId, endpoint, decl, keys) {
+	if (keys.length === 0)
+		return [];
+	return withEndpoint(apiId, endpoint, async context => {
+		const connection = await context.instance.connect();
+		try {
+			const out = [];
+			for (const key of keys) {
+				const params = [];
+				const where = decl.primaryKey.map(col => {
+					params.push(fileWriter.bindText(key[col], decl.columns[col]));
+					return `${quoteIdentifier(col)} = ${fileWriter.castExpression(params.length, decl.columns[col])}`;
+				}).join(" AND ");
+				const reader = await connection.runAndReadAll(
+					`SELECT ${selectColumns(decl)} FROM ${quoteIdentifier(decl.alias)} WHERE ${where}`, params);
+				for (const row of reader.getRowObjectsJS())
+					out.push(rowFromDuckdb(row, decl));
+			}
+			return out;
+		} finally {
+			connection.closeSync();
+		}
+	});
+}
+// escritura atómica de filas ya preparadas (fileWriter.prepareRow / prepareKey)
+// changes: { upsert: [{ values }], insert: [{ values }] (sólo crear), delete: [key] }
+// options.ifMatch: etiqueta del fichero que tiene que coincidir (412 si no)
+// devuelve { inserted, updated, deleted, existing (claves de insert que ya estaban), file }
+async function writeRows(apiId, endpoint, decl, changes, options = {}) {
+	validateAlias(decl.alias);
+	return withEndpoint(apiId, endpoint, context => enqueueMutation(context, async () => {
+		const connection = await context.instance.connect();
+		let transactionStarted = false;
+		const alias = decl.alias;
+		const table = quoteIdentifier(alias);
+		const columns = Object.keys(decl.columns);
+		const nonKey = columns.filter(col => !decl.primaryKey.includes(col));
+		// las columnas createdAt no se tocan al actualizar
+		const keepOnUpdate = new Set(Object.entries(decl.generated ?? {}).filter(([, g]) => g === "createdAt").map(([col]) => col));
+		const updatable = nonKey.filter(col => !keepOnUpdate.has(col));
+		const result = { inserted: 0, updated: 0, deleted: 0, existing: [] };
+		try {
+			const metadata = await findFileMetadata(connection, alias);
+			if (metadata == null)
+				throw new RowWriteError(`File not found: "${alias}"`, 404);
+			if (options.ifMatch != null && options.ifMatch !== fileEtag(metadata))
+				throw new RowWriteError("Precondition failed: the file has changed", 412);
+			await connection.run("BEGIN TRANSACTION");
+			transactionStarted = true;
+			const keyWhere = (key, params) => decl.primaryKey.map(col => {
+				params.push(fileWriter.bindText(key[col], decl.columns[col]));
+				return `${quoteIdentifier(col)} = ${fileWriter.castExpression(params.length, decl.columns[col])}`;
+			}).join(" AND ");
+			const run = async (sql, params) => {
+				try {
+					return await connection.run(sql, params);
+				} catch (error) {
+					const message = String(error?.message ?? "").split("\n")[0];
+					throw new RowWriteError(/Constraint Error/i.test(message) ? `Conflict: ${message}` : `Invalid value: ${message}`,
+						/Constraint Error/i.test(message) ? 409 : 400, { cause: error });
+				}
+			};
+			for (const key of changes.delete ?? []) {
+				const params = [];
+				const r = await run(`DELETE FROM ${table} WHERE ${keyWhere(key, params)}`, params);
+				result.deleted += Number(r.rowsChanged ?? 0);
+			}
+			const insertSql = (mode) => {
+				const values = columns.map((col, i) => fileWriter.castExpression(i + 1, decl.columns[col]));
+				const conflict = mode === "insert" || updatable.length === 0
+					? "DO NOTHING"
+					: `DO UPDATE SET ${updatable.map(col => `${quoteIdentifier(col)} = excluded.${quoteIdentifier(col)}`).join(", ")}`;
+				return `INSERT INTO ${table} (${columns.map(quoteIdentifier).join(", ")}) VALUES (${values.join(", ")})
+					ON CONFLICT (${decl.primaryKey.map(quoteIdentifier).join(", ")}) ${conflict}`;
+			};
+			for (const mode of [ "insert", "upsert" ]) {
+				for (const row of changes[mode] ?? []) {
+					const params = columns.map(col => fileWriter.bindText(row.values[col], decl.columns[col]));
+					// ¿existe ya? (para distinguir creaciones de actualizaciones)
+					const probe = [];
+					const existsReader = await connection.runAndReadAll(`SELECT count(*) AS n FROM ${table} WHERE ${keyWhere(row.values, probe)}`, probe);
+					const exists = Number(existsReader.getRowObjectsJS()[0].n) > 0;
+					if (exists && mode === "insert") {
+						result.existing.push(Object.fromEntries(decl.primaryKey.map(col => [ col, row.values[col] ])));
+						continue;
+					}
+					await run(insertSql(mode), params);
+					if (exists)
+						result.updated++;
+					else
+						result.inserted++;
+				}
+			}
+			const rowCount = Number(await countTableRows(connection, alias));
+			const maxRows = decl.limits?.maxRows;
+			if (maxRows != null && result.inserted > 0 && rowCount > maxRows)
+				throw new RowWriteError(`The file "${alias}" is full (max. ${maxRows} rows)`, 507);
+			result.file = await upsertEndpointFile(connection, {
+				fileId: metadata.fileId,
+				alias,
+				mediaType: metadata.mediaType,
+				uploadedSize: metadata.uploadedSize,
+				rowCount
+			});
+			await connection.run("COMMIT");
+			transactionStarted = false;
+			return result;
+		} catch (error) {
+			if (transactionStarted)
+				await ignoreError(() => connection.run("ROLLBACK"));
+			throw error;
+		} finally {
+			connection.closeSync();
+		}
+	}));
+}
+// etiqueta (ETag) de un fichero: cambia con cada escritura
+function fileEtag(metadata) {
+	return `"${crypto.createHash("sha256").update(`${metadata.fileId}|${metadata.updatedAt}|${metadata.rowCount}`).digest("base64url").slice(0, 16)}"`;
+}
+async function getFileEtag(apiId, endpoint, alias) {
+	validateAlias(alias);
+	return withEndpoint(apiId, endpoint, async context => {
+		const connection = await context.instance.connect();
+		try {
+			const metadata = await findFileMetadata(connection, alias);
+			return metadata == null ? null : fileEtag(metadata);
+		} finally {
+			connection.closeSync();
+		}
+	});
+}
+// copia en Parquet (ZSTD) de una tabla antes de reemplazarla: <bd>.snapshots/<alias>/<fecha>.parquet, guardando las
+// "keep" más recientes. DuckDB sólo puede escribir en la carpeta de intercambio: se escribe ahí y se mueve
+async function snapshotTable(context, connection, alias, keep) {
+	if (!(keep > 0))
+		return null;
+	const exchange = await fs.mkdtemp(path.join(context.sandbox, "snapshot-"));
+	try {
+		const temporary = path.join(exchange, `${alias}.parquet`);
+		await connection.run(`COPY ${quoteIdentifier(alias)} TO ${quoteStringLiteral(temporary)} (FORMAT parquet, COMPRESSION zstd)`);
+		const dir = path.join(`${context.databasePath}.snapshots`, alias);
+		await fs.mkdir(dir, { recursive: true });
+		const target = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}.parquet`);
+		await fs.rename(temporary, target).catch(async error => {
+			if (error.code !== "EXDEV")
+				throw error;
+			await fs.copyFile(temporary, target);
+		});
+		const all = (await fs.readdir(dir)).filter(f => f.endsWith(".parquet")).sort();
+		for (const old of all.slice(0, Math.max(0, all.length - keep)))
+			await ignoreError(() => fs.rm(path.join(dir, old), { force: true }));
+		return target;
+	} finally {
+		await ignoreError(() => fs.rm(exchange, { recursive: true, force: true }));
+	}
+}
+
 // CIERRE ORDENADO
 async function closeAll() {
 	if (sweeper != null) {
@@ -1356,5 +1682,12 @@ module.exports = {
 	closeAll,
 	poolStatus,
 	storageKeyOf,
-	apisSharing
+	apisSharing,
+	// dic-26 (fase 5): ficheros escribibles
+	ensureWritableTable,
+	readRowsByKey,
+	writeRows,
+	getFileEtag,
+	RowWriteError,
+	normalizeType
 }

@@ -124,6 +124,12 @@ function elementSchema(mel) {
 	return schema;
 }
 
+// declaración del fichero en el que se escribe un elemento con "write"
+function fileDeclarationOf(conf, mel) {
+	const source = mel.extractors?.[0]?.source;
+	return conf.endpoints.find(ep => ep.id === source?.endpoint)?.files?.find(f => f.alias === source?.file) ?? null;
+}
+
 function buildSpec(api) {
 	const conf = api.config;
 	const paths = {};
@@ -156,9 +162,33 @@ function buildSpec(api) {
 				responses: { 200: { description: 'The resource', content: { 'application/json': { schema: ref } } }, ...errors([400, 401, 403, 404, 502]) }
 			}
 		};
-		if (canWrite && mel.writable !== false && mel.source == null) {
+		const done = { description: 'Done', content: { 'application/json': { schema: { $ref: '#/components/schemas/Message' } } } };
+		// dic-26 (fase 5): elementos escritos en un fichero ("write"), con sus operaciones
+		if (mel.write != null) {
+			const ops = new Set(mel.write.operations ?? ['create', 'replace', 'update', 'delete']);
 			const body = { required: true, content: { 'application/json': { schema: ref } } };
-			const done = { description: 'Done', content: { 'application/json': { schema: { $ref: '#/components/schemas/Message' } } } };
+			const limits = [...(mel.write.rateLimit != null ? [429] : []), ...(mel.write.maxBodyBytes != null ? [413] : [])];
+			const decl = fileDeclarationOf(conf, mel);
+			const serverKey = decl != null && decl.primaryKey.every(col => decl.generated?.[col] != null);
+			if (ops.has('create') && serverKey)
+				resource.post = { operationId: `post_${mel.id}`, tags: ['resources'], summary: `Create a resource of ${mel.id} (its IRI is set by the server)`, security,
+					requestBody: body, responses: { 200: { ...done, description: 'It already existed' }, 201: { ...done, description: 'Created (the IRI is in "iri" and Location)' },
+						...errors([400, 401, 403, 405, 409, 507, ...limits]) } };
+			if (ops.has('replace') || (ops.has('create') && !serverKey))
+				resource.put = { operationId: `put_${mel.id}`, tags: ['resources'], summary: `Create or replace a resource of ${mel.id}`, security,
+					parameters: [iriParameter, { name: 'If-None-Match', in: 'header', schema: { type: 'string', enum: ['*'] }, description: 'Only create it' }],
+					requestBody: body, responses: { 200: done, 201: done, ...errors([400, 401, 403, 405, 409, 412, 507, ...limits]) } };
+			if (ops.has('update'))
+				resource.patch = { operationId: `patch_${mel.id}`, tags: ['resources'], summary: `Update a resource of ${mel.id} (JSON Patch)`, security,
+					parameters: [iriParameter],
+					requestBody: { required: true, content: { 'application/json-patch+json': { schema: { type: 'array', items: { type: 'object' } } } } },
+					responses: { 200: done, ...errors([400, 401, 403, 404, 405, ...limits]) } };
+			if (ops.has('delete'))
+				resource.delete = { operationId: `delete_${mel.id}`, tags: ['resources'], summary: `Delete a resource of ${mel.id}`, security,
+					parameters: [iriParameter], responses: { 200: done, ...errors([400, 401, 403, 404, 405, ...limits]) } };
+		}
+		else if (canWrite && mel.writable !== false && mel.source == null) {
+			const body = { required: true, content: { 'application/json': { schema: ref } } };
 			resource.put = { operationId: `put_${mel.id}`, tags: ['resources'], summary: `Create or replace a resource of ${mel.id}`, security,
 				parameters: [iriParameter], requestBody: body, responses: { 200: done, 201: done, ...errors([400, 401, 403, 404, 502]) } };
 			resource.patch = { operationId: `patch_${mel.id}`, tags: ['resources'], summary: `Update a resource of ${mel.id} (JSON Patch)`, security,
@@ -199,6 +229,15 @@ function buildSpec(api) {
 			delete: { operationId: `delete_${ep.id}`, tags: ['files'], summary: 'Delete a file', security: fileSecurity,
 				responses: { 200: { description: 'Deleted' }, ...errors([401, 403, 404]) } }
 		};
+		// dic-26 (fase 5): filas de los ficheros escribibles
+		if ((ep.files ?? []).some(f => f.writable === true))
+			paths[`/${ep.id}/files/{alias}`].patch = { operationId: `rows_${ep.id}`, tags: ['files'],
+				summary: `Insert, replace or delete rows of a writable file (${ep.files.filter(f => f.writable === true).map(f => f.alias).join(', ')})`,
+				security: fileSecurity,
+				parameters: [{ name: 'If-Match', in: 'header', schema: { type: 'string' }, description: 'ETag of the file' }],
+				requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: {
+					upsert: { type: 'array', items: { type: 'object' } }, delete: { type: 'array', items: { type: 'object' } } } } } } },
+				responses: { 200: { description: 'Rows written' }, ...errors([400, 401, 403, 404, 405, 409, 412, 507]) } };
 	}
 
 	return {

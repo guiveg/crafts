@@ -21,9 +21,7 @@ async function validateApi(api, qinfo) {
 	// me centro en apiconfig, pero me aprovecho del resto de la api
 	const apiconfig = api.config;
 	// me aseguro de que haya al menos un endpoint definido (el formato asegurado por openApiValidator)
-	// dic-26: salvo en una API que sólo es un almacén de geometrías (options.geometries), sin modelo ni consultas
-	const soloGeometrias = apiconfig.options?.geometries != null && apiconfig.model.length === 0 && apiconfig.queryTemplates.length === 0;
-	if (apiconfig.endpoints.length == 0 && !soloGeometrias)
+	if (apiconfig.endpoints.length == 0)
 		throw new Error("The configuration has NO endpoint");
 		
 	// compruebo que funcionen los endpoints definidos
@@ -74,6 +72,15 @@ async function validateApi(api, qinfo) {
 		throw new Error('Some endpoint is not working: ' + err.message);
 	}	
 	
+	// dic-26 (fase 5): ficheros escribibles: columnas, clave, valores del servidor y comprobaciones coherentes
+	for (const ep of apiconfig.endpoints.filter(e => e.type === "files")) {
+		for (const decl of (ep.files ?? []).filter(f => f.writable === true)) {
+			const problems = require('./fileWriter').declarationProblems(decl);
+			if (problems.length > 0)
+				throw new Error(`Wrong writable file "${decl.alias}" in endpoint "${ep.id}": ${problems.join('; ')}`);
+		}
+	}
+
 	// dic-26 (fase 3): APIs usadas por los endpoints "crafts": existen, sin ciclos ni cadenas largas;
 	// de las remotas se lee su configuración para comprobar elementos y plantillas
 	try {
@@ -131,6 +138,12 @@ async function validateApi(api, qinfo) {
 		// dic-26: validación de extractores y de las expresiones regulares (fase 0)
 		validateExtractors(api, mel, i);
 		validateRegexes(mel, i);
+		// dic-26 (fase 5): un elemento con "write" necesita una correspondencia invertible con su fichero
+		if (mel.write != null) {
+			const problems = require('./fileResources').mappingProblems(api, mel);
+			if (problems.length > 0)
+				throw new Error(`Wrong "write" in model[${i}]: ${problems.join('; ')}`);
+		}
 		// dic-26 (fase 3): elemento delegado y etiquetas que vienen de otras APIs
 		validateComposition(api, mel, i, melext);
 		

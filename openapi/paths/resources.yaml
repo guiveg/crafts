@@ -98,6 +98,14 @@ paths:
             format: uri
           allowReserved: true # IRIs sin codificar en la consulta
           description: The IRI of the resource
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+            enum:
+              - "*"
+          description: 'Only create the resource (412 if it already exists); elements with "write" only'
       requestBody:
         description: The data about the resource
         required: true
@@ -145,6 +153,95 @@ paths:
                 $ref: "#/components/schemas/ApiResponse"
         "429":
           description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      summary: Create a resource with an identifier set by the server (elements with "write" over a writable file)
+      description: >-
+        The key of the resource is set by the server (a "uuid" or "hash" generated column of the file), and its IRI
+        is built with "match.iriTemplate". With a "hash" key, posting the same content again returns 200 and the
+        same IRI. Elements limit the operations allowed ("write.operations") and the writes per address
+        ("write.rateLimit")
+      security:
+        - BasicAuth: []
+        - BearerAuth: []
+      tags:
+        - resource
+      operationId: postResource
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: The id of the API
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: The id of a model element defined in the API
+      requestBody:
+        description: The labels of the resource (without the ones set by the server)
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: The resource already existed (same content)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "201":
+          description: Resource created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "405":
+          description: Operation not allowed on this element
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "413":
+          description: Body or row too large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "429":
+          description: Too many writes from this address
           content:
             application/json:
               schema:

@@ -23,8 +23,6 @@ tags:
     description: Query operations with a CRAFTS API
   - name: secret
     description: Credentials of endpoints stored on the server (root only)
-  - name: geometry
-    description: Public geometry store of an API (APIs with options.geometries)
 components:
   securitySchemes:
     BasicAuth:
