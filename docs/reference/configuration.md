@@ -379,7 +379,7 @@ A parametrized query (SPARQL, SQL or REST), or a template that calls templates o
 | `define` | string |  | Text placed before the SPARQL query, e.g. a Virtuoso "define input:inference" |
 | `variables` | array of objects | yes | Variables (columns) of the results, with their types |
 | `variables[].label` | string | yes | Name of the variable or column |
-| `variables[].type` | string |  | With json, the value is a literal with datatype rdf:JSON whose value is the JSON text (a JSON column, or a list or struct of the file) — one of `iri`, `string`, `number`, `integer`, `boolean`, `json` |
+| `variables[].type` | string |  | Type of the values in files and REST templates (required there; in SPARQL templates the endpoint gives the types). number takes the XSD type of the column (xsd:integer, xsd:decimal or xsd:double, the same in every row); date and dateTime give xsd:date and xsd:dateTime (in UTC); with json, the value is a literal with datatype rdf:JSON whose value is the JSON text (a JSON column, or a list or struct of the file) — one of `iri`, `string`, `number`, `integer`, `boolean`, `date`, `dateTime`, `json` |
 | `parameters` | array of [Query parameter](#query-parameter) | yes | Parameters of the template, given in the query string of /query |
 | `calls` | array of objects |  | Query templates of other APIs ("crafts" endpoints) whose rows are joined — at least 1 items |
 | `calls[].endpoint` | string | yes | A "crafts" endpoint |

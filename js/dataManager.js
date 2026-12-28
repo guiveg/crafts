@@ -703,6 +703,36 @@ function pages(items, size) {
 	return result;
 }
 
+// dic-26 (revisión de lecturas): todas las filas de una consulta paginada (LIMIT/OFFSET) a un punto SPARQL
+// - se pasa a la página siguiente cuando una viene llena o cuando el punto avisa de que la ha recortado (Virtuoso
+//   corta en ResultSetMaxRows y lo dice con la cabecera X-SPARQL-MaxRows); antes, un punto que recortaba por debajo
+//   de "limit" hacía que se perdieran filas sin aviso
+// - el OFFSET avanza lo que ha llegado, no lo pedido
+// - sin ORDER BY, SPARQL no garantiza el mismo orden en cada página, así que, si hace falta más de una, se vuelve a
+//   empezar ordenando (order: la expresión de ORDER BY); con un orderBy del modelo ya está ordenada
+// iterate false: sólo la primera página (con limit u offset del modelo)
+async function sparqlPages(endpoint, template, aux, qinfo, { iterate = true, order } = {}) {
+	let current = { ...aux };
+	let offset = current.offset ?? 0;
+	let rows = [];
+	for (;;) {
+		const datos = await sparqlClient.queryEndpoint(endpoint, template, { ...current, offset: offset || undefined }, null, qinfo);
+		const page = datos.results.bindings;
+		const more = page.length > 0 && (page.length >= current.limit || datos.truncated === true);
+		if (iterate && more && current.orderBy == null && order != null) {
+			// hay más de una página y no estaba ordenada: se vuelve a empezar con orden
+			current = { ...current, orderBy: order };
+			offset = current.offset ?? 0;
+			rows = [];
+			continue;
+		}
+		rows.push(...page);
+		if (!iterate || !more)
+			return rows;
+		offset += page.length;
+	}
+}
+
 async function extractSingleElement(work, el, api, qinfo) {
 	// soporte a bindings alternativos
 	const outvar = el.altVariable != null ? el.altVariable : "o";
@@ -729,19 +759,15 @@ async function extractSingleElement(work, el, api, qinfo) {
 		for (const iri of loteiris)
 			objaux[iri] = [];
 		const aux = { ...baseAux, offset: el.offset, subjects: loteiris.map(iri => `<${iri}>`) };
-		let datos;
-		do {
-			datos = await sparqlClient.queryEndpoint(endpoint, qtemp.template, aux, null, qinfo);
-			for (const row of datos.results.bindings) {
-				const miiri = row.s.value;
-				if (!(miiri in objaux))
-					continue;
-				const value = extractSPARQLValue(row[outvar], solouri);
-				if (value != null)
-					objaux[miiri].push(value);
-			}
-			aux.offset = (aux.offset ?? 0) + aux.limit;
-		} while (iterar && datos.results.bindings.length === aux.limit);
+		const rows = await sparqlPages(endpoint, qtemp.template, aux, qinfo, { iterate: iterar, order: `?s ?${outvar}` });
+		for (const row of rows) {
+			const miiri = row.s.value;
+			if (!(miiri in objaux))
+				continue;
+			const value = extractSPARQLValue(row[outvar], solouri);
+			if (value != null)
+				objaux[miiri].push(value);
+		}
 
 		for (const iri of loteiris) {
 			let values = objaux[iri];
@@ -779,25 +805,21 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 				objaux[iri][el.label] = [];
 		}
 		const aux = { ...baseAux, subjects: loteiris.map(iri => `<${iri}>`) };
-		let datos;
-		do {
-			datos = await sparqlClient.queryEndpoint(endpoint, qtemp.template, aux, null, qinfo);
-			for (const row of datos.results.bindings) {
-				const miiri = row.s.value;
-				const pl = row.pl.value;
-				if (!(miiri in objaux))
-					continue;
-				const el = multiel[pl];
-				if (!el)
-					continue;
-				// sólo admito IRIs si es un type o una object property
-				const solouri = uriOnly(el);
-				const value = extractSPARQLValue(row.o, solouri);
-				if (value != null)
-					objaux[miiri][pl].push(value);
-			}
-			aux.offset = (aux.offset ?? 0) + aux.limit;
-		} while (datos.results.bindings.length === aux.limit);
+		const rows = await sparqlPages(endpoint, qtemp.template, aux, qinfo, { order: "?s ?pl ?o" });
+		for (const row of rows) {
+			const miiri = row.s.value;
+			const pl = row.pl.value;
+			if (!(miiri in objaux))
+				continue;
+			const el = multiel[pl];
+			if (!el)
+				continue;
+			// sólo admito IRIs si es un type o una object property
+			const solouri = uriOnly(el);
+			const value = extractSPARQLValue(row.o, solouri);
+			if (value != null)
+				objaux[miiri][pl].push(value);
+		}
 
 		for (const iri of loteiris) {
 			const ent = work.get(iri);
@@ -920,13 +942,11 @@ async function extractJoin(work, el, api, qinfo) {
 	await Promise.all(pages(inputs, pagina).map(async loteinputs => {
 		const aux = { ...baseAux, offset: el.offset, subjects: loteinputs };
 
-		// iteramos mientras no hayamos llegado al límite
-		let datos;
-		do {
-			datos = await sparqlClient.queryEndpoint(endpoint, qtemp.template, aux, null, qinfo);
-	
+		// todas las páginas
+		const rows = await sparqlPages(endpoint, qtemp.template, aux, qinfo, { iterate: iterar, order: `?s ?${outvar}` });
+		{
 			// incorporo los resultados a inputResults
-			for (const row of datos.results.bindings) {
+			for (const row of rows) {
 				let miinput = row.s.value;
 		
 				// reconstruyo miinput según el tipo de dato
@@ -945,11 +965,8 @@ async function extractJoin(work, el, api, qinfo) {
 				if (value != null)
 					inputResults.get(miinput).add(value);
 			}
-	
-			// incremento consultas
-			// pongo el offset
-			aux.offset = (aux.offset ?? 0) + aux.limit;		
-		} while (iterar && datos.results.bindings.length === aux.limit);
+
+		}
 	}));
 	
 	// guardo los resultados y aplico los transforms de salida
@@ -980,6 +997,20 @@ function uriOnly(el) {
 	return el.proptype == null || el.proptype === "object";
 }
 
+// dic-26 (revisión de lecturas): valor JSON de un término SPARQL, según su datatype
+// - números: sólo los tipos numéricos de XSD (también los derivados: xsd:int, xsd:long, xsd:nonNegativeInteger…) y
+//   sólo si su texto es un número válido; un entero que no cabe en un número de JavaScript va como texto, igual que
+//   en los ficheros. Antes, cualquier datatype desconocido se convertía a número si se podía, así que un código
+//   "007" con datatype propio salía 7 y un literal vacío salía 0
+// - xsd:dateTime: instante ISO 8601 en UTC; sin zona se toma como UTC (antes se tomaba la hora local del servidor)
+// - xsd:boolean: true o false ("1" y "0" incluidos); un texto no válido queda como texto
+// - los demás (xsd:string, xsd:date, otros datatypes, sin datatype): su texto, tal cual
+const XSD_NS = "http://www.w3.org/2001/XMLSchema#";
+const XSD_INTEGER_TYPES = new Set([ "integer", "long", "int", "short", "byte", "nonNegativeInteger", "positiveInteger",
+	"negativeInteger", "nonPositiveInteger", "unsignedLong", "unsignedInt", "unsignedShort", "unsignedByte" ].map(t => XSD_NS + t));
+const XSD_DECIMAL_TYPES = new Set([ "decimal", "double", "float" ].map(t => XSD_NS + t));
+const XSD_DATETIME_TYPES = new Set([ "dateTime", "dateTimeStamp" ].map(t => XSD_NS + t));
+const SPARQL_DATETIME = /^(-?\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)(Z|[+-]\d\d:\d\d)?$/;
 function extractSPARQLValue(val, solouri) {
 	if (val == null || val.type === "bnode") // nunca incluyo blank nodes 
 		return null;	
@@ -990,45 +1021,56 @@ function extractSPARQLValue(val, solouri) {
 		return null;
 		
 	// a partir de aquí los literales
+	const text = val.value;
 	
 	// literal con etiqueta de idioma
 	if (val["xml:lang"] != null)
-		return { [val["xml:lang"]] : val.value };
+		return { [val["xml:lang"]] : text };
 
 	// literales sin datatype
 	if (!val.datatype)
-		return val.value;
+		return text;
 
-	// fecha
-	if (val.datatype === "http://www.w3.org/2001/XMLSchema#dateTime") {
-		const d = new Date(val.value);
-		return isNaN(d.getTime()) ? val.value : d.toISOString();
+	// enteros
+	if (XSD_INTEGER_TYPES.has(val.datatype)) {
+		const t = text.trim();
+		if (!/^[+-]?\d+$/.test(t))
+			return text;
+		const n = Number(t);
+		return Number.isSafeInteger(n) ? n : BigInt(t).toString();
+	}
+
+	// decimales y coma flotante (INF, -INF y NaN no caben en JSON: se omiten)
+	if (XSD_DECIMAL_TYPES.has(val.datatype)) {
+		const t = text.trim();
+		if (/^(?:[+-]?INF|NaN)$/.test(t))
+			return null;
+		if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(t))
+			return text;
+		return Number(t);
+	}
+
+	// fecha y hora
+	if (XSD_DATETIME_TYPES.has(val.datatype)) {
+		const m = SPARQL_DATETIME.exec(text.trim());
+		if (!m)
+			return text;
+		const d = new Date(m[1] + (m[2] ?? "Z"));
+		return isNaN(d.getTime()) ? text : d.toISOString();
 	}
 
 	// booleano
-	if (val.datatype === "http://www.w3.org/2001/XMLSchema#boolean")
-		return ["true", "1"].includes(val.value);
+	if (val.datatype === XSD_NS + "boolean") {
+		const t = text.trim();
+		if (t === "true" || t === "1")
+			return true;
+		if (t === "false" || t === "0")
+			return false;
+		return text;
+	}
 
-	// números
-	const numericTypes = new Set([
-		"http://www.w3.org/2001/XMLSchema#decimal",
-		"http://www.w3.org/2001/XMLSchema#integer",
-		"http://www.w3.org/2001/XMLSchema#double",
-		"http://www.w3.org/2001/XMLSchema#float"
-	]);
-	if (numericTypes.has(val.datatype))
-		return Number(val.value);
-
-	// string explícito
-	if (val.datatype === "http://www.w3.org/2001/XMLSchema#string")
-		return val.value;
-
-	// datatype desconocido:
-	// intento convertir a número y, si no puedo, devuelvo el valor textual
-	const n = Number(val.value);
-	if (!isNaN(n))
-		return n;
-	return val.value;
+	// xsd:string, xsd:date, rdf:langString sin etiqueta, geo:wktLiteral, datatypes propios…: el texto
+	return text;
 }
 
 
@@ -1042,7 +1084,9 @@ function extractSPARQLValue(val, solouri) {
 const OUTPUT_EXPRESSIONS = {
 	"xsd:string": col => `TRY_CAST(${col} AS VARCHAR)`,
 	"xsd:date": col => `strftime(TRY_CAST(${col} AS DATE), '%Y-%m-%d')`,
-	"xsd:dateTime": col => `strftime(TRY_CAST(${col} AS TIMESTAMP), '%Y-%m-%dT%H:%M:%SZ')`,
+	// dic-26 (revisión de lecturas): como instante (TIMESTAMPTZ), que sale en ISO 8601 en UTC con milisegundos, igual
+	// que sin datatype; antes se quitaban los milisegundos
+	"xsd:dateTime": col => `TRY_CAST(${col} AS TIMESTAMPTZ)`,
 	"xsd:integer": col => `TRY_CAST(${col} AS BIGINT)`,
 	"xsd:decimal": col => `TRY_CAST(${col} AS DOUBLE)`,
 	"xsd:boolean": col => `TRY_CAST(${col} AS BOOLEAN)`,

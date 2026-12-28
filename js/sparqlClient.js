@@ -220,6 +220,10 @@ async function sendQuery(endpoint, querytemp, pars, define, qinfo, detail = {}) 
 			log.debug({ event: 'sparql', endpoint: endpoint.id, query, attempt, ms: elapsed });
 			const json = await response.json();
 			json.query = query;
+			// dic-26 (revisión de lecturas): Virtuoso recorta los resultados en ResultSetMaxRows y lo avisa con esta
+			// cabecera; las lecturas paginadas siguen con la página siguiente (no va en la respuesta de /query)
+			if (response.headers.get('x-sparql-maxrows') != null)
+				Object.defineProperty(json, 'truncated', { value: true });
 			return json;
 		}
 

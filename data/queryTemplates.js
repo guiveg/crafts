@@ -84,12 +84,13 @@ VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 WHERE {\n\
 VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 {{{unionsblock}}}\n\
-}{{#limit}} LIMIT {{.}}{{/limit}}\
+}{{#orderBy}} ORDER BY {{.}}{{/orderBy}}{{#limit}} LIMIT {{.}}{{/limit}}\
 {{#offset}}\nOFFSET {{.}}{{/offset}}',
 		variables: [ "s", "pl", "o" ],
 		parameters: [
 			{ label: "subjects", type: "firi[]", optional: false },
 			{ label: "unionsblock", type: "string", optional: false },
+			{ label: "orderBy", type: "string", optional: true },
 			{ label: "limit", type: "number", optional: true },
 			{ label: "offset", type: "number", optional: true }
 		]

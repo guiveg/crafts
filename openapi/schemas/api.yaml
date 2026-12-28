@@ -1536,8 +1536,10 @@ components:
                   - number
                   - integer
                   - boolean
+                  - date
+                  - dateTime
                   - json
-                description: 'With json, the value is a literal with datatype rdf:JSON whose value is the JSON text (a JSON column, or a list or struct of the file)'
+                description: 'Type of the values in files and REST templates (required there; in SPARQL templates the endpoint gives the types). number takes the XSD type of the column (xsd:integer, xsd:decimal or xsd:double, the same in every row); date and dateTime give xsd:date and xsd:dateTime (in UTC); with json, the value is a literal with datatype rdf:JSON whose value is the JSON text (a JSON column, or a list or struct of the file)'
             required:
               - label
         parameters:
