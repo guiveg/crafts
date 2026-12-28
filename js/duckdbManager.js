@@ -1152,38 +1152,132 @@ async function checkSql(sql) {
 }
 
 // dic-26: conversión de valores DuckDB a JSON según el tipo de columna (antes, una fecha salía como {"days":N})
+// dic-26 (revisión de lecturas): se parte de los valores de DuckDB sin convertir (getRowObjects), guiados por el tipo
+// de cada columna, porque la conversión a JS de la biblioteca perdía o rompía cosas: un DECIMAL salía como double
+// (perdiendo cifras), un FLOAT con su ruido de float32 (0.1 -> 0.10000000149011612), un TIME como microsegundos, un
+// INTERVAL como objeto y una fecha fuera del rango de Date ('infinity') tumbaba la consulta entera.
+// Las filas llevan, además, el tipo de cada columna (rows.columnTypes) y el texto exacto de los DECIMAL y los enteros
+// grandes (row[EXACT]), para dar a las plantillas de consulta literales con el tipo y el valor exactos.
+const EXACT = Symbol("exact");
+const T = DuckDBTypeId;
+const INTEGER_TYPES = new Set([ T.TINYINT, T.SMALLINT, T.INTEGER, T.BIGINT, T.HUGEINT, T.UTINYINT, T.USMALLINT,
+	T.UINTEGER, T.UBIGINT, T.UHUGEINT ].filter(id => id != null));
+const FLOAT_TYPES = new Set([ T.FLOAT, T.DOUBLE ]);
+const TIMESTAMP_TYPES = new Set([ T.TIMESTAMP, T.TIMESTAMP_TZ, T.TIMESTAMP_S, T.TIMESTAMP_MS, T.TIMESTAMP_NS ].filter(id => id != null));
+const MAX_DATE_MS = 8.64e15; // límite de Date en JavaScript
 function convertRows(reader) {
 	const columnTypes = reader.columnTypes();
 	const names = reader.columnNames();
-	const rows = reader.getRowObjectsJS();
-	for (const row of rows) {
+	const exactColumns = names.filter((name, i) => columnTypes[i]?.typeId === T.DECIMAL || INTEGER_TYPES.has(columnTypes[i]?.typeId));
+	const rows = reader.getRowObjects().map(raw => {
+		const row = {};
 		for (let i = 0; i < names.length; i++)
-			row[names[i]] = convertValue(row[names[i]], columnTypes[i]?.typeId);
-	}
+			row[names[i]] = convertValue(raw[names[i]], columnTypes[i]);
+		if (exactColumns.length > 0) {
+			const exact = {};
+			for (const name of exactColumns)
+				if (raw[name] != null)
+					exact[name] = String(raw[name]);
+			Object.defineProperty(row, EXACT, { value: exact });
+		}
+		return row;
+	});
+	Object.defineProperty(rows, "columnTypes", { value: Object.fromEntries(names.map((name, i) => [ name, columnTypes[i] ])) });
 	return rows;
 }
-function convertValue(value, typeId) {
-	if (value == null)
-		return null;
-	if (value instanceof Date) {
-		if (Number.isNaN(value.getTime()))
-			return null;
-		// DATE: sólo la fecha; TIMESTAMP y compañía: ISO 8601 en UTC
-		return typeId === DuckDBTypeId.DATE ? value.toISOString().slice(0, 10) : value.toISOString();
-	}
-	if (typeof value === "bigint")
-		return value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT ? Number(value) : value.toString();
-	if (Array.isArray(value))
-		return value.map(item => convertValue(item));
-	if (value instanceof Uint8Array)
-		return Buffer.from(value).toString("base64");
-	if (typeof value === "object") {
-		const out = {};
-		for (const [k, v] of Object.entries(value))
-			out[k] = convertValue(v);
-		return out;
+// el double más corto que da el mismo float32 (0.1 y no 0.10000000149011612)
+function shortFloat(value) {
+	if (!Number.isFinite(value))
+		return value;
+	for (let digits = 1; digits <= 9; digits++) {
+		const candidate = Number(value.toPrecision(digits));
+		if (Math.fround(candidate) === value)
+			return candidate;
 	}
 	return value;
+}
+// milisegundos desde 1970 de un TIMESTAMP de cualquier precisión (BigInt), o null fuera del rango de Date
+function timestampMillis(value) {
+	const ms = value.micros != null ? value.micros / 1000n
+		: value.nanos != null ? value.nanos / 1000000n
+		: value.millis != null ? value.millis
+		: value.seconds != null ? value.seconds * 1000n
+		: null;
+	if (ms == null || ms > BigInt(MAX_DATE_MS) || ms < -BigInt(MAX_DATE_MS))
+		return null;
+	return Number(ms);
+}
+// INTERVAL como duración ISO 8601 (P1M3DT2H)
+function isoDuration({ months = 0, days = 0, micros = 0n }) {
+	const sign = micros < 0n ? -1n : 1n;
+	let rest = micros * sign;
+	const hours = rest / 3600000000n;
+	rest -= hours * 3600000000n;
+	const minutes = rest / 60000000n;
+	rest -= minutes * 60000000n;
+	const seconds = Number(rest) / 1e6;
+	const y = Math.trunc(months / 12), m = months % 12;
+	let out = "P" + (y ? y + "Y" : "") + (m ? m + "M" : "") + (days ? days + "D" : "");
+	const neg = sign < 0n ? "-" : "";
+	const time = (hours ? neg + hours + "H" : "") + (minutes ? neg + minutes + "M" : "") + (seconds ? neg + seconds + "S" : "");
+	if (time)
+		out += "T" + time;
+	return out === "P" ? "PT0S" : out;
+}
+function convertValue(value, type) {
+	if (value == null)
+		return null;
+	const id = type?.typeId;
+	if (typeof value === "bigint")
+		return value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT ? Number(value) : value.toString();
+	if (typeof value === "number") {
+		// NaN e infinito no son valores en JSON
+		if (!Number.isFinite(value))
+			return null;
+		return id === T.FLOAT ? shortFloat(value) : value;
+	}
+	if (typeof value !== "object")
+		return value;
+	switch (id) {
+		case T.DECIMAL:
+			return value.toDouble();
+		case T.DATE: {
+			// fecha ISO (AAAA-MM-DD); 'infinity' y años de más de cuatro cifras no son fechas ISO
+			const text = String(value);
+			return /^\d{4}-\d\d-\d\d$/.test(text) ? text : null;
+		}
+		case T.TIME:
+		case T.TIME_TZ:
+			return String(value);
+		case T.INTERVAL:
+			return isoDuration(value);
+		case T.BLOB:
+			return Buffer.from(value.bytes).toString("base64");
+		case T.LIST:
+		case T.ARRAY:
+			return value.items.map(item => convertValue(item, type.valueType));
+		case T.STRUCT: {
+			const out = {};
+			type.entryNames.forEach((name, i) => out[name] = convertValue(value.entries[name], type.entryTypes[i]));
+			return out;
+		}
+		case T.MAP: {
+			const entries = value.entries.map(({ key, value: v }) => ({ key: convertValue(key, type.keyType), value: convertValue(v, type.valueType) }));
+			// con claves de texto o números, un objeto; si no, la lista de pares
+			return entries.every(e => typeof e.key === "string" || typeof e.key === "number")
+				? Object.fromEntries(entries.map(e => [ String(e.key), e.value ]))
+				: entries;
+		}
+	}
+	if (TIMESTAMP_TYPES.has(id)) {
+		// instante ISO 8601 en UTC con milisegundos (DuckDB trabaja en UTC: un TIMESTAMP sin zona se toma como UTC)
+		const ms = timestampMillis(value);
+		return ms == null ? null : new Date(ms).toISOString();
+	}
+	if (value instanceof Uint8Array)
+		return Buffer.from(value).toString("base64");
+	// UUID, BIT, ENUM, UNION y otros: su texto
+	return String(value);
 }
 
 // consulta parametrizada por fichero
@@ -1216,10 +1310,11 @@ function toBindings(qtemp, rows, query) {
 		},
 		query
 	};
+	const columnTypes = rows.columnTypes ?? {};
 	for (const row of rows) {
 		const binding = {};
 		for (const v of qtemp.variables) {
-			const formattedValue = formatBinding(row[v.label], v.type);
+			const formattedValue = formatBinding(row[v.label], v.type, columnTypes[v.label], row[EXACT]?.[v.label]);
 			if (formattedValue !== null)
 				binding[v.label] = formattedValue;
 		}
@@ -1233,10 +1328,34 @@ const literal = (datatype, value) => ({
 	datatype: XSD + datatype,
 	value: String(value)
 });
-function formatBinding(value, type) {
+// dic-26 (revisión de lecturas): con el tipo de la columna, un "number" lleva el tipo XSD de la columna (xsd:integer
+// para los enteros, xsd:decimal con su valor exacto para DECIMAL, xsd:double para FLOAT y DOUBLE), igual en todas las
+// filas; antes dependía de cada valor (21.0 de un DOUBLE salía como xsd:integer "21"). Sin tipo de columna (texto),
+// se deduce de cada valor, como antes. "date" y "dateTime" dan xsd:date y xsd:dateTime
+function formatBinding(value, type, column, exact) {
 	if (value == null)
 		return null;
+	const id = column?.typeId;
+	if (type === "number" && id != null) {
+		if (INTEGER_TYPES.has(id))
+			return formatInteger(exact ?? value);
+		if (id === T.DECIMAL)
+			return exact != null ? literal("decimal", exact) : formatNumber(value);
+		if (FLOAT_TYPES.has(id))
+			return formatDouble(value);
+	}
+	if (type === "integer" && id === T.DECIMAL && exact != null) {
+		// un DECIMAL sin parte fraccionaria (21.000) es un entero
+		const m = /^([+-]?\d+)(?:\.0*)?$/.exec(exact);
+		return m ? literal("integer", BigInt(m[1])) : null;
+	}
+	if (type === "integer" && INTEGER_TYPES.has(id))
+		return formatInteger(exact ?? value);
 	switch (type) {
+		case "date":
+			return typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value) ? literal("date", value) : null;
+		case "dateTime":
+			return formatDateTime(value);
 		case "iri":
 			if (typeof value !== "string")
 				return null;
@@ -1313,6 +1432,27 @@ function formatNumber(value) {
 			? literal("double", s)
 			: null;
 	return null;
+}
+function formatDouble(value) {
+	if (typeof value !== "number")
+		return formatNumber(value);
+	if (Number.isNaN(value))
+		return literal("double", "NaN");
+	if (!Number.isFinite(value))
+		return literal("double", value > 0 ? "INF" : "-INF");
+	return literal("double", value);
+}
+// instante ISO 8601: con zona, se pasa a UTC; sin zona, se toma como UTC (como hace DuckDB, que trabaja en UTC)
+const ISO_DATETIME = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)(Z|[+-]\d\d(?::?\d\d)?)?$/;
+function formatDateTime(value) {
+	if (typeof value !== "string")
+		return null;
+	const m = ISO_DATETIME.exec(value.trim());
+	if (!m)
+		return null;
+	const zone = m[3] == null ? "Z" : m[3].length === 3 ? m[3] + ":00" : m[3];
+	const date = new Date(`${m[1]}T${m[2]}${zone}`);
+	return Number.isNaN(date.getTime()) ? null : literal("dateTime", date.toISOString());
 }
 function formatBoolean(value) {
 	if (value === true || value === 1 || value === 1n || value === "1")
