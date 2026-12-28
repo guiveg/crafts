@@ -134,7 +134,7 @@ Third-party REST API that answers JSON (fase 4), used by query templates and ext
 | `targets[].embed` | boolean |  | Embed the resources of targetId in the response instead of giving only their IRIs |
 | `notest` | boolean |  | Do not check this element with a test query when the API is published |
 | `writable` | boolean |  | Whether PUT, PATCH and DELETE of resources are allowed for this element (default true) |
-| `write` | [object](#model-write) |  | The element is written in the writable file of its only extractor (an invertible mapping, checked when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource |
+| `write` | [object](#model-write) |  | Writes of the element with a policy. With one extractor, in its writable file (an invertible mapping, checked when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource. Without extractors, in the SPARQL endpoints of its labels (those with "sparqlUpdate"): PUT, PATCH and DELETE, with "owner", "generated" and "blocked" |
 
 #### `model[].types`
 
@@ -199,7 +199,7 @@ Only for "sparql" endpoints
 
 #### `model[].write`
 
-The element is written in the writable file of its only extractor (an invertible mapping, checked when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource
+Writes of the element with a policy. With one extractor, in its writable file (an invertible mapping, checked when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource. Without extractors, in the SPARQL endpoints of its labels (those with "sparqlUpdate"): PUT, PATCH and DELETE, with "owner", "generated" and "blocked"
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -213,12 +213,19 @@ The element is written in the writable file of its only extractor (an invertible
 | `auth.issuer` | string | yes | Name of an issuer of the server configuration |
 | `auth.audience` | string | yes | Audience of the tokens (for Google, the client ID of the app) |
 | `auth.pseudonymScope` | string |  | The same pseudonym for a user in the APIs that share this scope (by default, one per API) — pattern `^[A-Za-z0-9_-]{1,64}$` |
-| `rules` | object |  | Who can do each operation: "anyone" (no token), "user" (a valid user token), "owner" (the user in the "subject" column of the row) or a role of "roles". "replace" takes the rule of "update" if it has none. An operation without a rule is only for the owner of the API, root and the write token, who can always do everything. Without "rules", only they write |
+| `owner` | object |  | SPARQL elements: the label with the owner of each resource, set by the server when a user creates it (from the pseudonym of the user) and never changed by users. An object property takes the IRI of "iriTemplate" ({subject} is the pseudonym); a datatype property, the pseudonym. The "owner" rule matches the owner of the resource and the owner of a resource that embeds it |
+| `owner.label` | string | yes | Label of the element (a direct property) with the owner |
+| `owner.iriTemplate` | string |  | IRI of the resource of a user, with "{subject}" (for an object property) |
+| `generated` | map of string |  | SPARQL elements: labels set by the server: "createdAt" (fixed when the resource is created) or "modifiedAt" (each write), as xsd:dateTime |
+| `blocked` | object |  | SPARQL elements: users whose resource (the IRI of "owner.iriTemplate") has this label set to true cannot write (403) |
+| `blocked.element` | string | yes | Element of the resource of the user |
+| `blocked.label` | string | yes | Label of that element |
+| `rules` | object |  | Who can do each operation: "anyone" (no token), "user" (a valid user token), "owner" (the user in the "subject" column of the row; in SPARQL elements, the user of "owner", or the owner of a resource that embeds it) or a role of "roles". "replace" takes the rule of "update" if it has none. An operation without a rule is only for the owner of the API, root and the write token, who can always do everything. Without "rules", only they write |
 | `rules.create` | array of string |  | Who can do the operation: "anyone", "user", "owner" or the name of a role (an array) |
 | `rules.replace` | array of string |  | Who can do the operation: "anyone", "user", "owner" or the name of a role (an array) |
 | `rules.update` | array of string |  | Who can do the operation: "anyone", "user", "owner" or the name of a role (an array) |
 | `rules.delete` | array of string |  | Who can do the operation: "anyone", "user", "owner" or the name of a role (an array) |
-| `roles` | map of object or object |  | Roles of the users: from a claim of the token ({"claim": "groups", "values": ["moderators"]}) or from a declared file of the same endpoint with the pseudonym and the role of each user ({"file": "users", "subject": "user", "role": "role"}; GET /apis/{apiId}/me gives the pseudonym) |
+| `roles` | map of object or object or object |  | Roles of the users: from a claim of the token ({"claim": "groups", "values": ["moderators"]}), from a declared file with the pseudonym and the role of each user ({"file": "users", "subject": "user", "role": "role"}, in the endpoint of the element or in "endpoint"; GET /apis/{apiId}/me gives the pseudonym) or, in SPARQL elements, from a label of the resource of the user that is true ({"element": "Person", "label": "isModerator"}, with the IRI of "owner.iriTemplate") |
 
 ## Endpoint auth
 

@@ -312,7 +312,7 @@ async function remove(api, mel, iri, { identity } = {}) {
 		throw new WriteError('Resource not found', 404);
 }
 
-// ¿se escribe en ficheros? (elementos con "write")
-const isFileWritable = mel => mel?.write != null;
+// ¿se escribe en ficheros? (elementos con "write" y extractores; sin extractores, en SPARQL: sparqlResources.js)
+const isFileWritable = mel => mel?.write != null && (mel.extractors ?? []).length > 0;
 
 module.exports = { authorize, OPERATIONS, mappingProblems, mappingOf, isFileWritable, checkRateLimit, create, put, patch, remove };
