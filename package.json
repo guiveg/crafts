@@ -5,7 +5,7 @@
   "main": "app.js",
   "scripts": {
     "start": "node app.js",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.js",
     "migrate": "node scripts/migrate-apis.js"
   },
   "author": "Guillermo Vega-Gorgojo",

@@ -71,6 +71,15 @@ function swaggerUiSpec(js) {
 	context.window.onload();
 	return JSON.parse(JSON.stringify(received?.spec));
 }
+// opciones de Swagger UI en swagger-ui-init.js (sin la especificación)
+function swaggerUiOptions(js) {
+	let received = null;
+	const bundle = Object.assign(options => { received = options; return {}; }, { presets: { apis: {} }, plugins: { DownloadUrl: {} } });
+	const context = { window: { location: { search: '', origin: 'http://localhost' } }, SwaggerUIBundle: bundle, SwaggerUIStandalonePreset: {} };
+	require('node:vm').runInNewContext(js, context);
+	context.window.onload();
+	return received;
+}
 
 describe('composición de APIs del mismo servidor', () => {
 	before(async () => {
@@ -187,6 +196,9 @@ describe('composición de APIs del mismo servidor', () => {
 		assert.equal(crafts.status, 200);
 		assert.match(String(crafts.data), /\/apis\/\{apiId\}\/docs\//);
 		assert.doesNotMatch(String(crafts.data), /\/query\/todas/);
+		// dic-26: sin resaltado de sintaxis (con respuestas grandes bloqueaba el navegador), en las dos
+		assert.equal(swaggerUiOptions(String(init.data)).syntaxHighlight, false);
+		assert.equal(swaggerUiOptions(String(crafts.data)).syntaxHighlight, false);
 	});
 
 	test('no se borra una API que usan otras', async () => {
