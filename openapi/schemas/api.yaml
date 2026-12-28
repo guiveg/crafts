@@ -58,32 +58,6 @@ components:
               type: integer
               minimum: 1
               description: Maximum number of IRIs per call to /resources for this API (at most the server limit)
-            geometries:
-              type: object
-              additionalProperties: false
-              description: >
-                Public store of polygons (POST /apis/{apiId}/geometries, GET /apis/{apiId}/geometries/{geometryId}),
-                identified by the SHA-256 of their content. Its presence enables the store; the limits are optional
-              properties:
-                maxVertices:
-                  type: integer
-                  minimum: 4
-                  description: Maximum number of vertices of a geometry (default 5000)
-                maxBytes:
-                  type: integer
-                  minimum: 1024
-                  description: Maximum size of a geometry in canonical JSON (default 307200)
-                bbox:
-                  type: array
-                  minItems: 4
-                  maxItems: 4
-                  items:
-                    type: number
-                  description: Area where the geometries must fall, [west, south, east, north] (default Spain and Portugal)
-                maxStored:
-                  type: integer
-                  minimum: 1
-                  description: Maximum number of geometries stored in the API (default 200000)
         endpoints:
           type: array
           items:
@@ -527,6 +501,42 @@ components:
               writable:
                 type: boolean
                 description: Whether PUT, PATCH and DELETE of resources are allowed for this element (default true)
+              write:
+                type: object
+                additionalProperties: false
+                description: >-
+                  The element is written in the writable file of its only extractor (an invertible mapping, checked
+                  when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource
+                properties:
+                  operations:
+                    type: array
+                    minItems: 1
+                    uniqueItems: true
+                    items:
+                      type: string
+                      enum:
+                        - create
+                        - replace
+                        - update
+                        - delete
+                    description: Operations allowed (default all of them)
+                  rateLimit:
+                    type: object
+                    additionalProperties: false
+                    description: Writes per address and time window with the tokens of the API (the owner and root are not limited)
+                    properties:
+                      windowMs:
+                        type: integer
+                        minimum: 1000
+                      max:
+                        type: integer
+                        minimum: 1
+                    required:
+                      - windowMs
+                      - max
+                  maxBodyBytes:
+                    type: integer
+                    minimum: 1
             required:
               - id
         queryTemplates:
@@ -755,6 +765,95 @@ components:
           uniqueItems: true
           items:
             type: string
+        writable:
+          type: boolean
+          description: >-
+            The file can be written row by row (PATCH .../files/{alias}) and through the resources of the elements
+            with "write". It needs "columns" and "primaryKey"; the table is created when the API is published
+        generated:
+          type: object
+          description: >-
+            Values set by the server, which clients cannot set: "uuid", "createdAt", "modifiedAt", or the hash of
+            some columns ({"hash": [columns], "length": 22}: SHA-256 of their canonical JSON, RFC 8785, in base64url)
+          additionalProperties:
+            oneOf:
+              - type: string
+                enum:
+                  - uuid
+                  - createdAt
+                  - modifiedAt
+              - type: object
+                additionalProperties: false
+                properties:
+                  hash:
+                    type: array
+                    minItems: 1
+                    uniqueItems: true
+                    items:
+                      type: string
+                  length:
+                    type: integer
+                    minimum: 16
+                    maximum: 43
+                required:
+                  - hash
+        checks:
+          type: object
+          description: Checks of the values of some columns before writing them
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            properties:
+              geojson:
+                type: object
+                additionalProperties: false
+                description: >-
+                  A GeoJSON geometry (or a Feature with one, whose properties are dropped), with its coordinates
+                  rounded to "precision" decimals and its rings closed, so that the same geometry is always stored
+                  (and hashed) in the same way
+                properties:
+                  types:
+                    type: array
+                    minItems: 1
+                    uniqueItems: true
+                    items:
+                      type: string
+                      enum:
+                        - Point
+                        - MultiPoint
+                        - LineString
+                        - MultiLineString
+                        - Polygon
+                        - MultiPolygon
+                  maxVertices:
+                    type: integer
+                    minimum: 1
+                    description: Default 10000
+                  bbox:
+                    type: array
+                    minItems: 4
+                    maxItems: 4
+                    items:
+                      type: number
+                    description: "[west, south, east, north]"
+                  precision:
+                    type: integer
+                    minimum: 0
+                    maximum: 15
+        limits:
+          type: object
+          additionalProperties: false
+          properties:
+            maxRows:
+              type: integer
+              minimum: 1
+            maxRowBytes:
+              type: integer
+              minimum: 1
+        snapshots:
+          type: integer
+          minimum: 0
+          description: Parquet copies kept of a writable file before it is replaced with PUT (default 5)
         csv:
           type: object
           additionalProperties: false
@@ -1075,6 +1174,9 @@ components:
                   - string
                   - integer
                   - number
+            iriTemplate:
+              type: string
+              description: Mustache template of the IRI with the named groups of iriRegex (needed by elements with "write")
           required:
             - iriRegex
         inputs:

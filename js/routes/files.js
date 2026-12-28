@@ -11,6 +11,7 @@ const lastModified = require('../lastModified');
 const { HttpError, route, sendError } = require('../http/errors');
 const { requireReadAccess, requireWriteAccess, loadApi, loadFilesEndpoint } = require('../http/access');
 const upload = require('../http/upload');
+const fileWriter = require('../fileWriter');
 
 const router = express.Router();
 const FILES = '/apis/:apiId/:endpoint/files';
@@ -125,12 +126,52 @@ router.put(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint, ro
 	res.status(body.status).json(body);
 }));
 
+// dic-26 (fase 5): FILAS DE UN FICHERO ESCRIBIBLE
+// { "upsert": [filas], "delete": [claves] }, en una transacción; con If-Match, sólo si el fichero no ha cambiado
+router.patch(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint, route('File rows error', async (req, res) => {
+	const { apiId, endpoint, alias } = req.params;
+	const decl = res.locals.api.config.endpoints.find(ep => ep.id === endpoint)?.files?.find(f => f.alias === alias);
+	if (decl?.writable !== true)
+		throw new HttpError(405, `The file "${alias}" is not declared as "writable"`);
+	let changes;
+	try {
+		const now = new Date();
+		changes = {
+			upsert: (req.body.upsert ?? []).map(row => fileWriter.prepareRow(decl, row, { mode: 'create', now,
+				// la clave de una fila que ya existe se puede dar aunque sea generada
+				keyFromIri: Object.fromEntries(decl.primaryKey.filter(col => row?.[col] != null).map(col => [col, row[col]])) })),
+			delete: (req.body.delete ?? []).map(key => fileWriter.prepareKey(decl, key))
+		};
+	} catch (error) {
+		if (error instanceof fileWriter.WriteError)
+			throw new HttpError(error.status, 'Invalid request: ' + error.message);
+		throw error;
+	}
+	let result;
+	try {
+		result = await duckdbManager.writeRows(apiId, endpoint, decl, changes, { ifMatch: req.get('If-Match') ?? null });
+	} catch (error) {
+		if (error instanceof duckdbManager.RowWriteError)
+			throw new HttpError(error.status, (error.status === 400 ? 'Invalid request: ' : '') + error.message);
+		throw error;
+	}
+	lastModified.invalidate(apiId, ...cleanSharingCaches(apiId, endpoint));
+	const etag = await duckdbManager.getFileEtag(apiId, endpoint, alias);
+	res.set('ETag', etag);
+	res.status(200).json({ status: 200, message: 'Rows written', inserted: result.inserted, updated: result.updated,
+		deleted: result.deleted, etag, file: result.file });
+}));
+
 // BORRADO
 router.delete(`${FILES}/:alias`, requireWriteAccess, loadApi, loadFilesEndpoint, route('File deletion error', async (req, res) => {
 	const { apiId, endpoint, alias } = req.params;
 	const deleted = await duckdbManager.deleteFile(apiId, endpoint, alias);
 	if (deleted == null)
 		throw new HttpError(404, `File not found: "${alias}"`);
+	// dic-26 (fase 5): un fichero escribible sigue existiendo, vacío
+	const decl = res.locals.api.config.endpoints.find(ep => ep.id === endpoint)?.files?.find(f => f.alias === alias);
+	if (decl?.writable === true)
+		await duckdbManager.ensureWritableTable(apiId, endpoint, decl);
 	// dic-26: con el fichero desaparece su fecha; toco las configuraciones para que Last-Modified avance
 	await lastModified.touch(...new Set([apiId, ...cleanSharingCaches(apiId, endpoint)]));
 	res.status(200).json({ status: 200, message: 'File deleted' });

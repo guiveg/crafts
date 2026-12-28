@@ -13,6 +13,18 @@ components:
           type: string
         location:
           type: string
+        iri:
+          type: string
+          description: IRI of the resource created or written (writable elements)
+        inserted:
+          type: integer
+        updated:
+          type: integer
+        deleted:
+          type: integer
+        etag:
+          type: string
+          description: ETag of the file after the write (rows of a writable file)
         url:
           type: string
           format: uri

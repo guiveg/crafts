@@ -51,13 +51,9 @@ config.maxUploadBytes ??= 2 * 1024 * 1024 * 1024;
 const DEFAULT_RATE_LIMITS = {
 	registration: { windowMs: 60 * 60 * 1000, limit: 10 },
 	activation: { windowMs: 15 * 60 * 1000, limit: 30 },
-	failedAuth: { windowMs: 15 * 60 * 1000, limit: 30 },
-	// dic-26: geometrías subidas al almacén público de una API (POST /apis/{apiId}/geometries)
-	geometries: { windowMs: 60 * 60 * 1000, limit: 60 }
+	failedAuth: { windowMs: 15 * 60 * 1000, limit: 30 }
 };
 config.rateLimits = { ...DEFAULT_RATE_LIMITS, ...(config.rateLimits ?? {}) };
-// dic-26: carpeta del almacén público de geometrías de las APIs con options.geometries (js/geometryStore.js)
-config.geometriesDir ??= path.join(__dirname, '..', 'data', 'geometries');
 // pool de instancias DuckDB: las que no se usan en idleMs se cierran (y se reabren al pedirlas)
 config.duckdbPool = { idleMs: 10 * 60 * 1000, ...(config.duckdbPool ?? {}) };
 

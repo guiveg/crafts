@@ -246,6 +246,10 @@ async function deploy(api) {
 	const limits = userStore.getDuckdbLimits(api.owner);
 	for (const ep of changes.added)
 		await duckdbManager.initializeEndpoint(apiId, ep.id, limits, { dataset: ep.dataset, owner: api.owner });
+	// dic-26 (fase 5): tablas de los ficheros escribibles (creadas vacías, o convertidas a su declaración)
+	for (const ep of api.config.endpoints.filter(e => e.type === 'files'))
+		for (const decl of (ep.files ?? []).filter(f => f.writable === true))
+			await duckdbManager.ensureWritableTable(apiId, ep.id, decl);
 	apis[apiId] = api;
 	logger.info(`API "${apiId}" has been deployed`, { event: 'api' });
 }
