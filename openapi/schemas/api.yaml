@@ -614,16 +614,22 @@ components:
                   rateLimit:
                     type: object
                     additionalProperties: false
-                    description: Writes per address and time window with the tokens of the API (the owner and root are not limited)
+                    description: Writes per address (or per user) and time window; the owner and root (with their login) are not limited
                     properties:
                       windowMs:
                         description: "Length of the window, in milliseconds"
                         type: integer
                         minimum: 1000
                       max:
-                        description: "Writes allowed per address in each window"
+                        description: "Writes allowed per address (or user) in each window"
                         type: integer
                         minimum: 1
+                      per:
+                        description: '"address" (default) or "subject": per user when the write comes with a user token'
+                        type: string
+                        enum:
+                          - address
+                          - subject
                     required:
                       - windowMs
                       - max
@@ -631,6 +637,78 @@ components:
                     description: "Largest body of a write, in bytes (413 above)"
                     type: integer
                     minimum: 1
+                  auth:
+                    type: object
+                    additionalProperties: false
+                    description: >-
+                      Users of an app write with their own identity: a JWT ("Authorization: Bearer") of an issuer
+                      configured in the server (issuers in data/config.js), for this audience. The server keeps a
+                      pseudonym of the user, never the token, its subject or its email
+                    properties:
+                      issuer:
+                        description: Name of an issuer of the server configuration
+                        type: string
+                      audience:
+                        description: Audience of the tokens (for Google, the client ID of the app)
+                        type: string
+                      pseudonymScope:
+                        description: The same pseudonym for a user in the APIs that share this scope (by default, one per API)
+                        type: string
+                        pattern: ^[A-Za-z0-9_-]{1,64}$
+                    required:
+                      - issuer
+                      - audience
+                  rules:
+                    type: object
+                    additionalProperties: false
+                    description: >-
+                      Who can do each operation: "anyone" (no token), "user" (a valid user token), "owner" (the user in
+                      the "subject" column of the row) or a role of "roles". "replace" takes the rule of "update" if it
+                      has none. An operation without a rule is only for the owner of the API, root and the write token,
+                      who can always do everything. Without "rules", only they write
+                    properties:
+                      create:
+                        $ref: "#/components/schemas/WriteRule"
+                      replace:
+                        $ref: "#/components/schemas/WriteRule"
+                      update:
+                        $ref: "#/components/schemas/WriteRule"
+                      delete:
+                        $ref: "#/components/schemas/WriteRule"
+                  roles:
+                    type: object
+                    description: >-
+                      Roles of the users: from a claim of the token ({"claim": "groups", "values": ["moderators"]}) or
+                      from a declared file of the same endpoint with the pseudonym and the role of each user
+                      ({"file": "users", "subject": "user", "role": "role"}; GET /apis/{apiId}/me gives the pseudonym)
+                    additionalProperties:
+                      oneOf:
+                        - type: object
+                          additionalProperties: false
+                          properties:
+                            claim:
+                              type: string
+                            values:
+                              type: array
+                              minItems: 1
+                              items:
+                                type: string
+                          required:
+                            - claim
+                            - values
+                        - type: object
+                          additionalProperties: false
+                          properties:
+                            file:
+                              type: string
+                            subject:
+                              type: string
+                            role:
+                              type: string
+                          required:
+                            - file
+                            - subject
+                            - role
             required:
               - id
         queryTemplates:
@@ -645,6 +723,14 @@ components:
         - endpoints
         - model
         - queryTemplates
+    WriteRule:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      description: Who can do the operation ("anyone", "user", "owner" or the name of a role)
+      items:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,64}$
     TransformsBasic:
       type: array
       minItems: 1
@@ -900,8 +986,10 @@ components:
         generated:
           type: object
           description: >-
-            Values set by the server, which clients cannot set: "uuid", "createdAt", "modifiedAt", or the hash of
-            some columns ({"hash": [columns], "length": 22}: SHA-256 of their canonical JSON, RFC 8785, in base64url)
+            Values set by the server, which clients cannot set: "uuid", "createdAt", "modifiedAt", "subject" (the
+            pseudonym of the user who created the row, which never changes), "modifiedBy" (the pseudonym of the last
+            user who changed it), or the hash of some columns ({"hash": [columns], "length": 22}: SHA-256 of their
+            canonical JSON, RFC 8785, in base64url). "subject" and "modifiedBy" need an element with "write.auth"
           additionalProperties:
             oneOf:
               - type: string
@@ -909,6 +997,8 @@ components:
                   - uuid
                   - createdAt
                   - modifiedAt
+                  - subject
+                  - modifiedBy
               - type: object
                 additionalProperties: false
                 properties:

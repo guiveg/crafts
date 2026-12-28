@@ -5,6 +5,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       tags:
         - file
       operationId: listFiles
@@ -56,6 +57,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       tags:
         - file
       operationId: getFile
@@ -136,6 +138,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       tags:
         - file
       operationId: putFile
@@ -248,6 +251,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       tags:
         - file
       operationId: patchFile
@@ -356,6 +360,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       tags:
         - file
       operationId: deleteFile

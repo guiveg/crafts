@@ -95,6 +95,9 @@ function requestEntry(req, res, time, kind) {
 		entry.user = req.login;
 	if (req.token != null)
 		entry.token = util.shortHash(req.token);
+	// dic-26 (fase 5, paso 2): el usuario final, por un hash corto de su seudónimo
+	if (req.subject != null)
+		entry.subject = util.shortHash(req.subject);
 	if (req.clientIp != null)
 		entry.clientIP = req.clientIp;
 	if (req.params?.apiId != null)

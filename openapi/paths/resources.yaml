@@ -5,6 +5,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       tags:
         - resource
       operationId: getResource
@@ -73,6 +74,8 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
+        - {}
       tags:
         - resource
       operationId: putResource
@@ -173,6 +176,8 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
+        - {}
       tags:
         - resource
       operationId: postResource
@@ -257,6 +262,8 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
+        - {}
       tags:
         - resource
       operationId: patchResource
@@ -356,6 +363,8 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
+        - {}
       tags:
         - resource
       operationId: deleteResource
@@ -430,6 +439,7 @@ paths:
       security:
         - BasicAuth: []
         - BearerAuth: []
+        - CraftsToken: []
       tags:
         - resource
       operationId: getResources
@@ -500,6 +510,62 @@ paths:
                 $ref: "#/components/schemas/ApiResponse"
         "429":
           description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/me:
+    get:
+      summary: The pseudonym and the roles of the user of a token (a JWT) in an element with "write.auth"
+      security:
+        - BearerAuth: []
+      tags:
+        - resource
+      operationId: getMe
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: The id of the API
+        - name: id
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Element with "write.auth" (not needed if the API has only one)
+      responses:
+        "200":
+          description: The user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subject:
+                    type: string
+                  element:
+                    type: string
+                  roles:
+                    type: array
+                    items:
+                      type: string
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          description: Unauthorized
           content:
             application/json:
               schema:

@@ -13,6 +13,7 @@ const fileWriter = require('../fileWriter');
 const modelValidator = require('../modelValidator');
 const { HttpError, route } = require('../http/errors');
 const access = require('../http/access');
+const writeAuth = require('../writeAuth');
 
 const router = express.Router();
 
@@ -38,13 +39,22 @@ const requireWritable = (req, res, next) => {
 const writeInfo = req => telemetry.qinfoOf(req, { nocache: true });
 
 // dic-26 (fase 5): escritura en ficheros: límite por IP del elemento, errores de la petición y limpieza de cachés
+// dic-26 (fase 5, paso 2): con reglas, quién escribe (writeAuth.identify) se pasa a la operación, que las aplica
 async function fileWrite(req, res, operation) {
 	const { api, mel } = res.locals;
 	try {
-		// el límite por dirección es para las escrituras con los tokens de la API (no para el dueño ni root)
-		if (req.token != null)
-			fileResources.checkRateLimit(mel, api.config.apiId, req.ip);
-		const result = await operation();
+		let identity = null;
+		if (writeAuth.hasRules(mel)) {
+			try {
+				identity = await writeAuth.identify(req, api, mel);
+			} catch (error) {
+				throw new HttpError(error.status ?? 401, error.message);
+			}
+		}
+		// el límite de escrituras es para todos menos el dueño y root (con su usuario)
+		if (req.login == null)
+			fileResources.checkRateLimit(mel, api.config.apiId, req.ip, identity?.user?.subject);
+		const result = await operation(identity);
 		// cambian los datos de la API y de las que comparten su almacenamiento (y su Last-Modified)
 		const { endpoint } = fileResources.mappingOf(api, mel);
 		const sharing = duckdbManager.apisSharing(api.config.apiId, endpoint);
@@ -97,7 +107,7 @@ router.get('/apis/:apiId/resources', access.requireReadToken, access.loadApi, ac
 	}));
 
 // CREACIÓN O REEMPLAZO
-router.put('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
+router.put('/apis/:apiId/resource', access.requireResourceWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	route('Resource create or replace error', async (req, res) => {
 		const { iri } = req.query;
 		const { api, mel } = res.locals;
@@ -107,7 +117,7 @@ router.put('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, a
 			const ifNoneMatch = req.get('If-None-Match');
 			if (ifNoneMatch != null && ifNoneMatch.trim() !== '*')
 				throw new HttpError(400, 'Invalid request: only "If-None-Match: *" is supported');
-			const { created } = await fileWrite(req, res, () => fileResources.put(api, mel, iri, req.body, { ifNoneMatch: ifNoneMatch != null }));
+			const { created } = await fileWrite(req, res, identity => fileResources.put(api, mel, iri, req.body, { ifNoneMatch: ifNoneMatch != null, identity }));
 			const loc = resourceLocation(api.config.apiId, mel.id, iri);
 			res.location(loc);
 			res.loc = loc;
@@ -137,12 +147,12 @@ router.put('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, a
 	}));
 
 // dic-26 (fase 5): CREACIÓN CON IDENTIFICADOR DEL SERVIDOR (elementos con "write" cuya clave pone el servidor)
-router.post('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement,
+router.post('/apis/:apiId/resource', access.requireResourceWriteAccess, access.loadApi, access.loadModelElement,
 	route('Resource creation error', async (req, res) => {
 		const { api, mel } = res.locals;
 		if (!fileResources.isFileWritable(mel))
 			throw new HttpError(405, `POST is only for elements with "write"; use PUT with the IRI of the resource`);
-		const { iri, created } = await fileWrite(req, res, () => fileResources.create(api, mel, req.body));
+		const { iri, created } = await fileWrite(req, res, identity => fileResources.create(api, mel, req.body, { identity }));
 		const loc = resourceLocation(api.config.apiId, mel.id, iri);
 		res.location(loc);
 		res.loc = loc;
@@ -151,11 +161,11 @@ router.post('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, 
 	}));
 
 // ACTUALIZACIÓN PARCIAL (JSON Patch)
-router.patch('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
+router.patch('/apis/:apiId/resource', access.requireResourceWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	access.requireValidIri, route('Resource update error', async (req, res) => {
 		const { api, mel } = res.locals;
 		if (fileResources.isFileWritable(mel)) {
-			await fileWrite(req, res, () => fileResources.patch(api, mel, req.query.iri, req.body));
+			await fileWrite(req, res, identity => fileResources.patch(api, mel, req.query.iri, req.body, { identity }));
 			return res.status(200).json({ status: 200, message: 'Resource updated' });
 		}
 		try {
@@ -172,11 +182,11 @@ router.patch('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi,
 	}));
 
 // BORRADO
-router.delete('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
+router.delete('/apis/:apiId/resource', access.requireResourceWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	access.requireValidIri, route('Resource delete error', async (req, res) => {
 		const { api, mel } = res.locals;
 		if (fileResources.isFileWritable(mel)) {
-			await fileWrite(req, res, () => fileResources.remove(api, mel, req.query.iri));
+			await fileWrite(req, res, identity => fileResources.remove(api, mel, req.query.iri, { identity }));
 			return res.status(200).json({ status: 200, message: 'Resource deleted' });
 		}
 		const datos = await resourceUpdater.deleteResource(req.query.iri, mel, api, writeInfo(req));
@@ -186,5 +196,34 @@ router.delete('/apis/:apiId/resource', access.requireWriteAccess, access.loadApi
 			message: `Resource deleted. #queries: ${datos.numberOfQueries}. #deleted triples: ${datos.deletedTriples}`
 		});
 	}));
+
+// dic-26 (fase 5, paso 2): quién es el usuario de un JWT para esta API: su seudónimo y sus roles en un elemento
+// (id; sin él, el único elemento de la API con write.auth). Para que la app sepa qué puede hacer y dé de alta roles
+router.get('/apis/:apiId/me', access.loadApi, route('User error', async (req, res) => {
+	const { api } = res.locals;
+	if (req.jwt == null)
+		throw new HttpError(401, 'Unauthorized: send the token of the user (a JWT) as "Authorization: Bearer"');
+	let mel;
+	if (req.query.id != null) {
+		mel = api.modelById[req.query.id];
+		if (mel?.write?.auth == null)
+			throw new HttpError(400, `Invalid request: the element "${req.query.id}" does not accept user tokens`);
+	}
+	else {
+		const withAuth = api.config.model.filter(m => m.write?.auth != null);
+		if (withAuth.length !== 1)
+			throw new HttpError(400, 'Invalid request: include the "id" of an element with "write.auth"');
+		mel = api.modelById[withAuth[0].id];
+	}
+	let identity;
+	try {
+		identity = await writeAuth.identify({ jwt: req.jwt }, api, mel);
+	} catch (error) {
+		throw new HttpError(error.status ?? 401, error.message);
+	}
+	req.subject = identity.user.subject;
+	const roles = await writeAuth.rolesOf(api, mel, fileResources.mappingOf(api, mel), identity.user);
+	res.json({ subject: identity.user.subject, element: mel.id, roles });
+}));
 
 module.exports = router;

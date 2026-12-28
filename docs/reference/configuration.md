@@ -133,12 +133,7 @@ Third-party REST API that answers JSON (fase 4), used by query templates and ext
 | `targets[].embed` | boolean |  | Embed the resources of targetId in the response instead of giving only their IRIs |
 | `notest` | boolean |  | Do not check this element with a test query when the API is published |
 | `writable` | boolean |  | Whether PUT, PATCH and DELETE of resources are allowed for this element (default true) |
-| `write` | object |  | The element is written in the writable file of its only extractor (an invertible mapping, checked when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource |
-| `write.operations` | array of string |  | Operations allowed (default all of them) — items: `create`, `replace`, `update`, `delete`; at least 1 items |
-| `write.rateLimit` | object |  | Writes per address and time window with the tokens of the API (the owner and root are not limited) |
-| `write.rateLimit.windowMs` | integer | yes | Length of the window, in milliseconds — ≥ 1000 |
-| `write.rateLimit.max` | integer | yes | Writes allowed per address in each window — ≥ 1 |
-| `write.maxBodyBytes` | integer |  | Largest body of a write, in bytes (413 above) — ≥ 1 |
+| `write` | [object](#model-write) |  | The element is written in the writable file of its only extractor (an invertible mapping, checked when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource |
 
 #### `model[].types`
 
@@ -201,6 +196,29 @@ Only for "sparql" endpoints
 | `limit` | integer |  | At most this many values per resource (one query per resource) — ≥ 1 |
 | `transforms` | [Transforms](#transforms) |  | Transforms applied in order to each value |
 
+#### `model[].write`
+
+The element is written in the writable file of its only extractor (an invertible mapping, checked when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `operations` | array of string |  | Operations allowed (default all of them) — items: `create`, `replace`, `update`, `delete`; at least 1 items |
+| `rateLimit` | object |  | Writes per address (or per user) and time window; the owner and root (with their login) are not limited |
+| `rateLimit.windowMs` | integer | yes | Length of the window, in milliseconds — ≥ 1000 |
+| `rateLimit.max` | integer | yes | Writes allowed per address (or user) in each window — ≥ 1 |
+| `rateLimit.per` | string |  | "address" (default) or "subject": per user when the write comes with a user token — one of `address`, `subject` |
+| `maxBodyBytes` | integer |  | Largest body of a write, in bytes (413 above) — ≥ 1 |
+| `auth` | object |  | Users of an app write with their own identity: a JWT ("Authorization: Bearer") of an issuer configured in the server (issuers in data/config.js), for this audience. The server keeps a pseudonym of the user, never the token, its subject or its email |
+| `auth.issuer` | string | yes | Name of an issuer of the server configuration |
+| `auth.audience` | string | yes | Audience of the tokens (for Google, the client ID of the app) |
+| `auth.pseudonymScope` | string |  | The same pseudonym for a user in the APIs that share this scope (by default, one per API) — pattern `^[A-Za-z0-9_-]{1,64}$` |
+| `rules` | object |  | Who can do each operation: "anyone" (no token), "user" (a valid user token), "owner" (the user in the "subject" column of the row) or a role of "roles". "replace" takes the rule of "update" if it has none. An operation without a rule is only for the owner of the API, root and the write token, who can always do everything. Without "rules", only they write |
+| `rules.create` | array of string |  | Who can do the operation: "anyone", "user", "owner" or the name of a role (an array) |
+| `rules.replace` | array of string |  | Who can do the operation: "anyone", "user", "owner" or the name of a role (an array) |
+| `rules.update` | array of string |  | Who can do the operation: "anyone", "user", "owner" or the name of a role (an array) |
+| `rules.delete` | array of string |  | Who can do the operation: "anyone", "user", "owner" or the name of a role (an array) |
+| `roles` | map of object or object |  | Roles of the users: from a claim of the token ({"claim": "groups", "values": ["moderators"]}) or from a declared file of the same endpoint with the pseudonym and the role of each user ({"file": "users", "subject": "user", "role": "role"}; GET /apis/{apiId}/me gives the pseudonym) |
+
 ## Endpoint auth
 
 Credentials of an endpoint, by reference to a secret (see the [how-to guides](../how-to/README.md)).
@@ -222,7 +240,7 @@ A file of a `files` endpoint, with its format, column types and primary key.
 | `columns` | map of string |  | Column names and DuckDB types (e.g. VARCHAR, INTEGER, DOUBLE, DATE, TIMESTAMP, BOOLEAN, DECIMAL(10,2), INTEGER[]); columns not declared are detected |
 | `primaryKey` | array of string |  | Columns of the primary key: unique and not empty in every upload, and a PRIMARY KEY of the DuckDB table — at least 1 items |
 | `writable` | boolean |  | The file can be written row by row (PATCH .../files/{alias}) and through the resources of the elements with "write". It needs "columns" and "primaryKey"; the table is created when the API is published |
-| `generated` | map of string or object |  | Values set by the server, which clients cannot set: "uuid", "createdAt", "modifiedAt", or the hash of some columns ({"hash": [columns], "length": 22}: SHA-256 of their canonical JSON, RFC 8785, in base64url) |
+| `generated` | map of string or object |  | Values set by the server, which clients cannot set: "uuid", "createdAt", "modifiedAt", "subject" (the pseudonym of the user who created the row, which never changes), "modifiedBy" (the pseudonym of the last user who changed it), or the hash of some columns ({"hash": [columns], "length": 22}: SHA-256 of their canonical JSON, RFC 8785, in base64url). "subject" and "modifiedBy" need an element with "write.auth" |
 | `checks` | map of object |  | Checks of the values of some columns before writing them |
 | `checks.<name>.geojson` | object |  | A GeoJSON geometry (or a Feature with one, whose properties are dropped), with its coordinates rounded to "precision" decimals and its rings closed, so that the same geometry is always stored (and hashed) in the same way |
 | `checks.<name>.geojson.types` | array of string |  | Geometry types accepted (default all of them) — items: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`; at least 1 items |

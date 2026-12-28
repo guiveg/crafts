@@ -31,3 +31,8 @@ components:
     BearerAuth:
       type: http
       scheme: bearer
+    CraftsToken:
+      type: apiKey
+      in: header
+      name: X-Crafts-Token
+      description: Token of the API, when "Authorization" carries the token of a user (a JWT)

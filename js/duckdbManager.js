@@ -1682,8 +1682,8 @@ async function writeRows(apiId, endpoint, decl, changes, options = {}) {
 		const table = quoteIdentifier(alias);
 		const columns = Object.keys(decl.columns);
 		const nonKey = columns.filter(col => !decl.primaryKey.includes(col));
-		// las columnas createdAt no se tocan al actualizar
-		const keepOnUpdate = new Set(Object.entries(decl.generated ?? {}).filter(([, g]) => g === "createdAt").map(([col]) => col));
+		// las columnas createdAt y subject (el creador) no se tocan al actualizar
+		const keepOnUpdate = new Set(Object.entries(decl.generated ?? {}).filter(([, g]) => g === "createdAt" || g === "subject").map(([col]) => col));
 		const updatable = nonKey.filter(col => !keepOnUpdate.has(col));
 		const result = { inserted: 0, updated: 0, deleted: 0, existing: [] };
 		try {

@@ -32,6 +32,9 @@ const requireSelfOrRoot = check(req => {
 const requireReadToken = check(req => {
 	if (req.token != null && !userStore.validateToken(req.token, req.params.apiId, false))
 		throw invalidToken();
+	// dic-26 (fase 5, paso 2): el JWT de un usuario no basta para leer: hace falta el token de la API
+	if (req.token == null && req.login == null && req.jwt != null)
+		throw invalidToken();
 });
 // acceso del dueño, de root o con token (de escritura si write)
 function ownerOrToken(write) {
@@ -46,6 +49,27 @@ function ownerOrToken(write) {
 }
 const requireReadAccess = ownerOrToken(false);
 const requireWriteAccess = ownerOrToken(true);
+// dic-26 (fase 5, paso 2): escritura de recursos. La seguridad de estas operaciones es opcional en la especificación
+// (para "anyone"), así que aquí se exigen las credenciales: sin reglas en el elemento, el dueño, root o el token de
+// escritura, como antes; con reglas (write.rules), quién escribe se decide en la ruta (writeAuth)
+const requireResourceWriteAccess = check((req, res) => {
+	const credentials = req.login != null || req.token != null || req.jwt != null;
+	if (req.headers.authorization != null && !credentials)
+		throw new HttpError(401, 'Unauthorized: the credentials are not valid');
+	const mel = apiRegistry.get(req.params.apiId)?.modelById?.[req.query.id];
+	if (mel?.write?.rules != null)
+		return;
+	if (!credentials)
+		throw new HttpError(401, 'Unauthorized: Authorization header required');
+	if (req.token == null && req.login == null)
+		throw new HttpError(401, 'Unauthorized: this element does not accept user tokens');
+	if (req.token != null) {
+		if (!userStore.validateToken(req.token, req.params.apiId, true))
+			throw invalidToken();
+	}
+	else if (!isRoot(req) && !isOwner(req))
+		throw forbidden();
+});
 // administración de una API existente (tokens, caché, borrado): dueño o root
 const requireApiAdmin = check(req => {
 	const owner = userStore.ownerOf(req.params.apiId);
@@ -86,6 +110,7 @@ module.exports = {
 	requireReadToken,
 	requireReadAccess,
 	requireWriteAccess,
+	requireResourceWriteAccess,
 	requireApiAdmin,
 	loadApi,
 	loadFilesEndpoint,

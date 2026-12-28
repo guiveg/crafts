@@ -68,6 +68,17 @@ const config = {
 	// validation of responses against the OpenAPI specification; by default only outside production
 	// validateResponses: true,
 	
+	// issuers of the tokens (JWT) of end users that APIs may accept (write.auth), by name; the pseudonyms of
+	// the users are computed with a key that is created in data/pseudonym.key on first use (keep it: with
+	// another key, the pseudonyms already stored no longer match anyone)
+	issuers: {
+		google: {
+			issuer: [ "https://accounts.google.com", "accounts.google.com" ],
+			jwksUri: "https://www.googleapis.com/oauth2/v3/certs",
+			algorithms: [ "RS256" ]
+		}
+	},
+
 	// root
 	root: 'changeme',
 	rootEmail: 'changeme@email.com',	
