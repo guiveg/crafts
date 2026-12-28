@@ -5,8 +5,10 @@ components:
       additionalProperties: false
       properties:
         apiId:
+          description: "Identifier of the API"
           type: string
         url:
+          description: "URL of the API"
           type: string
           format: uri
       required:
@@ -22,34 +24,44 @@ components:
             - 3
           description: Version of the configuration schema. Older configurations (without it) are migrated automatically when loaded or published
         apiId:
+          description: "Identifier of the API, also in its URL (/apis/{apiId})"
           type: string
           pattern: ^[A-Za-z0-9_-]{1,64}$
         versionCode:
+          description: "Version of this configuration, set by its author; shown as the version of the OpenAPI of the API"
           type: integer
         options:
+          description: "Options of the API; those not set take the defaults of the server (defaultOptions in data/config.js)"
           type: object
           additionalProperties: false
           properties:
             compactQueries:
+              description: "Group the types and props of an element on the same endpoint into one SPARQL query (a union), except those with altResult, orderBy, limit or offset (server default: true)"
               type: boolean
             singletonArrays:
+              description: "\"collapse\" returns a label with one value as that value; \"keep\" always returns an array (server default: collapse)"
               type: string
               enum:
                 - collapse
                 - keep
             cache:
+              description: "Cache of this API. The server keeps one cache shared by all APIs (1 GB and 3 days by default)"
               type: object
               additionalProperties: false
               properties:
                 resourceTTL:
+                  description: "Lifetime of cached resources, in milliseconds (default: the server's)"
                   type: integer
                   minimum: 0
                 resourceSliding:
+                  description: "Whether reading a cached resource renews its lifetime (default: the server's)"
                   type: boolean
                 queryTTL:
+                  description: "Lifetime of cached query results, in milliseconds (default: the server's)"
                   type: integer
                   minimum: 0
                 querySliding:
+                  description: "Whether reading a cached query result renews its lifetime (default: the server's)"
                   type: boolean
                 storeEmpty:
                   type: boolean
@@ -59,6 +71,7 @@ components:
               minimum: 1
               description: Maximum number of IRIs per call to /resources for this API (at most the server limit)
         endpoints:
+          description: "Data sources of the API: SPARQL endpoints, files endpoints, other APIs and third-party REST APIs"
           type: array
           items:
             oneOf:
@@ -66,45 +79,57 @@ components:
                 additionalProperties: false
                 properties:
                   id:
+                    description: "Identifier of the endpoint, used by the model and the query templates"
                     type: string
                     pattern: ^[A-Za-z0-9_-]{1,64}$
                   type:
+                    description: "\"sparql\""
                     type: string
                     enum:
                       - sparql
                   sparqlURI:
+                    description: "URL of the SPARQL endpoint"
                     type: string
                     format: uri
                   graphURI:
+                    description: "Default graph of the queries (default-graph-uri)"
                     type: string
                     format: uri
                   httpMethod:
+                    description: "HTTP method of the queries (default GET; long queries go by POST anyway)"
                     type: string
                     enum:
                       - GET
                       - POST
                   maxConcurrentQueries:
+                    description: "Queries at the same time to this endpoint, shared by every API that uses it (server default: 4)"
                     type: integer
                     minimum: 1
                   resourcePage:
+                    description: "IRIs per query when reading resources (server default: 100, between 10 and 300)"
                     type: integer
                     minimum: 1
                   limit:
+                    description: "Rows per page of a query (LIMIT, paged with OFFSET; server default: 10000, between 1000 and 100000)"
                     type: integer
                     minimum: 1
                   auth:
                     $ref: "#/components/schemas/EndpointAuth"
                   sparqlUpdate:
+                    description: "SPARQL Update endpoint for the writes of resources; without it, the resources of this endpoint are read-only"
                     type: object
                     additionalProperties: false
                     properties:
                       sparqlURI:
+                        description: "URL of the SPARQL Update endpoint"
                         type: string
                         format: uri
                       graphURI:
+                        description: "Graph where triples are written and deleted"
                         type: string
                         format: uri
                       httpMethod:
+                        description: "HTTP method of the updates"
                         type: string
                         enum:
                           - GET
@@ -119,9 +144,11 @@ components:
                 additionalProperties: false
                 properties:
                   id:
+                    description: "Identifier of the endpoint, used by the model and the query templates"
                     type: string
                     pattern: ^[A-Za-z0-9_-]{1,64}$
                   type:
+                    description: "\"files\""
                     type: string
                     enum:
                       - files
@@ -130,6 +157,7 @@ components:
                     pattern: ^[A-Za-z0-9_-]{1,64}$
                     description: Name of a dataset shared by the files endpoints of the same owner (by default, the files belong to this endpoint only)
                   files:
+                    description: "Declared files (optional): the rest are uploaded with automatic type detection"
                     type: array
                     items:
                       $ref: "#/components/schemas/FileDeclaration"
@@ -152,9 +180,11 @@ components:
                         - api
                 properties:
                   id:
+                    description: "Identifier of the endpoint, used by the model and the query templates"
                     type: string
                     pattern: ^[A-Za-z0-9_-]{1,64}$
                   type:
+                    description: "\"crafts\""
                     type: string
                     enum:
                       - crafts
@@ -172,6 +202,7 @@ components:
                     description: Secret with the credentials for an API of another server (type basic, digest or bearer, i.e. a token)
                     properties:
                       secret:
+                        description: "Name of the secret with the credentials for the other server"
                         type: string
                     required:
                       - secret
@@ -198,9 +229,11 @@ components:
                   limits per host
                 properties:
                   id:
+                    description: "Identifier of the endpoint, used by the model and the query templates"
                     type: string
                     pattern: ^[A-Za-z0-9_-]{1,64}$
                   type:
+                    description: "\"rest\""
                     type: string
                     enum:
                       - rest
@@ -228,15 +261,18 @@ components:
                         type: string
                         description: Owner of the secret, when it is not the owner of the API (a secret shared with it)
                       apiKey:
+                        description: "Send the token of a bearer secret as an API key instead of \"Authorization: Bearer\""
                         type: object
                         additionalProperties: false
                         properties:
                           in:
+                            description: "\"header\" or \"query\""
                             type: string
                             enum:
                               - header
                               - query
                           name:
+                            description: "Name of the header or query parameter"
                             type: string
                             pattern: ^[A-Za-z0-9_.-]{1,64}$
                         required:
@@ -250,9 +286,11 @@ components:
                     description: At most "requests" requests every "perMs" milliseconds to this endpoint (the limits of the server per host apply too)
                     properties:
                       requests:
+                        description: "Requests per window"
                         type: integer
                         minimum: 1
                       perMs:
+                        description: "Length of the window, in milliseconds"
                         type: integer
                         minimum: 1
                     required:
@@ -284,48 +322,64 @@ components:
                   - type
                   - baseURL
         model:
+          description: "Elements of the model: each one describes a kind of resource, read with /resource and /resources"
           type: array
           items:
             type: object
             additionalProperties: false
             properties:
               id:
+                description: "Identifier of the element, used in /resource?id=... and by targetId"
                 type: string
               extends:
+                description: "Identifier of another element whose types, props, extractors and joins this one inherits"
                 type: string
               types:
+                description: "Classes of the resource (rdf:type), read from a SPARQL endpoint"
                 type: array
                 items:
                   type: object
                   additionalProperties: false
                   properties:
                     label:
+                      description: "Label of the classes in the resource"
                       type: string
                     endpoint:
+                      description: "Identifier of the \"sparql\" endpoint that is queried"
                       type: string
                     inferred:
+                      description: "Also give the superclasses of the classes (rdfs:subClassOf*)"
                       type: boolean
                     restrictions:
+                      description: "SPARQL patterns added to the query, over ?s (the resource) and ?o (the value), typically to filter the values"
                       type: array
                       items:
                         type: string
                     altResult:
+                      description: "Projection that replaces ?o in the query, e.g. \"(true as ?isSpecies)\"; needs altVariable"
                       type: string
                     altVariable:
+                      description: "Variable of altResult whose values are those of the label"
                       type: string
                     orderBy:
+                      description: "ORDER BY of the query, e.g. \"DESC(?o)\""
                       type: string
                     limit:
+                      description: "At most this many values per resource (one query per resource)"
                       type: integer
                       minimum: 1
                     offset:
+                      description: "Values skipped per resource (one query per resource)"
                       type: integer
                       minimum: 0
                     targetId:
+                      description: "Identifier of a model element of this API whose resources are the values of this label (IRIs)"
                       type: string
                     embed:
+                      description: "Embed the resources of targetId in the response instead of giving only their IRIs"
                       type: boolean
                     writeonly:
+                      description: "Only used to write resources (PUT and PATCH): not returned when reading"
                       type: boolean
                     transforms:
                       $ref: "#/components/schemas/TransformsBasic"
@@ -333,49 +387,64 @@ components:
                     - label
                     - endpoint
               props:
+                description: "Properties of the resource, read from a SPARQL endpoint with a predicate (propiri) or a property path (propexpr)"
                 type: array
                 items:
                   type: object
                   additionalProperties: false
                   properties:
                     label:
+                      description: "Label of the property in the resource"
                       type: string
                     endpoint:
+                      description: "Identifier of the \"sparql\" endpoint that is queried"
                       type: string
                     proptype:
+                      description: "\"datatype\" for literals or \"object\" for IRIs (needed to write the property)"
                       type: string
                       enum:
                         - datatype
                         - object
                     propiri:
+                      description: "IRI of the predicate"
                       type: string
                       format: uri
                     propexpr:
+                      description: "SPARQL property path instead of propiri, e.g. \"^<http://ex.org/partOf>\" or \"<http://ex.org/a>/<http://ex.org/b>\""
                       type: string
                     datatype:
                       type: string
                       pattern: ^(xsd:[A-Za-z]+|https?://\S+)$
                       description: Datatype of the literals written for this property (e.g. xsd:date or xsd:string). Values that do not fit are rejected; without it, the datatype is inferred from the JSON value
                     targetId:
+                      description: "Identifier of a model element of this API whose resources are the values of this label (IRIs)"
                       type: string
                     embed:
+                      description: "Embed the resources of targetId in the response instead of giving only their IRIs"
                       type: boolean
                     writeonly:
+                      description: "Only used to write resources (PUT and PATCH): not returned when reading"
                       type: boolean
                     restrictions:
+                      description: "SPARQL patterns added to the query, over ?s (the resource) and ?o (the value), typically to filter the values"
                       type: array
                       items:
                         type: string
                     altResult:
+                      description: "Projection that replaces ?o in the query, e.g. \"(true as ?isSpecies)\"; needs altVariable"
                       type: string
                     altVariable:
+                      description: "Variable of altResult whose values are those of the label"
                       type: string
                     orderBy:
+                      description: "ORDER BY of the query, e.g. \"DESC(?o)\""
                       type: string
                     limit:
+                      description: "At most this many values per resource (one query per resource)"
                       type: integer
                       minimum: 1
                     offset:
+                      description: "Values skipped per resource (one query per resource)"
                       type: integer
                       minimum: 0
                     transforms:
@@ -396,51 +465,66 @@ components:
                         required:
                           - propiri
               extractors:
+                description: "Labels taken from files, from other APIs or from third-party REST APIs"
                 type: array
                 items:
                   $ref: "#/components/schemas/Extractor"
               joins:
+                description: "Labels read from a SPARQL endpoint using as subjects the values of another label of the resource (input) instead of the resource itself"
                 type: array
                 items:
                   type: object
                   additionalProperties: false
-                  description: Sólo para endpoints "sparql"
+                  description: Only for "sparql" endpoints
                   properties:
                     label:
+                      description: "Label of the value in the resource"
                       type: string
                     type:
+                      description: "Kind of join (only \"sparql\")"
                       type: string
                       enum:
                         - sparql
                     endpoint:
+                      description: "Identifier of the \"sparql\" endpoint that is queried"
                       type: string
                     input:
                       $ref: "#/components/schemas/JoinInput"
                     proptype:
+                      description: "\"datatype\" for literals or \"object\" for IRIs"
                       type: string
                       enum:
                         - datatype
                         - object
                     propiri:
+                      description: "IRI of the predicate"
                       type: string
                       format: uri
                     propexpr:
+                      description: "SPARQL property path instead of propiri"
                       type: string
                     targetId:
+                      description: "Identifier of a model element of this API whose resources are the values of this label (IRIs)"
                       type: string
                     embed:
+                      description: "Embed the resources of targetId in the response instead of giving only their IRIs"
                       type: boolean
                     restrictions:
+                      description: "SPARQL patterns added to the query, over ?s (the resource) and ?o (the value), typically to filter the values"
                       type: array
                       items:
                         type: string
                     altResult:
+                      description: "Projection that replaces ?o in the query, e.g. \"(true as ?isSpecies)\"; needs altVariable"
                       type: string
                     altVariable:
+                      description: "Variable of altResult whose values are those of the label"
                       type: string
                     orderBy:
+                      description: "ORDER BY of the query, e.g. \"DESC(?o)\""
                       type: string
                     limit:
+                      description: "At most this many values per resource (one query per resource)"
                       type: integer
                       minimum: 1
                     transforms:
@@ -468,8 +552,10 @@ components:
                 description: The resources of this element are those of an element of another API (a "crafts" endpoint); the element is read-only
                 properties:
                   endpoint:
+                    description: "Identifier of a \"crafts\" endpoint of this API"
                     type: string
                   element:
+                    description: "Identifier of the element of the other API"
                     type: string
                 required:
                   - endpoint
@@ -486,17 +572,22 @@ components:
                   additionalProperties: false
                   properties:
                     label:
+                      description: "Label of the delegated element"
                       type: string
                     container:
+                      description: "Container label of the delegated element whose rows hold the label"
                       type: string
                     targetId:
+                      description: "Identifier of the element of this API"
                       type: string
                     embed:
+                      description: "Embed the resources of targetId in the response instead of giving only their IRIs"
                       type: boolean
                   required:
                     - label
                     - targetId
               notest:
+                description: "Do not check this element with a test query when the API is published"
                 type: boolean
               writable:
                 type: boolean
@@ -526,20 +617,24 @@ components:
                     description: Writes per address and time window with the tokens of the API (the owner and root are not limited)
                     properties:
                       windowMs:
+                        description: "Length of the window, in milliseconds"
                         type: integer
                         minimum: 1000
                       max:
+                        description: "Writes allowed per address in each window"
                         type: integer
                         minimum: 1
                     required:
                       - windowMs
                       - max
                   maxBodyBytes:
+                    description: "Largest body of a write, in bytes (413 above)"
                     type: integer
                     minimum: 1
             required:
               - id
         queryTemplates:
+          description: "Parametrized queries of the API, run with /query?id=..."
           type: array
           items:
             $ref: "#/components/schemas/QueryTemplate"
@@ -560,10 +655,12 @@ components:
             additionalProperties: false
             properties:
               operation:
+                description: "Operation"
                 type: string
                 enum:
                   - mustache
               template:
+                description: "Mustache template; the value is {{<label>}}"
                 type: string
             required:
               - operation
@@ -572,6 +669,7 @@ components:
             additionalProperties: false
             properties:
               operation:
+                description: "Operation"
                 type: string
                 enum:
                   - toNumber
@@ -585,14 +683,18 @@ components:
             additionalProperties: false
             properties:
               operation:
+                description: "Operation"
                 type: string
                 enum:
                   - regex
               pattern:
+                description: "Regular expression (JavaScript)"
                 type: string
               replacement:
+                description: "Replacement, with $1 or $<name> for the groups"
                 type: string
               flags:
+                description: "Flags of the regular expression, e.g. \"g\" or \"i\""
                 type: string
                 pattern: ^[dgimsuvy]*$
             required:
@@ -603,6 +705,7 @@ components:
             additionalProperties: false
             properties:
               operation:
+                description: "Operation"
                 type: string
                 enum:
                   - map
@@ -623,14 +726,18 @@ components:
             additionalProperties: false
             properties:
               operation:
+                description: "Operation"
                 type: string
                 enum:
                   - mustache
               source:
+                description: "Label (or column of a container row) whose values are transformed"
                 type: string
               variable:
+                description: "Label where the result goes (it can be source itself)"
                 type: string
               template:
+                description: "Mustache template over the labels of the resource or row ({{source}} is the value)"
                 type: string
             required:
               - operation
@@ -641,6 +748,7 @@ components:
             additionalProperties: false
             properties:
               operation:
+                description: "Operation"
                 type: string
                 enum:
                   - toNumber
@@ -649,8 +757,10 @@ components:
                   - uppercase
                   - trim
               source:
+                description: "Label (or column of a container row) whose values are transformed"
                 type: string
               variable:
+                description: "Label where the result goes (it can be source itself)"
                 type: string
             required:
               - operation
@@ -660,18 +770,24 @@ components:
             additionalProperties: false
             properties:
               operation:
+                description: "Operation"
                 type: string
                 enum:
                   - regex
               source:
+                description: "Label (or column of a container row) whose values are transformed"
                 type: string
               variable:
+                description: "Label where the result goes (it can be source itself)"
                 type: string
               pattern:
+                description: "Regular expression (JavaScript)"
                 type: string
               replacement:
+                description: "Replacement, with $1 or $<name> for the groups"
                 type: string
               flags:
+                description: "Flags of the regular expression, e.g. \"g\" or \"i\""
                 type: string
                 pattern: ^[dgimsuvy]*$
             required:
@@ -684,12 +800,15 @@ components:
             additionalProperties: false
             properties:
               operation:
+                description: "Operation"
                 type: string
                 enum:
                   - map
               source:
+                description: "Label (or column of a container row) whose values are transformed"
                 type: string
               variable:
+                description: "Label where the result goes (it can be source itself)"
                 type: string
               mappings:
                 type: object
@@ -703,16 +822,19 @@ components:
               - mappings
     JoinInput:
       type: object
-      description: Si se indica container, se recoge label de cada fila, se omiten las filas que no lo contengan y se aplanan los valores que sean arrays
+      description: Values of the resource used as inputs of a join. With container, the label is taken from each row of the container (rows without it are skipped) and array values are flattened
       additionalProperties: false
       properties:
         source:
+          description: "Where the inputs come from"
           type: object
           additionalProperties: false
           properties:
             label:
+              description: "Label of the resource whose values are the inputs (\"iri\": the IRI of the resource)"
               type: string
             container:
+              description: "Container label: the inputs are the values of source.label in its rows"
               type: string
           required:
             - label
@@ -730,6 +852,7 @@ components:
         URL of the endpoint must be in the urls of the secret
       properties:
         secret:
+          description: "Name of the secret"
           type: string
           pattern: ^[A-Za-z0-9_.-]{1,64}$
         owner:
@@ -743,11 +866,14 @@ components:
       description: Expected structure of a file of a files endpoint; uploads are read and checked with it. Files that are not declared are read with type detection
       properties:
         alias:
+          description: "Name of the file in the API, in its URL and as the table of SQL templates"
           type: string
           pattern: ^[a-z][a-z0-9_]{0,62}$
         description:
+          description: "Free text about the file"
           type: string
         format:
+          description: "Format of the uploads (the Content-Type of the PUT must match)"
           type: string
           enum:
             - csv
@@ -760,6 +886,7 @@ components:
             type: string
             pattern: ^[A-Za-z][A-Za-z0-9_]*(\(\d+(,\d+)?\))?(\[\])?$
         primaryKey:
+          description: "Columns of the primary key: unique and not empty in every upload, and a PRIMARY KEY of the DuckDB table"
           type: array
           minItems: 1
           uniqueItems: true
@@ -786,12 +913,14 @@ components:
                 additionalProperties: false
                 properties:
                   hash:
+                    description: "Columns whose canonical JSON is hashed"
                     type: array
                     minItems: 1
                     uniqueItems: true
                     items:
                       type: string
                   length:
+                    description: "Characters of the hash (base64url; default 22)"
                     type: integer
                     minimum: 16
                     maximum: 43
@@ -813,6 +942,7 @@ components:
                   (and hashed) in the same way
                 properties:
                   types:
+                    description: "Geometry types accepted (default all of them)"
                     type: array
                     minItems: 1
                     uniqueItems: true
@@ -837,17 +967,21 @@ components:
                       type: number
                     description: "[west, south, east, north]"
                   precision:
+                    description: "Decimals kept in the coordinates"
                     type: integer
                     minimum: 0
                     maximum: 15
         limits:
+          description: "Limits of a writable file"
           type: object
           additionalProperties: false
           properties:
             maxRows:
+              description: "Most rows of the file (507 when it is full)"
               type: integer
               minimum: 1
             maxRowBytes:
+              description: "Largest row, in bytes (413 above)"
               type: integer
               minimum: 1
         snapshots:
@@ -855,29 +989,38 @@ components:
           minimum: 0
           description: Parquet copies kept of a writable file before it is replaced with PUT (default 5)
         csv:
+          description: "Options to read CSV uploads (DuckDB read_csv)"
           type: object
           additionalProperties: false
           properties:
             delimiter:
+              description: "Field separator"
               type: string
               minLength: 1
               maxLength: 4
             header:
+              description: "Whether the first line holds the column names"
               type: boolean
             quote:
+              description: "Quote character"
               type: string
               maxLength: 1
             escape:
+              description: "Escape character inside quotes"
               type: string
               maxLength: 1
             nullstr:
+              description: "Text read as NULL"
               type: string
             skip:
+              description: "Lines skipped at the start of the file"
               type: integer
               minimum: 0
             dateformat:
+              description: "Format of DATE columns (DuckDB strptime, e.g. \"%d/%m/%Y\")"
               type: string
             timestampformat:
+              description: "Format of TIMESTAMP columns (DuckDB strptime)"
               type: string
       required:
         - alias
@@ -899,6 +1042,7 @@ components:
         is a parameter without value is left out
       properties:
         method:
+          description: "HTTP method (default GET)"
           type: string
           enum:
             - GET
@@ -907,10 +1051,12 @@ components:
           type: string
           description: Appended to the baseURL of the endpoint; each value is encoded as a part of the path
         query:
+          description: "Query parameters; values may hold {{name}}"
           type: object
           additionalProperties:
             type: string
         body:
+          description: "Body of the request: a form or JSON"
           type: object
           additionalProperties: false
           minProperties: 1
@@ -942,8 +1088,10 @@ components:
           description: Resources whose IRI matches (all of them, without "match")
           properties:
             iriRegex:
+              description: "Regular expression that the IRI must match; its named groups are values for the join, the inputs and the templates"
               type: string
             groups:
+              description: "Type of each named group of iriRegex (string by default); an IRI whose group does not fit its type is not looked up"
               type: object
               additionalProperties:
                 type: string
@@ -964,13 +1112,17 @@ components:
             additionalProperties: false
             properties:
               name:
+                description: "Name of the input"
                 type: string
                 pattern: ^[A-Za-z_][A-Za-z0-9_]*$
               template:
+                description: "Mustache template with the named groups"
                 type: string
               label:
+                description: "Take the values of this label of the resource (these extractors run after the other sources of the element)"
                 type: string
               type:
+                description: "Type of the input (string by default)"
                 type: string
                 enum:
                   - string
@@ -979,10 +1131,12 @@ components:
             required:
               - name
         source:
+          description: "Where the labels come from"
           type: object
           additionalProperties: false
           properties:
             endpoint:
+              description: "Identifier of a \"rest\" endpoint of this API"
               type: string
           required:
             - endpoint
@@ -1000,25 +1154,31 @@ components:
             of that named group or input)
           properties:
             size:
+              description: "Resources per request"
               type: integer
               minimum: 1
               maximum: 500
             key:
+              description: "Column of the answer that says whose each row is"
               type: string
             input:
+              description: "Named group or input whose value the key holds (default: the IRI)"
               type: string
           required:
             - size
             - key
         labels:
+          description: "Labels that this extractor gives (with container, the fields of each row)"
           type: array
           items:
             type: string
           minItems: 1
           uniqueItems: true
         container:
+          description: "Label whose values are objects, one per row, with the output labels as fields"
           type: string
         output:
+          description: "Columns (or labels of the other API) that become labels of the resource"
           type: array
           minItems: 1
           items:
@@ -1026,10 +1186,13 @@ components:
             additionalProperties: false
             properties:
               column:
+                description: "Column of the file or of the SQL over the answer"
                 type: string
               label:
+                description: "Label in the resource"
                 type: string
               datatype:
+                description: "How the value is given: an XSD datatype, iri (the value is an IRI), wkt (a geometry as WKT) or json (the JSON value of a JSON column)"
                 type: string
                 enum:
                   - xsd:string
@@ -1047,16 +1210,20 @@ components:
         transforms:
           $ref: "#/components/schemas/TransformsFull"
         targets:
+          description: "Labels whose values are resources of an element of this API"
           type: array
           items:
             type: object
             additionalProperties: false
             properties:
               label:
+                description: "Label (or field of the container rows)"
                 type: string
               targetId:
+                description: "Identifier of the element of this API"
                 type: string
               embed:
+                description: "Embed the resources of targetId in the response instead of giving only their IRIs"
                 type: boolean
             required:
               - label
@@ -1073,12 +1240,15 @@ components:
       description: Labels of the resources of an element of another API (a "crafts" endpoint)
       properties:
         match:
+          description: "Resources this extractor applies to"
           type: object
           additionalProperties: false
           properties:
             iriRegex:
+              description: "Regular expression that the IRI must match; its named groups are values for the join, the inputs and the templates"
               type: string
             groups:
+              description: "Type of each named group of iriRegex (string by default); an IRI whose group does not fit its type is not looked up"
               type: object
               additionalProperties:
                 type: string
@@ -1089,16 +1259,20 @@ components:
           required:
             - iriRegex
         inputs:
+          description: "Values built from the named groups with a Mustache template"
           type: array
           items:
             type: object
             additionalProperties: false
             properties:
               name:
+                description: "Name of the input"
                 type: string
               template:
+                description: "Mustache template with the named groups"
                 type: string
               type:
+                description: "Type of the input (string by default)"
                 type: string
                 enum:
                   - string
@@ -1108,12 +1282,15 @@ components:
               - name
               - template
         source:
+          description: "Where the labels come from"
           type: object
           additionalProperties: false
           properties:
             endpoint:
+              description: "Identifier of a \"crafts\" endpoint of this API"
               type: string
             element:
+              description: "Identifier of the element of the other API"
               type: string
             iri:
               type: string
@@ -1122,6 +1299,7 @@ components:
             - endpoint
             - element
         output:
+          description: "Labels of the other element that this extractor takes"
           type: array
           minItems: 1
           items:
@@ -1137,16 +1315,20 @@ components:
             required:
               - label
         targets:
+          description: "Labels whose values are resources of an element of this API"
           type: array
           items:
             type: object
             additionalProperties: false
             properties:
               label:
+                description: "Label (or field of the container rows)"
                 type: string
               targetId:
+                description: "Identifier of the element of this API"
                 type: string
               embed:
+                description: "Embed the resources of targetId in the response instead of giving only their IRIs"
                 type: boolean
             required:
               - label
@@ -1160,10 +1342,12 @@ components:
       description: Maps resources whose IRI matches "match" to rows of a file
       properties:
         match:
+          description: "Resources this extractor applies to"
           type: object
           additionalProperties: false
           properties:
             iriRegex:
+              description: "Regular expression that the IRI must match; its named groups are values for the join, the inputs and the templates"
               type: string
             groups:
               type: object
@@ -1187,10 +1371,13 @@ components:
             additionalProperties: false
             properties:
               name:
+                description: "Name of the input"
                 type: string
               template:
+                description: "Mustache template with the named groups"
                 type: string
               type:
+                description: "Type of the input (string by default)"
                 type: string
                 enum:
                   - string
@@ -1200,14 +1387,18 @@ components:
               - name
               - template
         source:
+          description: "Where the labels come from"
           type: object
           additionalProperties: false
           properties:
             endpoint:
+              description: "Identifier of a \"files\" endpoint of this API"
               type: string
             file:
+              description: "Alias of the file"
               type: string
             join:
+              description: "Equalities between named groups or inputs and columns of the file: the rows of the resource"
               type: array
               minItems: 1
               items:
@@ -1218,6 +1409,7 @@ components:
                     type: string
                     description: A named group of iriRegex or an input
                   column:
+                    description: "Column of the file"
                     type: string
                 required:
                   - input
@@ -1227,24 +1419,30 @@ components:
             - file
             - join
         labels:
+          description: "Labels that this extractor gives (with container, the fields of each row)"
           type: array
           items:
             type: string
           minItems: 1
           uniqueItems: true
         container:
+          description: "Label whose values are objects, one per row, with the output labels as fields"
           type: string
         output:
+          description: "Columns (or labels of the other API) that become labels of the resource"
           type: array
           items:
             type: object
             additionalProperties: false
             properties:
               column:
+                description: "Column of the file or of the SQL over the answer"
                 type: string
               label:
+                description: "Label in the resource"
                 type: string
               datatype:
+                description: "How the value is given: an XSD datatype, iri (the value is an IRI), wkt (a geometry as WKT) or json (the JSON value of a JSON column)"
                 type: string
                 enum:
                   - xsd:string
@@ -1262,16 +1460,20 @@ components:
         transforms:
           $ref: "#/components/schemas/TransformsFull"
         targets:
+          description: "Labels whose values are resources of an element of this API"
           type: array
           items:
             type: object
             additionalProperties: false
             properties:
               label:
+                description: "Label (or field of the container rows)"
                 type: string
               targetId:
+                description: "Identifier of the element of this API"
                 type: string
               embed:
+                description: "Embed the resources of targetId in the response instead of giving only their IRIs"
                 type: boolean
             required:
               - label
@@ -1302,22 +1504,29 @@ components:
                   - template
       properties:
         id:
+          description: "Identifier of the template, used in /query?id=..."
           type: string
         endpoint:
+          description: "Identifier of the endpoint the template runs on"
           type: string
         description:
+          description: "Description of the template, shown in the OpenAPI of the API"
           type: string
         template:
+          description: "The query: SPARQL, SQL (DuckDB) or SQL over the table \"response\" of a REST request"
           type: string
         define:
+          description: "Text placed before the SPARQL query, e.g. a Virtuoso \"define input:inference\""
           type: string
         variables:
+          description: "Variables (columns) of the results, with their types"
           type: array
           items:
             type: object
             additionalProperties: false
             properties:
               label:
+                description: "Name of the variable or column"
                 type: string
               type:
                 type: string
@@ -1332,10 +1541,12 @@ components:
             required:
               - label
         parameters:
+          description: "Parameters of the template, given in the query string of /query"
           type: array
           items:
             $ref: "#/components/schemas/QueryParameter"
         calls:
+          description: "Query templates of other APIs (\"crafts\" endpoints) whose rows are joined"
           type: array
           minItems: 1
           items:
@@ -1370,6 +1581,7 @@ components:
         request:
           $ref: "#/components/schemas/RestRequest"
         notest:
+          description: "Do not run the test queries when the API is published"
           type: boolean
       required:
         - id
@@ -1380,9 +1592,11 @@ components:
       additionalProperties: false
       properties:
         label:
+          description: "Name of the parameter, in the query string and in the template ({{label}})"
           type: string
           pattern: ^[A-Za-z_][A-Za-z0-9_]*$
         type:
+          description: "Type of the values; a type ending in [] is a list (comma-separated or repeated in the query string)"
           type: string
           enum:
             - iri
@@ -1396,21 +1610,28 @@ components:
             - integer[]
             - boolean[]
         description:
+          description: "Description of the parameter, shown in the OpenAPI of the API"
           type: string
         optional:
+          description: "Whether the parameter can be left out (default false)"
           type: boolean
         default:
           description: Value used when the parameter is not in the request (makes it optional)
         min:
+          description: "Smallest value admitted (numbers)"
           type: number
         max:
+          description: "Largest value admitted (numbers)"
           type: number
         enum:
+          description: "Values admitted"
           type: array
           minItems: 1
         pattern:
+          description: "Regular expression that string values must match"
           type: string
         maxItems:
+          description: "Most values of a list"
           type: integer
           minimum: 1
       required:
