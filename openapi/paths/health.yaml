@@ -1,0 +1,121 @@
+paths:
+  /health:
+    get:
+      summary: Whether the service is up (public)
+      description: >-
+        For monitors: always 200 while the service answers, with "status" "ok", or "degraded" if the last call to some
+        endpoint of an API failed (it names no API or endpoint). It is not logged.
+      tags:
+        - service
+      operationId: health
+      security: []
+      responses:
+        "200":
+          description: The service answers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /health/details:
+    get:
+      summary: State of the service and of every API (root only)
+      description: >-
+        Since the service started: for each API, each endpoint (calls, errors, latencies, last success and last failure),
+        the requests by kind and the cache; and the global cache, the databases of files and the process. With
+        probe=true, every SPARQL endpoint (ASK {}) and files endpoint (SELECT 1) is tried; REST endpoints and those
+        of other CRAFTS servers only have what was observed.
+      security:
+        - BasicAuth: []
+      tags:
+        - service
+      operationId: healthDetails
+      parameters:
+        - $ref: "#/components/parameters/HealthProbe"
+      responses:
+        "200":
+          description: State of the service
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Only root
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/health:
+    get:
+      summary: State of an API (its owner and root)
+      description: >-
+        Since the service started: each endpoint of the API (calls, errors, latencies, last success and last failure),
+        its requests by kind and its use of the cache. With probe=true, its SPARQL and files endpoints are tried.
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: healthApi
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+        - $ref: "#/components/parameters/HealthProbe"
+      responses:
+        "200":
+          description: State of the API
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+components:
+  parameters:
+    HealthProbe:
+      name: probe
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+          - "true"
+          - "false"
+          - "1"
+          - "0"
+      description: "true: also try the SPARQL and files endpoints now"
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - version
+        - startedAt
+        - uptimeSeconds
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - degraded
+        version:
+          type: string
+        startedAt:
+          type: string
+        uptimeSeconds:
+          type: integer

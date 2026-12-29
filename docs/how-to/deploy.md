@@ -102,7 +102,41 @@ Everything CRAFTS keeps is in its working folder:
 | `duckdb/` | Files of files endpoints, written rows, and `.snapshots/` of replaced writable files | Copy it with the service stopped, or download each file (`GET …/files/{alias}?format=parquet`) |
 | `logs/` | Logs, rotated daily | |
 
-## 5. After an upgrade
+## 5. Monitor it
+
+`GET /health` is public and is not logged, so a monitor can call it every few seconds. It answers `200` while the
+service is up, with `status` `ok`, or `degraded` when the last call to some endpoint of an API failed (it names no
+API or endpoint), and the version and uptime:
+
+```
+curl https://crafts.example.org/health
+{"status":"ok","version":"3.2.0","startedAt":"2027-01-08T09:00:00.000Z","uptimeSeconds":86400}
+```
+
+`GET /health/details` (root) gives, since the service started, each API with each of its endpoints (calls, errors,
+mean, median, 95th percentile and maximum latency, last success and last failure, with its message), its requests by
+kind (`resource`, `resources`, `query`, `files`… with their 4xx and 5xx) and its use of the cache; and the global
+cache (entries, bytes, hits and misses), the databases of files and the memory of the process. The owner of an API
+sees the same for it at `GET /apis/{apiId}/health`. With `?probe=true`, the SPARQL endpoints (`ASK {}`) and files
+endpoints (`SELECT 1`) are also tried at that moment; REST endpoints and those of other CRAFTS servers only have what
+was observed, so as not to call third parties. Figures are kept in memory: they start again with the service.
+
+How to read them:
+
+- `endpoints` has one entry per endpoint of the API's configuration, used or not. `count` is the number of calls the
+  API made to it, not of requests: one request for 20 resources may make several calls, and one answered from the
+  cache makes none. `errors` counts the failed ones, `meanMs` and `maxMs` cover all calls, `p50Ms` and `p95Ms` the
+  last 256.
+- An endpoint of another API of the same server (`type: crafts` without `url`) is called in process: its entry counts
+  those calls and their whole time, while what the other API does to answer them (its SPARQL queries, files and cache)
+  is counted in that API's own figures. An endpoint of another CRAFTS server is called over HTTP and counted the same
+  way.
+- `requests` counts the HTTP requests the API received, by kind; their latency includes the calls they made.
+- `cache` counts the lookups of this API in the cache: resources of its own elements and results of calls to other
+  servers. A composed API whose elements all come from other APIs of the server makes no lookups of resources: those
+  are counted in the APIs it calls.
+
+## 6. After an upgrade
 
 - API configurations are migrated to the current schema when the server loads them. The migration of version 2
   keeps the previous file as `apis/{apiId}.json.v2.bak`, which still has the passwords: delete those copies once

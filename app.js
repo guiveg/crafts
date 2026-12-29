@@ -86,6 +86,9 @@ function createApp() {
 		customCss: '.topbar { display: none }'
 	}));
 
+	// dic-26: estado del servicio para monitores (público, sin registro: no llena los logs)
+	app.get('/health', require('./js/routes/health').publicHealth);
+
 	// registro de peticiones y analíticas
 	app.use(requestLog.middleware);
 
@@ -188,6 +191,7 @@ function createApp() {
 	app.use(require('./js/routes/files'));
 	app.use(require('./js/routes/resources'));
 	app.use(require('./js/routes/queries'));
+	app.use(require('./js/routes/health'));
 
 	// manejador de errores (validador OpenAPI, /logs y errores no capturados)
 	app.use((err, req, res, next) => {
