@@ -171,6 +171,8 @@ async function sendRemote(endpoint, url, qinfo, detail) {
 	} catch {
 		body = null;
 	}
+	if (!response.ok && response.status >= 500)
+		require('./metrics').endpointFailure(qinfo?.apiId, 'remote', endpoint.id, `HTTP ${response.status}`);
 	if (!response.ok)
 		throw new CompositionError(`Endpoint "${endpoint.id}" answered ${response.status}${body?.message ? `: ${body.message}` : ''}`);
 	if (body == null)
@@ -238,10 +240,8 @@ async function fetchResources(api, endpointId, elementId, iris, qinfo) {
 	const batches = [];
 	for (let i = 0; i < valid.length; i += size)
 		batches.push(valid.slice(i, i + size));
-	const results = await Promise.all(batches.map(batch => {
-		telemetry.countLocal(qinfo);
-		return dataManager().getData({ api: target, id: elementId, iris: batch }, subinfo);
-	}));
+	const results = await Promise.all(batches.map(batch => telemetry.measureLocal(qinfo, endpointId,
+		() => dataManager().getData({ api: target, id: elementId, iris: batch }, subinfo))));
 	for (const result of results) {
 		for (const resource of result.data)
 			resources.set(resource.iri, resource);
@@ -285,8 +285,8 @@ async function runQuery(api, endpointId, queryId, args, qinfo) {
 	} catch (err) {
 		throw new CompositionError(`Call to "${endpoint.api}/${queryId}": ${err.message}`, 400);
 	}
-	telemetry.countLocal(qinfo);
-	const answer = await dataManager().answerQuery(target, qtemp, values, nestedInfo(qinfo, target));
+	const answer = await telemetry.measureLocal(qinfo, endpointId,
+		() => dataManager().answerQuery(target, qtemp, values, nestedInfo(qinfo, target)));
 	if (answer == null)
 		throw new CompositionError(`The query "${endpoint.api}/${queryId}" returned no data`);
 	return answer.data;

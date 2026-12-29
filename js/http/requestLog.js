@@ -10,6 +10,7 @@ const logger = require('../logger');
 const util = require('../util');
 const telemetry = require('../telemetry');
 const analytics = require('./analytics');
+const metrics = require('../metrics');
 
 let warnedForwarded = false;
 
@@ -30,7 +31,9 @@ const KINDS = {
 	'/apis/:apiId/cleanCache': 'cache',
 	'/apis/:apiId/resource': 'resource',
 	'/apis/:apiId/resources': 'resources',
-	'/apis/:apiId/query': 'query'
+	'/apis/:apiId/query': 'query',
+	'/apis/:apiId/health': 'health',
+	'/health/details': 'health'
 };
 function kindOf(req) {
 	const routePath = req.route?.path;
@@ -174,6 +177,8 @@ function logRequest(req, res, time) {
 	const entry = requestEntry(req, res, time, kind);
 	const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
 	logger.log({ level, ...entry });
+	// dic-26: métricas del servicio (/health)
+	metrics.request(entry.apiId, kind, res.statusCode, time);
 
 	// analíticas: no las peticiones que vienen de otro CRAFTS (las cuenta el que llama)
 	if (kind == null || entry.depth != null || !analytics.enabled())

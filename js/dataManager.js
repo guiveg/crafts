@@ -110,6 +110,10 @@ function cleanOwnCache(apiId, onlyQT) {
 }
 
 // USO DE LA CACHÉ POR API (recursos y consultas guardados, y su tamaño)
+// dic-26: estado de la caché global (para /health/details)
+function cacheStatus() {
+	return { entries: cache.size, bytes: cache.calculatedSize, maxBytes: cache.maxSize };
+}
 function cacheUsage(apiId) {
 	const out = { apiId, resources: 0, queries: 0, bytes: 0, elements: {} };
 	const sizeOf = key => {
@@ -2002,6 +2006,7 @@ module.exports = {
 	
 	cleanAPICache,
 	cacheUsage,
+	cacheStatus,
 	deleteResourceCache,
 	deleteReferencesCache
 }

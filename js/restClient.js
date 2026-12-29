@@ -22,6 +22,7 @@ const config = require('./config');
 const secretStore = require('./secretStore');
 const netGuard = require('./netGuard');
 const telemetry = require('./telemetry');
+const metrics = require('./metrics');
 
 const DEFAULT_CONCURRENCY = 4;
 const MAX_REDIRECTS = 3;
@@ -277,6 +278,7 @@ async function send(endpoint, startUrl, init, qinfo, detail) {
 				await sleep(wait);
 				continue;
 			}
+			metrics.endpointFailure(qinfo?.apiId, 'http', endpoint.id, `HTTP ${response.status}`);
 			throw new RestError(`Endpoint "${endpoint.id}" answered ${response.status}`, { transient: true });
 		}
 		if (response.status === 404) {
@@ -284,6 +286,8 @@ async function send(endpoint, startUrl, init, qinfo, detail) {
 			return null;
 		}
 		const text = await readText(response, maxBytes, endpoint);
+		if (!response.ok && (response.status >= 500 || response.status === 429))
+			metrics.endpointFailure(qinfo?.apiId, 'http', endpoint.id, `HTTP ${response.status}`);
 		if (!response.ok)
 			throw new RestError(`Endpoint "${endpoint.id}" answered ${response.status}`,
 				{ transient: response.status >= 500 || response.status === 429 });

@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 
 const config = require('./config');
 const logger = require('./logger');
+const metrics = require('./metrics');
 
 // fuentes de datos: llamadas y tiempo sumado (las locales sólo se cuentan: su tiempo es el de la
 // otra API, que ya cuenta sus propias fuentes)
@@ -56,12 +57,18 @@ function log(qinfo) {
 
 // mide una llamada a una fuente: la cuenta, suma su tiempo y avisa si tarda más de slowMs;
 // detail (endpoint, consulta…) acompaña al aviso y se puede completar durante la llamada
+// dic-26: y la apunta en las métricas del servicio (/health), con su error si lo hubo
 async function measure(qinfo, source, detail, fn) {
 	const start = performance.now();
+	let failure = null;
 	try {
 		return await fn();
+	} catch (error) {
+		failure = error;
+		throw error;
 	} finally {
 		const ms = performance.now() - start;
+		metrics.endpointCall(qinfo?.apiId, source, detail?.endpoint, ms, failure);
 		const stats = qinfo?.stats;
 		if (stats != null) {
 			stats[source]++;
@@ -80,9 +87,25 @@ function countLocal(qinfo) {
 	if (qinfo?.stats != null)
 		qinfo.stats.local++;
 }
+// dic-26: llamada en proceso a otra API del servidor por un endpoint "crafts", que se cuenta en las estadísticas de la
+// petición (sin tiempo: el de sus fuentes ya se suma) y se mide en las métricas del endpoint de la API que llama
+async function measureLocal(qinfo, endpointId, fn) {
+	countLocal(qinfo);
+	const start = performance.now();
+	let failure = null;
+	try {
+		return await fn();
+	} catch (error) {
+		failure = error;
+		throw error;
+	} finally {
+		metrics.endpointCall(qinfo?.apiId, 'local', endpointId, performance.now() - start, failure);
+	}
+}
 
 // búsqueda en la caché (recursos y resultados de consultas)
 function cacheLookup(qinfo, hit) {
+	metrics.cacheLookup(qinfo?.apiId, hit);
 	if (qinfo?.stats == null)
 		return;
 	if (hit)
@@ -101,5 +124,6 @@ module.exports = {
 	log,
 	measure,
 	countLocal,
+	measureLocal,
 	cacheLookup
 };
