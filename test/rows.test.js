@@ -23,6 +23,7 @@ ex:p1 ex:measure [ ex:value "23.5"^^xsd:decimal ; ex:unit ex:M ; ex:note [ ex:x 
 	ex:geom [ geo:asWKT "POINT(1 2)"^^geo:wktLiteral ] ;
 	ex:seen [ ex:x 1 ] , [ ex:x 2 ] , ex:ok1 ;
 	ex:tag [ ex:x 3 ] , "lit" , ex:t1 ;
+	ex:tag2 [ ex:x 4 ] , "z" , ex:t2 ;
 	ex:vname "Pino"@es .
 ex:ok1 ex:name "OK" .
 ex:pino ex:called "Pino"@es .
@@ -43,6 +44,7 @@ const sparqlApi = base => ({
 			{ label: 'hasGeom', propiri: EX + 'geom', proptype: 'datatype', altResult: '(true as ?hg)', altVariable: 'hg', endpoint: 's' },
 			{ label: 'firstSeen', propiri: EX + 'seen', proptype: 'object', orderBy: '?o', limit: 1, endpoint: 's' },
 			{ label: 'tags', propiri: EX + 'tag', proptype: 'datatype', endpoint: 's' },
+			{ label: 'firstTag', propiri: EX + 'tag2', proptype: 'datatype', orderBy: '?o', limit: 1, endpoint: 's' },
 			{ label: 'vname', propiri: EX + 'vname', proptype: 'datatype', endpoint: 's' }
 		],
 		joins: [
@@ -80,9 +82,13 @@ describe('nodos en blanco en SPARQL', { skip }, () => {
 		same(r.data.tags, ['lit', EX + 't1']);
 		assert.equal(r.data.wkt, 'POINT(1 2)'); // un camino a través de un nodo en blanco sigue valiendo
 		assert.equal(r.data.hasGeom, true); // con altResult no se filtra
+		assert.equal(r.data.firstTag, EX + 't2'); // en ORDER BY, los nodos en blanco van antes que las IRIs y los literales
 		const queries = oxi.requests.map(q => q.text);
 		assert.ok(queries.some(q => q.includes('FILTER(isIRI(?o))')), 'sin filtro de IRIs');
 		assert.ok(queries.some(q => q.includes('FILTER(!isBlank(?o))')), 'sin filtro de nodos en blanco');
+		// en las uniones no: Virtuoso no compila una UNION con un FILTER en cada rama
+		assert.ok(queries.some(q => q.includes('UNION')), 'sin consultas compactadas');
+		assert.ok(!queries.some(q => q.includes('UNION') && /FILTER\((isIRI|!isBlank)\(\?o\)\)/.test(q)), 'filtro de valores en una UNION');
 	});
 
 	test('una prop con "rows" lee cada nodo en blanco como una fila, con una IRI si tiene rowIri', async () => {

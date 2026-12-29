@@ -815,10 +815,12 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 	const qtunion = queryTemplates.queryTemplates.find(qt => qt.id === "genUnionItem");
 	const qtemp = queryTemplates.queryTemplates.find(qt => qt.id === "multipredobjs");
 	// uniones de la plantilla final
+	// dic-26: sin el filtro de valores (valueFilter) en las ramas: Virtuoso falla al compilar una UNION con un FILTER
+	// en cada rama ("SP031 ... sparp_gp_deprecate(): equiv replaces filter but under deprecation"). Aquí no hace falta:
+	// en estas consultas no entran las etiquetas con limit, offset u orderBy, y los nodos en blanco se descartan al leer
 	const unions = allels.map(el => mustache.render(qtunion.template, {
 		...el,
-		predicate: mustache.render(qtpred.template, el),
-		valueFilter: valueFilter(el)
+		predicate: mustache.render(qtpred.template, el)
 	}));
 	const baseAux = {
 		unionsblock: unions.join("\nUNION "),
@@ -1144,10 +1146,11 @@ function bindingKey(binding) {
 	return null;
 }
 
-// dic-26 (revisión de la extracción): los valores que no se van a usar se quitan en la propia consulta: los nodos en
-// blanco (no tienen una identidad que valga fuera de la respuesta) y, en los types y las object properties, los
-// literales. Antes se quitaban al recibirlos, así que contaban en el LIMIT de cada página y, con "limit" en el modelo,
-// un recurso cuyo primer valor era un nodo en blanco se quedaba sin ninguno. Con altResult no se filtra: el valor es
+// dic-26 (revisión de la extracción): los valores que no se van a usar se quitan en la propia consulta de una etiqueta
+// (y de un join, y en los borrados): los nodos en blanco (no tienen una identidad que valga fuera de la respuesta) y,
+// en los types y las object properties, los literales. Antes se quitaban sólo al recibirlos, así que contaban en el
+// LIMIT de cada página y, con "limit" en el modelo, un recurso cuyo primer valor era un nodo en blanco se quedaba sin
+// ninguno. En las consultas compactadas (UNION) no va: ver extractMultipleElements. Con altResult no se filtra: el valor es
 // lo que diga la expresión (p. ej. "(true as ?hasGeometry)" sobre una geometría que es un nodo en blanco)
 function valueFilter(el) {
 	if (el.altResult != null)

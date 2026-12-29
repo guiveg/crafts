@@ -257,9 +257,11 @@ changes when the third party changes the values.
 
 ## 6. Blank nodes of SPARQL endpoints
 
-A blank node has no identity outside one answer of the endpoint, so CRAFTS never returns one as a value: types,
-props and joins leave them out in the query itself (`FILTER(!isBlank(?o))`, and `FILTER(isIRI(?o))` in types and
-object properties), so they do not count in the `limit` of a label. A property path can go through them
+A blank node has no identity outside one answer of the endpoint, so CRAFTS never returns one as a value. The query
+of a single label (one with `limit`, `offset` or `orderBy`, or any label without `compactQueries`) and of a join
+leaves them out itself (`FILTER(!isBlank(?o))`, and `FILTER(isIRI(?o))` in types and object properties), so they do
+not count in the `limit` of a label; compacted queries (a `UNION` of labels) drop them when they arrive, because
+Virtuoso does not compile a `FILTER` in each branch of a `UNION`. A property path can go through them
 (`<geo:hasGeometry>/<geo:asWKT>`), and an `altResult` is not filtered (`(true as ?hasGeometry)` works over a
 geometry that is a blank node).
 

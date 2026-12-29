@@ -97,7 +97,13 @@ function check(name, ok, detail) {
 					{ label: 'ntags', propiri: P('tag'), proptype: 'datatype', altResult: '(?o as ?n)', altVariable: 'n', endpoint: id },
 					{ label: 'deep', propexpr: `<${P('a')}>/<${P('b')}>`, proptype: 'datatype', endpoint: id }
 				] },
-			{ id: 'Part', notest: true, props: [{ label: 'partName', propiri: P('partName'), proptype: 'datatype', endpoint: id }] }
+			{ id: 'Part', notest: true, props: [{ label: 'partName', propiri: P('partName'), proptype: 'datatype', endpoint: id }] },
+			// dic-26: consultas de una etiqueta (con limit, con el filtro de valores) y filas de nodos en blanco ("rows")
+			{ id: 'Probe', notest: true, props: [
+				{ label: 'firstSpecies', propiri: P('species'), proptype: 'object', restrictions: [ `?o a <${P('Species')}> .` ], orderBy: '?o', limit: 1, endpoint: id },
+				{ label: 'firstTag', propiri: P('tag'), proptype: 'datatype', orderBy: '?o', limit: 1, endpoint: id },
+				{ label: 'tagNodes', propiri: P('tag'), proptype: 'object', endpoint: id, rows: [{ label: 'x', propiri: P('x'), proptype: 'datatype' }] }
+			] }
 		]
 	};
 	const api = apiRegistry.create(checkConfig, false, owner);
@@ -117,7 +123,7 @@ function check(name, ok, detail) {
 	const load = triples => raw(`INSERT DATA { GRAPH <${graph}> {\n${triples}\n} }`);
 	// triplas de un sujeto, normalizadas: <iri> (con ex: por el prefijo), "v", "v"@lang o "v"^^dt
 	const short = iri => iri.replace(EX, 'ex:').replace(XSD, 'xsd:');
-	const term = b => b.type === 'uri' ? `<${short(b.value)}>`
+	const term = b => b.type === 'bnode' ? '_' : b.type === 'uri' ? `<${short(b.value)}>`
 		: b['xml:lang'] ? `${JSON.stringify(b.value)}@${b['xml:lang'].toLowerCase()}`
 		: b.datatype && b.datatype !== XSD + 'string' ? `${JSON.stringify(b.value)}^^${short(b.datatype)}`
 		: JSON.stringify(b.value);
@@ -143,23 +149,28 @@ function check(name, ok, detail) {
 <${A}> <${P('size')}> ${lit('21.0', 'decimal')} ; <${P('count')}> ${lit('7', 'int')} ; <${P('day')}> ${lit('2020-01-02', 'date')} ;
 	<${P('when')}> ${lit('2020-01-02T10:11:12+01:00', 'dateTime')} , ${lit('2021-05-06T07:08:09', 'dateTime')} ;
 	<${P('flag')}> ${lit('1', 'boolean')} ; <${P('page')}> "http://example.org/page" ; <${P('name')}> "con \\"comillas\\"" ;
-	<${P('label')}> "Uno"@ES , "One"@en , "Un"@fr ; <${P('tag')}> "x" , "y" ;
+	<${P('label')}> "Uno"@ES , "One"@en , "Un"@fr ; <${P('tag')}> "x" , "y" , [ <${P('x')}> 1 ] ;
 	<${P('species')}> <${R('sp1')}> , <${R('notsp')}> ; <${P('a')}> <${R('mid')}> ; <${P('other')}> "fuera del modelo" .
 <${R('sp1')}> a <${P('Species')}> .
 <${R('mid')}> <${P('b')}> "profundo" .
 <${R('box')}> <${P('contains')}> <${A}> .`);
 		const read = await get(A);
-		check('reads the values written by others', read.size === 21 && read.count === 7 && read.flag === true && read.deep === 'profundo'
+		check('reads the values written by others (but not the blank node)', read.size === 21 && read.count === 7 && read.flag === true && read.deep === 'profundo'
 			&& read.container === R('box') && read.species === R('sp1') && [].concat(read.tags).length === 2, read);
+		dataManager.deleteResourceCache(api, 'Probe', A);
+		const single = (await dataManager.getData({ api, id: 'Probe', iris: [ A ] }, qinfo(), false)).data?.[0] ?? {};
+		check('queries of one label with limit leave out blank nodes (and literals of object properties)',
+			single.firstSpecies === R('sp1') && single.firstTag === 'x', single);
+		check('rows of blank nodes', JSON.stringify([].concat(single.tagNodes ?? [])) === JSON.stringify([{ x: 1 }]), single);
 		updates = 0;
 		let resp = await put(A, { name: 'nuevo', size: 3, tags: [ 'c' ] });
 		check('PUT of an existing resource: one update request', updates === 1, { updates });
 		check('PUT of an existing resource: existed', resp.existed === true, resp);
 		const afterPut = await triples(A);
-		check('PUT removes every old value, whatever its form', JSON.stringify([
+		check('PUT removes every old value, whatever its form (but not the blank node, which reads do not see)', JSON.stringify([
 			ofPred(afterPut, 'name'), ofPred(afterPut, 'size').length, ofPred(afterPut, 'tag'), ofPred(afterPut, 'label'), ofPred(afterPut, 'species'),
 			[ 'count', 'day', 'when', 'flag', 'page' ].flatMap(name => ofPred(afterPut, name))
-		]) === JSON.stringify([ [ 'ex:p/name "nuevo"' ], 1, [ 'ex:p/tag "c"' ], [ 'ex:p/label "Un"@fr' ], [ 'ex:p/species <ex:r/notsp>' ], [] ]), afterPut);
+		]) === JSON.stringify([ [ 'ex:p/name "nuevo"' ], 1, [ 'ex:p/tag "c"', 'ex:p/tag _' ], [ 'ex:p/label "Un"@fr' ], [ 'ex:p/species <ex:r/notsp>' ], [] ]), afterPut);
 		check('PUT keeps what the model does not write (paths, other predicates)',
 			afterPut.includes('ex:p/a <ex:r/mid>') && afterPut.includes('ex:p/other "fuera del modelo"')
 			&& (await triples(R('mid'))).includes('ex:p/b "profundo"'), afterPut);
@@ -206,7 +217,7 @@ function check(name, ok, detail) {
 
 		// 5. DELETE
 		await resourceUpdater.deleteResource(A, mel, api, qinfo());
-		check('DELETE removes what the model writes and keeps the rest', JSON.stringify(await triples(A)) === JSON.stringify([ 'ex:p/a <ex:r/mid>', 'ex:p/label "Un"@fr', 'ex:p/other "fuera del modelo"', 'ex:p/species <ex:r/notsp>' ]), await triples(A));
+		check('DELETE removes what the model writes and keeps the rest', JSON.stringify(await triples(A)) === JSON.stringify([ 'ex:p/a <ex:r/mid>', 'ex:p/label "Un"@fr', 'ex:p/other "fuera del modelo"', 'ex:p/species <ex:r/notsp>', 'ex:p/tag _' ]), await triples(A));
 
 		// 6. la prueba de publicación, en el grafo
 		const probe = async () => (await sparqlClient.queryEndpoint(api.endpointsById[id],
@@ -219,9 +230,13 @@ function check(name, ok, detail) {
 		if (!keep) {
 			// borro todas las triplas de los recursos de prueba, como sujetos y como objetos
 			const values = subjects.map(s => `<${s}>`).join(' ');
+			// el nodo en blanco de prueba, por su predicado (propio de esta ejecución)
+			await raw(`DELETE WHERE { GRAPH <${graph}> { ?b <${P('x')}> ?o } }`);
 			await raw(`DELETE { GRAPH <${graph}> { ?s ?p ?o } } WHERE { VALUES ?s { ${values} } GRAPH <${graph}> { ?s ?p ?o } } ;
 DELETE { GRAPH <${graph}> { ?s ?p ?o } } WHERE { VALUES ?o { ${values} } GRAPH <${graph}> { ?s ?p ?o } }`);
-			const left = (await Promise.all(subjects.map(triples))).flat();
+			const blank = (await sparqlClient.queryEndpoint(api.endpointsById[id],
+				`SELECT ?b WHERE { GRAPH <${graph}> { ?b <${P('x')}> ?o } }`, {}, null, qinfo())).results.bindings;
+			const left = [ ...(await Promise.all(subjects.map(triples))).flat(), ...blank.map(() => '_ ex:p/x') ];
 			check('clean-up: no test triple is left in the graph', left.length === 0, left);
 		} else
 			console.log(`\n--keep: the test triples stay in <${graph}>, under ${EX}`);

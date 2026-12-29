@@ -30,9 +30,8 @@ WHERE {\n\
 		template: 
 '{ ?s {{{predicate}}} ?o .\n\
 {{#restrictions}}{{{.}}}\n{{/restrictions}}\
-{{#valueFilter}}FILTER({{{.}}})\n{{/valueFilter}}\
  BIND(\"{{label}}\" AS ?pl) }',
-		parameters: [ "predicate", "label", "restrictions", "valueFilter"]
+		parameters: [ "predicate", "label", "restrictions"]
 	},
 	{ 
 		id: "objects",
