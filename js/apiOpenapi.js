@@ -94,9 +94,18 @@ function elementSchema(mel) {
 			parts.push(`resources of ${item.targetId}${item.embed ? ' (embedded)' : ''}`);
 		return { description: parts.join(', ') };
 	};
-	for (const prop of mel.props ?? [])
-		if (!prop.writeonly)
-			properties[prop.label] = describe(prop, prop.proptype === 'object' ? 'Object property' : 'Datatype property');
+	const rowIri = spec => spec == null ? {} : { iri: { type: 'string', description: 'IRI of the row (rowIri)' } };
+	for (const prop of mel.props ?? []) {
+		if (prop.writeonly)
+			continue;
+		// dic-26: filas de nodos en blanco (sólo lectura)
+		if (prop.rows != null) {
+			properties[prop.label] = { type: 'array', description: `Rows of the blank nodes of <${prop.propiri ?? prop.propexpr}> (read-only)`,
+				items: { type: 'object', properties: { ...rowIri(prop.rowIri), ...Object.fromEntries(prop.rows.map(field => [field.label, describe(field, 'Field')])) } } };
+			continue;
+		}
+		properties[prop.label] = describe(prop, prop.proptype === 'object' ? 'Object property' : 'Datatype property');
+	}
 	for (const join of mel.joins ?? [])
 		properties[join.label] = describe(join, `Join with ${join.endpoint}`);
 	for (const ext of mel.extractors ?? []) {
@@ -104,7 +113,7 @@ function elementSchema(mel) {
 			? { description: `Label "${o.label}" of ${ext.source?.element} (endpoint ${ext.source?.endpoint})` }
 			: { ...(COLUMN_SCHEMAS[o.datatype] ?? {}) }]));
 		if (ext.container != null)
-			properties[ext.container] = { type: 'object', properties: outputs, description: `From the ${ext.source?.endpoint} endpoint` };
+			properties[ext.container] = { type: 'object', properties: { ...rowIri(ext.rowIri), ...outputs }, description: `From the ${ext.source?.endpoint} endpoint` };
 		else
 			Object.assign(properties, outputs);
 	}
@@ -146,20 +155,29 @@ function buildSpec(api) {
 			summary: qtemp.description ?? `Query ${qtemp.id}`,
 			security,
 			parameters: (qtemp.parameters ?? []).map(parameterOf),
-			responses: { 200: { description: 'Query results (SPARQL 1.1 JSON results format)', content: { 'application/json': { schema: queryResponseSchema(qtemp) } } }, ...errors([400, 401, 403, 404, 502]) }
+			responses: { 200: { description: 'Query results (SPARQL 1.1 JSON results format; application/sparql-results+json if the request asks for it)',
+				content: { 'application/json': { schema: queryResponseSchema(qtemp) }, 'application/sparql-results+json': { schema: queryResponseSchema(qtemp) } } }, ...errors([400, 401, 403, 404, 502]) }
 		} };
 	}
 
 	// elementos del modelo
 	const iriParameter = { name: 'iri', in: 'query', required: true, schema: { type: 'string', description: 'IRI' }, description: 'IRI of the resource' };
+	// dic-26: JSON-LD de los recursos, en las APIs con "jsonld"
+	const hasJsonld = conf.jsonld != null;
+	const formatParameter = { name: 'format', in: 'query', schema: { type: 'string', enum: ['json', 'jsonld'] },
+		description: '"jsonld" for JSON-LD (as with "Accept: application/ld+json"); "json" for JSON whatever the Accept header' };
+	const readParameters = hasJsonld ? [formatParameter] : [];
+	const ldContent = (mel, description) => hasJsonld ? { 'application/ld+json': { schema: { type: 'object', description:
+		`${description}, with the context ${require('./jsonld').contextUrl(conf.apiId, mel.id)}` } } } : {};
 	for (const mel of conf.model ?? []) {
 		schemas[mel.id] = elementSchema(mel);
 		const ref = { $ref: `#/components/schemas/${mel.id}` };
 		const resource = {
 			get: {
 				operationId: `get_${mel.id}`, tags: ['resources'], summary: `Get a resource of ${mel.id}`, security,
-				parameters: [iriParameter],
-				responses: { 200: { description: 'The resource', content: { 'application/json': { schema: ref } } }, ...errors([400, 401, 403, 404, 502]) }
+				parameters: [iriParameter, ...readParameters],
+				responses: { 200: { description: 'The resource', content: { 'application/json': { schema: ref }, ...ldContent(mel, 'The resource as JSON-LD') } },
+					...errors([400, 401, 403, 404, ...(hasJsonld ? [] : [406]), 502]) }
 			}
 		};
 		const done = { description: 'Done', content: { 'application/json': { schema: { $ref: '#/components/schemas/Message' } } } };
@@ -214,9 +232,11 @@ function buildSpec(api) {
 				{ name: 'iris', in: 'query', required: true, style: 'form', explode: true,
 					schema: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: maxIris }, description: `IRIs of the resources (max. ${maxIris} distinct)` },
 				{ name: 'ns', in: 'query', schema: { type: 'string' }, description: 'Namespace that replaces the prefix "nspref:" in the IRIs' },
-				{ name: 'nspref', in: 'query', schema: { type: 'string' }, description: 'Prefix used in the IRIs' }
+				{ name: 'nspref', in: 'query', schema: { type: 'string' }, description: 'Prefix used in the IRIs' },
+				...readParameters
 			],
-			responses: { 200: { description: 'The resources', content: { 'application/json': { schema: { type: 'array', items: ref } } } }, ...errors([400, 401, 403, 404, 502]) }
+			responses: { 200: { description: 'The resources', content: { 'application/json': { schema: { type: 'array', items: ref } },
+				...ldContent(mel, 'The resources as JSON-LD ({"@context": ..., "@graph": [...]})') } }, ...errors([400, 401, 403, 404, ...(hasJsonld ? [] : [406]), 502]) }
 		} };
 	}
 

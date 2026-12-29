@@ -7,7 +7,7 @@ configuration when it is published, so this page always matches what the server 
 server checks some rules when an API is published (for instance, that templates and extractors only use names
 that exist): they are explained in the [how-to guides](../how-to/README.md).
 
-Contents: [API](#api) · [Endpoint auth](#endpoint-auth) · [Declared file](#declared-file) · [File extractor](#file-extractor) · [CRAFTS extractor](#crafts-extractor) · [REST extractor](#rest-extractor) · [REST request](#rest-request) · [Join input](#join-input) · [Query template](#query-template) · [Query parameter](#query-parameter) · [Transforms](#transforms)
+Contents: [API](#api) · [Endpoint auth](#endpoint-auth) · [Declared file](#declared-file) · [File extractor](#file-extractor) · [CRAFTS extractor](#crafts-extractor) · [REST extractor](#rest-extractor) · [REST request](#rest-request) · [Join input](#join-input) · [Query template](#query-template) · [Query parameter](#query-parameter) · [Transforms](#transforms) · [Row IRI](#row-iri) · [Row field](#row-field) · [JSON-LD term](#json-ld-term)
 
 ## API
 
@@ -19,6 +19,9 @@ The configuration of an API, published with `PUT /apis/{apiId}` and validated ag
 | `apiId` | string | yes | Identifier of the API, also in its URL (/apis/{apiId}) — pattern `^[A-Za-z0-9_-]{1,64}$` |
 | `versionCode` | integer | yes | Version of this configuration, set by its author; shown as the version of the OpenAPI of the API |
 | `composableBy` | array of string |  | Users whose APIs may use this one as a source (endpoints "crafts" with "api"): their logins, or "*" for every user. The owner of the API and root can always; without it, nobody else |
+| `jsonld` | object |  | JSON-LD of the resources (GET /resource and /resources with "Accept: application/ld+json" or ?format=jsonld), with a context per element at /apis/{apiId}/context.jsonld?id=... (public). The terms of most labels are deduced (propiri, datatypes of the outputs, the terms of other APIs with jsonld); "terms" adds or changes them. Labels without a term are left out (the publication warns about them) |
+| `jsonld.prefixes` | map of string |  | Prefixes of the CURIEs of jsonld.terms, e.g. {"dwc": "http://rs.tdwg.org/dwc/terms/"} (xsd, rdf, rdfs, owl and geo, GeoSPARQL, are already declared) |
+| `jsonld.terms` | map of map of [JSON-LD term](#json-ld-term) |  | Terms of the labels of each element (by its identifier): a map from each label to its term |
 | `options` | object |  | Options of the API; those not set take the defaults of the server (defaultOptions in data/config.js) |
 | `options.compactQueries` | boolean |  | Group the types and props of an element on the same endpoint into one SPARQL query (a union), except those with altResult, orderBy, limit or offset (server default: true) |
 | `options.singletonArrays` | string |  | "collapse" returns a label with one value as that value; "keep" always returns an array (server default: collapse) — one of `collapse`, `keep` |
@@ -175,6 +178,8 @@ Third-party REST API that answers JSON (fase 4), used by query templates and ext
 | `limit` | integer |  | At most this many values per resource (one query per resource) — ≥ 1 |
 | `offset` | integer |  | Values skipped per resource (one query per resource) — ≥ 0 |
 | `transforms` | [Transforms](#transforms) |  | Transforms applied in order to each value |
+| `rows` | array of [Row field](#row-field) |  | Read the blank nodes that the property gives as rows (objects) with these fields, one value each, like the rows of a container: one level and read-only (PUT does not delete them). Needs proptype "object"; other values of the property (IRIs) are left out — at least 1 items |
+| `rowIri` | [Row IRI](#row-iri) |  | IRI of each row (instead of a blank node): a template or a hash |
 
 #### `model[].joins`
 
@@ -299,6 +304,7 @@ Takes labels of a resource from a file of a `files` endpoint.
 | `source.join[].column` | string | yes | Column of the file |
 | `labels` | array of string | yes | Labels that this extractor gives (with container, the fields of each row) — at least 1 items |
 | `container` | string |  | Label whose values are objects, one per row, with the output labels as fields |
+| `rowIri` | [Row IRI](#row-iri) |  | IRI of each row (instead of a blank node): a template or a hash |
 | `output` | array of objects | yes | Columns (or labels of the other API) that become labels of the resource |
 | `output[].column` | string | yes | Column of the file or of the SQL over the answer |
 | `output[].label` | string | yes | Label in the resource |
@@ -358,6 +364,7 @@ Takes labels of a resource from a third-party REST API (a `rest` endpoint).
 | `batch.input` | string |  | Named group or input whose value the key holds (default: the IRI) |
 | `labels` | array of string | yes | Labels that this extractor gives (with container, the fields of each row) — at least 1 items |
 | `container` | string |  | Label whose values are objects, one per row, with the output labels as fields |
+| `rowIri` | [Row IRI](#row-iri) |  | IRI of each row (instead of a blank node): a template or a hash |
 | `output` | array of objects | yes | Columns (or labels of the other API) that become labels of the resource — at least 1 items |
 | `output[].column` | string | yes | Column of the file or of the SQL over the answer |
 | `output[].label` | string | yes | Label in the resource |
@@ -471,3 +478,38 @@ Operations applied in order to the values of a label.
 | `source` | string | yes | Label (or column of a container row) whose values are transformed |
 | `variable` | string | yes | Label where the result goes (it can be source itself) |
 | `mappings` | object | yes | Output value for each input value: any JSON value (text, number, boolean, object or array). Keys are the input value as text (1 and "1" are the same key); a value without a key is kept as it is, and a key whose value is null removes it |
+
+## Row IRI
+
+The IRI of each row of a container (`rowIri`), instead of a blank node: a Mustache template (a string) or a hash (an object with these fields). See the [how-to guide](../how-to/jsonld.md#5-iris-for-the-rows-of-containers).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `hash` | array of string |  | Names of the values hashed (fields of the row, named groups or inputs); by default all the fields of the row — at least 1 items |
+| `base` | string |  | Start of the IRIs instead of {scheme}://{authority}/.well-known/genid/{apiId}/ — pattern `^(https?://\|urn:)\S+$` |
+
+## Row field
+
+A field of the rows of blank nodes of a property (`rows`).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `label` | string | yes | Name of the field in each row |
+| `proptype` | string | yes | "datatype" for literals or "object" for IRIs — one of `datatype`, `object` |
+| `propiri` | string, uri |  | IRI of the predicate |
+| `propexpr` | string |  | SPARQL property path instead of propiri |
+| `datatype` | string |  | Datatype of the values, for the JSON-LD of the resources (e.g. xsd:decimal) — pattern `^(xsd:[A-Za-z]+\|https?://\S+)$` |
+| `targetId` | string |  | Identifier of a model element of this API whose resources are the values of this field (IRIs) |
+| `embed` | boolean |  | Embed the resources of targetId in the rows instead of giving only their IRIs |
+
+## JSON-LD term
+
+The term of a label in the JSON-LD of the resources (`jsonld.terms`): a string is its predicate (an IRI or a CURIE), null leaves the label out, and an object has these fields (see the [how-to guide](../how-to/jsonld.md)).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `@id` | string |  | Predicate (an IRI or a CURIE) |
+| `@reverse` | string |  | Predicate whose subject is the value and object the resource (its values are IRIs) |
+| `@type` | string |  | "@id" (the values are IRIs), "@json" (JSON literals) or a datatype, e.g. xsd:decimal; null drops the deduced one |
+| `@container` | string |  | "@language": the texts with a language tag go as a language map; null drops the deduced one — one of `@language`, `null` |
+| `fields` | map of [JSON-LD term](#json-ld-term) |  | Terms of the fields of the rows, in a label that is a container (its rows are blank nodes) |

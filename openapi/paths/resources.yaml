@@ -31,6 +31,15 @@ paths:
             format: uri
           allowReserved: true # IRIs sin codificar en la consulta
           description: The IRI of the resource
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - json
+              - jsonld
+          description: '"jsonld" for the JSON-LD of the resources (as with "Accept: application/ld+json"), in the APIs with "jsonld"; "json" for the JSON whatever the Accept header'
       responses:
         "200":
           description: The data about a resource
@@ -39,6 +48,16 @@ paths:
               schema:
                 type: object
                 description: The object schema is defined in the corresponding model element of the API
+            application/ld+json:
+              schema:
+                type: object
+                description: 'The resource as JSON-LD, with the context of its element ("@context": .../apis/{apiId}/context.jsonld?id=...)'
+        "406":
+          description: JSON-LD was asked for, but the API has no "jsonld"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
         "400":
           description: Invalid request
           content:
@@ -480,6 +499,15 @@ paths:
           schema:
             type: string
           description: The label of the prefix (can be used to abbreviate `iris`)
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - json
+              - jsonld
+          description: '"jsonld" for the JSON-LD of the resources (as with "Accept: application/ld+json"), in the APIs with "jsonld"; "json" for the JSON whatever the Accept header'
       responses:
         "200":
           description: The data about the set of resources
@@ -490,6 +518,23 @@ paths:
                 items:
                   type: object
                   description: The object schema is defined in the corresponding model element of the API
+            application/ld+json:
+              schema:
+                type: object
+                description: 'The resources as JSON-LD: {"@context": ..., "@graph": [...]}'
+                properties:
+                  "@context":
+                    type: string
+                  "@graph":
+                    type: array
+                    items:
+                      type: object
+        "406":
+          description: JSON-LD was asked for, but the API has no "jsonld"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
         "400":
           description: Invalid request
           content:
@@ -566,6 +611,52 @@ paths:
                 $ref: "#/components/schemas/ApiResponse"
         "401":
           description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/context.jsonld:
+    get:
+      summary: JSON-LD context of a model element (public)
+      description: >-
+        Context of the JSON-LD of the resources of an element, for the APIs with "jsonld" in their configuration. It is
+        public, like the documentation of the API: it only describes the model, and JSON-LD processors fetch it without
+        credentials
+      tags:
+        - resource
+      operationId: getContext
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: The id of the API
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: The id of a model element defined in the API
+      responses:
+        "200":
+          description: The context
+          content:
+            application/ld+json:
+              schema:
+                type: object
+                properties:
+                  "@context":
+                    type: object
+        "404":
+          description: API or element not found, or the API has no JSON-LD
           content:
             application/json:
               schema:

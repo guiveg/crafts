@@ -8,6 +8,7 @@ const { HttpError, route } = require('../http/errors');
 const { requireReadToken, loadApi } = require('../http/access');
 
 const router = express.Router();
+const SPARQL_RESULTS = 'application/sparql-results+json';
 
 router.get('/apis/:apiId/query', requireReadToken, loadApi, route('Query error', async (req, res) => {
 	const api = res.locals.api;
@@ -29,7 +30,11 @@ router.get('/apis/:apiId/query', requireReadToken, loadApi, route('Query error',
 	const datos = await dataManager.answerQuery(api, qtemp, aux, telemetry.qinfoOf(req));
 	if (datos == null)
 		throw new HttpError(502, 'There was a problem with the endpoint. The response was empty. Please try again');
-	res.type('json');
+	// dic-26: application/sparql-results+json a quien lo pida; si no, application/json como siempre
+	res.vary('Accept');
+	const sparqlResults = datos.data?.head != null && datos.data?.results != null
+		&& req.accepts(['application/json', SPARQL_RESULTS]) === SPARQL_RESULTS;
+	res.type(sparqlResults ? SPARQL_RESULTS : 'json');
 	res.send(datos.data);
 }));
 

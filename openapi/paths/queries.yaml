@@ -49,6 +49,24 @@ paths:
                 description: |
                   The query results, as defined in https://www.w3.org/TR/rdf-sparql-json-res/
                   The executed query is included in the returned object
+            application/sparql-results+json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  head:
+                    type: object
+                  results:
+                    type: object
+                  query:
+                    type: string
+                required:
+                  - head
+                  - results
+                  - query
+                description: |
+                  The query results, as defined in https://www.w3.org/TR/rdf-sparql-json-res/
+                  The executed query is included in the returned object
         "400":
           description: Invalid request
           content:

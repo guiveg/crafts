@@ -15,6 +15,7 @@ const { HttpError, route } = require('../http/errors');
 const access = require('../http/access');
 const writeAuth = require('../writeAuth');
 const sparqlResources = require('../sparqlResources');
+const jsonld = require('../jsonld');
 
 const router = express.Router();
 
@@ -97,18 +98,50 @@ async function sparqlWrite(req, res, operation) {
 }
 const resourceLocation = (apiId, melId, iri) => `${config.prepath}/apis/${apiId}/resource?id=${encodeURIComponent(melId)}&iri=${encodeURIComponent(iri)}`;
 
+// dic-26: JSON-LD de los recursos (jsonld.js), con Accept: application/ld+json o ?format=jsonld; sin
+// pedirlo, el JSON de siempre. Las dos representaciones varían con Accept
+const negotiate = (req, res, next) => {
+	res.vary('Accept');
+	const ld = jsonld.wantsJsonld(req);
+	if (ld && res.locals.api.config.jsonld == null) {
+		res.errorMessage = `The API "${res.locals.api.config.apiId}" has no JSON-LD (no "jsonld" in its configuration)`;
+		return res.status(406).json({ status: 406, message: res.errorMessage });
+	}
+	res.locals.jsonld = ld;
+	next();
+};
+const sendJsonld = (res, doc) => {
+	res.type(jsonld.MEDIA_TYPE);
+	res.send(JSON.stringify(doc));
+};
+
+// CONTEXTO JSON-LD DE UN ELEMENTO (público, como /apis/{apiId}/docs/: sólo describe el modelo, y los
+// procesadores JSON-LD lo descargan sin credenciales)
+router.get('/apis/:apiId/context.jsonld', access.loadApi, route('Context error', (req, res) => {
+	const { api } = res.locals;
+	if (api.config.jsonld == null)
+		throw new HttpError(404, `The API "${api.config.apiId}" has no JSON-LD (no "jsonld" in its configuration)`);
+	if (typeof req.query.id !== 'string' || api.modelById[req.query.id] == null)
+		throw new HttpError(404, 'Context not found: the "id" does not exist in the API model');
+	res.set('Cache-Control', 'public, max-age=300');
+	sendJsonld(res, jsonld.contextOf(api, req.query.id));
+}));
+
 // UN RECURSO
 router.get('/apis/:apiId/resource', access.requireReadToken, access.loadApi, access.loadModelElement,
-	access.requireValidIri, route('Extraction error', async (req, res) => {
+	access.requireValidIri, negotiate, route('Extraction error', async (req, res) => {
 		const datos = await dataManager.getData({ api: res.locals.api, id: req.query.id, iris: [req.query.iri] }, qinfo(req));
-		if (datos.data != null && datos.data.length === 1)
+		if (datos.data != null && datos.data.length === 1) {
+			if (res.locals.jsonld)
+				return sendJsonld(res, jsonld.resourceDocument(res.locals.api, req.query.id, datos.data[0]));
 			return res.json(datos.data[0]);
+		}
 		throw new HttpError(400, 'Invalid request: include the "id" of an existing model element and the "iri" of the resource to retrieve');
 	}));
 
 // VARIOS RECURSOS
 router.get('/apis/:apiId/resources', access.requireReadToken, access.loadApi, access.loadModelElement,
-	route('Extraction error', async (req, res) => {
+	negotiate, route('Extraction error', async (req, res) => {
 		let iris = req.query.iris;
 		// espacio de nombres opcional: nspref:local -> ns + local
 		const { ns, nspref } = req.query;
@@ -125,8 +158,11 @@ router.get('/apis/:apiId/resources', access.requireReadToken, access.loadApi, ac
 		if (!unique.every(iri => util.isValidIri(iri, config.maxIriLength)))
 			throw new HttpError(400, 'Invalid request: some of the "iris" are not well-formatted. Invalid IRI');
 		const datos = await dataManager.getData({ api: res.locals.api, id: req.query.id, iris: unique }, qinfo(req));
-		if (datos.data != null)
+		if (datos.data != null) {
+			if (res.locals.jsonld)
+				return sendJsonld(res, jsonld.resourcesDocument(res.locals.api, req.query.id, datos.data));
 			return res.json(datos.data);
+		}
 		throw new HttpError(400, 'Invalid request: include the "id" of an existing model element, a list of "iris" of the resource to retrieve, and optionally a namespace "ns" with prefix "nspref"');
 	}));
 

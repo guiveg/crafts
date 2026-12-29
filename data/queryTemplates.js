@@ -30,7 +30,7 @@ WHERE {\n\
 		template: 
 '{ ?s {{{predicate}}} ?o .\n\
 {{#restrictions}}{{{.}}}\n{{/restrictions}}\
- BIND(\"{{label}}\" AS ?pl) }',
+ BIND(\"{{label}}\" AS ?crafts_label) }',
 		parameters: [ "predicate", "label", "restrictions"]
 	},
 	{ 
@@ -42,6 +42,7 @@ WHERE {\n\
 VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 ?s {{{predicate}}} ?o .\n\
 {{#restrictions}}{{{.}}}\n{{/restrictions}}\
+{{#valueFilter}}FILTER({{{.}}})\n{{/valueFilter}}\
 }{{#orderBy}} ORDER BY {{.}}{{/orderBy}}\
 {{#limit}}\nLIMIT {{.}}{{/limit}}\
 {{#offset}}\nOFFSET {{.}}{{/offset}}',
@@ -51,22 +52,25 @@ VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 			{ label: "predicate", type: "string", optional: false },
 			{ label: "restrictions", type: "string[]", optional: true },
 			{ label: "altResult", type: "string", optional: true },
+			{ label: "valueFilter", type: "string", optional: true },
 			{ label: "orderBy", type: "string", optional: true },
 			{ label: "limit", type: "number", optional: true },
 			{ label: "offset", type: "number", optional: true }
 		]
 	},
 	{ 
+		// dic-26: las variables propias de CRAFTS empiezan por crafts_ (antes ?pl), para no chocar con las de las
+		// restricciones del modelo (publicar rechaza restricciones que las usen)
 		id: "multipredobjs",
 		description: "Obtain the subjects (variable \"s\"), predicate labels (variable \"pl\") and objects (variable \"o\") given a list of subjects (parameter \"subjects\") and a list of unions (parameter \"unionsblock\"). Pagination can be used with \"limit\" and \"offset\"",
 		template: 
-'SELECT DISTINCT ?s ?pl ?o\n\
+'SELECT DISTINCT ?s ?crafts_label ?o\n\
 WHERE {\n\
 VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 {{{unionsblock}}}\n\
 }{{#orderBy}} ORDER BY {{.}}{{/orderBy}}{{#limit}} LIMIT {{.}}{{/limit}}\
 {{#offset}}\nOFFSET {{.}}{{/offset}}',
-		variables: [ "s", "pl", "o" ],
+		variables: [ "s", "crafts_label", "o" ],
 		parameters: [
 			{ label: "subjects", type: "firi[]", optional: false },
 			{ label: "unionsblock", type: "string", optional: false },
@@ -74,6 +78,25 @@ VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 			{ label: "limit", type: "number", optional: true },
 			{ label: "offset", type: "number", optional: true }
 		]
+	},
+	// dic-26: filas de nodos en blanco de una prop ("rows"): un nodo por fila, con un valor (SAMPLE) por campo, así
+	// que cada nodo sale entero en una fila de la respuesta (su etiqueta no vale de una consulta a otra, ni entre
+	// páginas). Se ordena por el sujeto y los valores, que sí se repiten igual en cada página
+	{
+		id: "rows",
+		description: "Obtain, for each subject (variable \"s\") and each blank node (\"o\", as in the restrictions) that a predicate gives, one value of each field (variables \"f0\", \"f1\"...)",
+		template:
+'SELECT ?s{{#fields}} (SAMPLE(?{{var}}) AS ?{{var}}v){{/fields}}\n\
+WHERE {\n\
+VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
+?s {{{predicate}}} ?o .\n\
+FILTER(isBlank(?o))\n\
+{{#restrictions}}{{{.}}}\n{{/restrictions}}\
+{{#fields}}OPTIONAL { ?o {{{predicate}}} ?{{var}} . FILTER({{{valueFilter}}}) }\n{{/fields}}\
+} GROUP BY ?s ?o{{#orderBy}} ORDER BY {{.}}{{/orderBy}}\
+{{#limit}}\nLIMIT {{.}}{{/limit}}\
+{{#offset}}\nOFFSET {{.}}{{/offset}}',
+		parameters: [ "subjects", "predicate", "restrictions", "fields", "orderBy", "limit", "offset" ]
 	}
 ];
 

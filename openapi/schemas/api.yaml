@@ -39,6 +39,28 @@ components:
           items:
             type: string
             pattern: ^(\*|[A-Za-z0-9_.-]{1,64})$
+        jsonld:
+          description: >-
+            JSON-LD of the resources (GET /resource and /resources with "Accept: application/ld+json" or ?format=jsonld),
+            with a context per element at /apis/{apiId}/context.jsonld?id=... (public). The terms of most labels are
+            deduced (propiri, datatypes of the outputs, the terms of other APIs with jsonld); "terms" adds or changes
+            them. Labels without a term are left out (the publication warns about them)
+          type: object
+          additionalProperties: false
+          properties:
+            prefixes:
+              description: "Prefixes of the CURIEs of jsonld.terms, e.g. {\"dwc\": \"http://rs.tdwg.org/dwc/terms/\"} (xsd, rdf, rdfs, owl and geo, GeoSPARQL, are already declared)"
+              type: object
+              additionalProperties:
+                type: string
+                pattern: ^(https?://|urn:)\S+$
+            terms:
+              description: "Terms of the labels of each element (by its identifier): a map from each label to its term"
+              type: object
+              additionalProperties:
+                type: object
+                additionalProperties:
+                  $ref: "#/components/schemas/JsonldTerm"
         options:
           description: "Options of the API; those not set take the defaults of the server (defaultOptions in data/config.js)"
           type: object
@@ -464,6 +486,17 @@ components:
                       minimum: 0
                     transforms:
                       $ref: "#/components/schemas/TransformsBasic"
+                    rows:
+                      description: >-
+                        Read the blank nodes that the property gives as rows (objects) with these fields, one value each,
+                        like the rows of a container: one level and read-only (PUT does not delete them). Needs
+                        proptype "object"; other values of the property (IRIs) are left out
+                      type: array
+                      minItems: 1
+                      items:
+                        $ref: "#/components/schemas/RowField"
+                    rowIri:
+                      $ref: "#/components/schemas/RowIri"
                   required:
                     - label
                     - endpoint
@@ -794,6 +827,135 @@ components:
         - endpoints
         - model
         - queryTemplates
+    RowIri:
+      description: >-
+        IRI of each row of a container, instead of a blank node: a Mustache template, e.g. "stock/{{plotId}}/{{species}}",
+        with the values of the row, the named groups and inputs of the extractor and {{iri}}, the IRI of the resource
+        (each value encoded as a part of a path; {{{name}}} goes as it is); a template that does not give an absolute IRI
+        goes after {scheme}://{authority}{prepath}/apis/{apiId}/id/. Or a hash of the IRI of the resource and some
+        values (by default all the fields of the row), after "base" or {scheme}://{authority}/.well-known/genid/{apiId}/.
+        A row with a value of the template missing has no IRI
+      oneOf:
+        - type: string
+        - type: object
+          additionalProperties: false
+          properties:
+            hash:
+              description: "Names of the values hashed (fields of the row, named groups or inputs); by default all the fields of the row"
+              type: array
+              minItems: 1
+              uniqueItems: true
+              items:
+                type: string
+            base:
+              description: "Start of the IRIs instead of {scheme}://{authority}/.well-known/genid/{apiId}/"
+              type: string
+              pattern: ^(https?://|urn:)\S+$
+    RowField:
+      description: "Field of the rows of blank nodes of a property, read with a predicate (propiri) or a property path (propexpr) from the blank node"
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          description: "Name of the field in each row"
+          type: string
+        proptype:
+          description: "\"datatype\" for literals or \"object\" for IRIs"
+          type: string
+          enum:
+            - datatype
+            - object
+        propiri:
+          description: "IRI of the predicate"
+          type: string
+          format: uri
+        propexpr:
+          description: "SPARQL property path instead of propiri"
+          type: string
+        datatype:
+          description: "Datatype of the values, for the JSON-LD of the resources (e.g. xsd:decimal)"
+          type: string
+          pattern: ^(xsd:[A-Za-z]+|https?://\S+)$
+        targetId:
+          description: "Identifier of a model element of this API whose resources are the values of this field (IRIs)"
+          type: string
+        embed:
+          description: "Embed the resources of targetId in the rows instead of giving only their IRIs"
+          type: boolean
+      required:
+        - label
+        - proptype
+      oneOf:
+        - required:
+            - propiri
+          not:
+            required:
+              - propexpr
+        - required:
+            - propexpr
+          not:
+            required:
+              - propiri
+    JsonldTerm:
+      description: >-
+        Term of a label: its predicate (an IRI or a CURIE), null to leave the label out of JSON-LD, or an object
+      oneOf:
+        - description: "null: the label is left out"
+          type: string
+          nullable: true
+          enum:
+            - null
+        - type: string
+        - type: object
+          additionalProperties: false
+          properties:
+            "@id":
+              description: "Predicate (an IRI or a CURIE)"
+              type: string
+            "@reverse":
+              description: "Predicate whose subject is the value and object the resource (its values are IRIs)"
+              type: string
+            "@type":
+              description: "\"@id\" (the values are IRIs), \"@json\" (JSON literals) or a datatype, e.g. xsd:decimal; null drops the deduced one"
+              type: string
+              nullable: true
+            "@container":
+              description: "\"@language\": the texts with a language tag go as a language map; null drops the deduced one"
+              type: string
+              nullable: true
+              enum:
+                - "@language"
+                - null
+            fields:
+              description: "Terms of the fields of the rows, in a label that is a container (its rows are blank nodes)"
+              type: object
+              additionalProperties:
+                $ref: "#/components/schemas/JsonldField"
+    JsonldField:
+      description: "Term of a field of the rows of a container: its predicate, null to leave it out, or an object"
+      oneOf:
+        - description: "null: the label is left out"
+          type: string
+          nullable: true
+          enum:
+            - null
+        - type: string
+        - type: object
+          additionalProperties: false
+          properties:
+            "@id":
+              type: string
+            "@reverse":
+              type: string
+            "@type":
+              type: string
+              nullable: true
+            "@container":
+              type: string
+              nullable: true
+              enum:
+                - "@language"
+                - null
     WriteRule:
       type: array
       minItems: 1
@@ -1338,6 +1500,8 @@ components:
         container:
           description: "Label whose values are objects, one per row, with the output labels as fields"
           type: string
+        rowIri:
+          $ref: "#/components/schemas/RowIri"
         output:
           description: "Columns (or labels of the other API) that become labels of the resource"
           type: array
@@ -1589,6 +1753,8 @@ components:
         container:
           description: "Label whose values are objects, one per row, with the output labels as fields"
           type: string
+        rowIri:
+          $ref: "#/components/schemas/RowIri"
         output:
           description: "Columns (or labels of the other API) that become labels of the resource"
           type: array

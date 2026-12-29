@@ -2,7 +2,8 @@
 
 CRAFTS (Configurable REST APIs For Triple Stores) publishes REST APIs over SPARQL endpoints, tabular files
 (CSV, JSON, Parquet), other CRAFTS APIs and third-party REST services. An API is a JSON configuration: CRAFTS
-answers its requests by translating them into SPARQL and SQL queries, and returns JSON.
+answers its requests by translating them into SPARQL and SQL queries, and returns JSON (and, if the API asks for
+it, JSON-LD).
 
 This documentation is for CRAFTS 3. It follows the [Diátaxis](https://diataxis.fr/) structure: tutorials to learn
 by doing, how-to guides for a given task, reference to look things up, and explanations of how CRAFTS works.
@@ -20,6 +21,8 @@ by doing, how-to guides for a given task, reference to look things up, and expla
   them against your store, and an owner for each resource.
 - [Let the users of an app write with their own identity](how-to/user-writes.md): issuers, tokens of users, rules
   and roles.
+- [Serve resources as JSON-LD](how-to/jsonld.md): the context of each element, deduced and configured terms,
+  and how values become triples.
 - [Deploy CRAFTS](how-to/deploy.md): server configuration, reverse proxy and tokens for apps in browsers, service,
   backups and upgrades.
 

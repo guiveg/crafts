@@ -71,3 +71,6 @@ See [How writes work](writes.md) for what CRAFTS guarantees about them.
 - It does not encrypt data at rest: protect the folder of the server and its backups.
 - `/apis/{apiId}/docs/` shows the structure of an API (elements, query templates and files) without a token; it
   holds no data, credentials or URLs of endpoints.
+- `/apis/{apiId}/context.jsonld?id=...`, the JSON-LD context of an element in the APIs with `jsonld`, is public too:
+  JSON-LD processors fetch it without credentials. It holds the labels of the element and their predicates and
+  datatypes, nothing else.
