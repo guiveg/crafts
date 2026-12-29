@@ -39,6 +39,28 @@ components:
           items:
             type: string
             pattern: ^(\*|[A-Za-z0-9_.-]{1,64})$
+        jsonld:
+          description: >-
+            JSON-LD of the resources (GET /resource and /resources with "Accept: application/ld+json" or ?format=jsonld),
+            with a context per element at /apis/{apiId}/context.jsonld?id=... (public). The terms of most labels are
+            deduced (propiri, datatypes of the outputs, the terms of other APIs with jsonld); "terms" adds or changes
+            them. Labels without a term are left out (the publication warns about them)
+          type: object
+          additionalProperties: false
+          properties:
+            prefixes:
+              description: "Prefixes of the CURIEs of jsonld.terms, e.g. {\"dwc\": \"http://rs.tdwg.org/dwc/terms/\"} (xsd, rdf, rdfs, owl and geo, GeoSPARQL, are already declared)"
+              type: object
+              additionalProperties:
+                type: string
+                pattern: ^(https?://|urn:)\S+$
+            terms:
+              description: "Terms of the labels of each element (by its identifier): a map from each label to its term"
+              type: object
+              additionalProperties:
+                type: object
+                additionalProperties:
+                  $ref: "#/components/schemas/JsonldTerm"
         options:
           description: "Options of the API; those not set take the defaults of the server (defaultOptions in data/config.js)"
           type: object
@@ -794,6 +816,66 @@ components:
         - endpoints
         - model
         - queryTemplates
+    JsonldTerm:
+      description: >-
+        Term of a label: its predicate (an IRI or a CURIE), null to leave the label out of JSON-LD, or an object
+      oneOf:
+        - description: "null: the label is left out"
+          type: string
+          nullable: true
+          enum:
+            - null
+        - type: string
+        - type: object
+          additionalProperties: false
+          properties:
+            "@id":
+              description: "Predicate (an IRI or a CURIE)"
+              type: string
+            "@reverse":
+              description: "Predicate whose subject is the value and object the resource (its values are IRIs)"
+              type: string
+            "@type":
+              description: "\"@id\" (the values are IRIs), \"@json\" (JSON literals) or a datatype, e.g. xsd:decimal; null drops the deduced one"
+              type: string
+              nullable: true
+            "@container":
+              description: "\"@language\": the texts with a language tag go as a language map; null drops the deduced one"
+              type: string
+              nullable: true
+              enum:
+                - "@language"
+                - null
+            fields:
+              description: "Terms of the fields of the rows, in a label that is a container (its rows are blank nodes)"
+              type: object
+              additionalProperties:
+                $ref: "#/components/schemas/JsonldField"
+    JsonldField:
+      description: "Term of a field of the rows of a container: its predicate, null to leave it out, or an object"
+      oneOf:
+        - description: "null: the label is left out"
+          type: string
+          nullable: true
+          enum:
+            - null
+        - type: string
+        - type: object
+          additionalProperties: false
+          properties:
+            "@id":
+              type: string
+            "@reverse":
+              type: string
+            "@type":
+              type: string
+              nullable: true
+            "@container":
+              type: string
+              nullable: true
+              enum:
+                - "@language"
+                - null
     WriteRule:
       type: array
       minItems: 1

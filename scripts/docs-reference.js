@@ -24,10 +24,12 @@ const SECTIONS = [
 	{ title: 'Join input', anchor: 'join-input', schema: 'JoinInput' },
 	{ title: 'Query template', anchor: 'query-template', schema: 'QueryTemplate', intro: 'A parametrized query (SPARQL, SQL or REST), or a template that calls templates of other APIs.' },
 	{ title: 'Query parameter', anchor: 'query-parameter', schema: 'QueryParameter' },
-	{ title: 'Transforms', anchor: 'transforms', schema: 'TransformsFull', intro: 'Operations applied in order to the values of a label.' }
+	{ title: 'Transforms', anchor: 'transforms', schema: 'TransformsFull', intro: 'Operations applied in order to the values of a label.' },
+	{ title: 'JSON-LD term', anchor: 'json-ld-term', schema: 'JsonldTerm', intro: 'The term of a label in the JSON-LD of the resources (`jsonld.terms`): a string is its predicate (an IRI or a CURIE), null leaves the label out, and an object has these fields (see the [how-to guide](../how-to/jsonld.md)).' }
 ];
 const ANCHORS = Object.fromEntries(SECTIONS.map(s => [ s.schema, s.anchor ]));
 ANCHORS.TransformsBasic = 'transforms';
+ANCHORS.JsonldField = 'json-ld-term';
 ANCHORS.Extractor = 'file-extractor';
 
 // descripción de las propiedades que sólo son una referencia (en OpenAPI 3.0 no admiten description al lado)
@@ -53,7 +55,7 @@ function typeOf(schema, schemas) {
 	if (ref === 'WriteRule')
 		return 'array of string';
 	if (ref)
-		return `[${SECTIONS.find(s => s.schema === ref)?.title ?? (ref === 'TransformsBasic' ? 'Transforms' : ref)}](#${ANCHORS[ref] ?? ref.toLowerCase()})`;
+		return `[${SECTIONS.find(s => s.schema === ref)?.title ?? (ref === 'TransformsBasic' ? 'Transforms' : ref === 'JsonldField' ? 'JSON-LD term' : ref)}](#${ANCHORS[ref] ?? ref.toLowerCase()})`;
 	if (schema.oneOf)
 		return schema.oneOf.map(s => typeOf(s, schemas)).join(' or ');
 	if (schema.type === 'array') {
@@ -175,6 +177,9 @@ function render(schemas) {
 				emit(`Transform ${op.map(code).join(', ')}`, 3, slug('transform ' + op.join(' ')), variant);
 			}
 		}
+		else if (section.schema === 'JsonldTerm')
+			// un texto, null o un objeto: la tabla es la del objeto
+			emit(section.title, 2, section.anchor, schema.oneOf.find(variant => variant.type === 'object'), section.intro);
 		else
 			emit(section.title, 2, section.anchor, schema, section.intro);
 	}

@@ -68,8 +68,9 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 
 	// valido una API de prueba creada con la configuración
 	const apitest = apiRegistry.create(apiconf, true, owner);
+	let warnings = [];
 	try {
-		await modelValidator.validateApi(apitest, telemetry.qinfoOf(req, { apiId: apitest.config.apiId }));
+		({ warnings } = await modelValidator.validateApi(apitest, telemetry.qinfoOf(req, { apiId: apitest.config.apiId })));
 	} catch (err) {
 		throw new HttpError(400, `Invalid API configuration: ${err.message}`);
 	}
@@ -91,6 +92,9 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 		location: apiPath(apiId),
 		url: apiUrl(apiId)
 	};
+	// dic-26: avisos de la publicación (las etiquetas que el JSON-LD de los recursos deja fuera)
+	if (warnings.length > 0)
+		body.warnings = warnings;
 	res.location(body.location);
 	res.loc = body.location;
 	res.status(body.status).json(body);

@@ -7,7 +7,7 @@ configuration when it is published, so this page always matches what the server 
 server checks some rules when an API is published (for instance, that templates and extractors only use names
 that exist): they are explained in the [how-to guides](../how-to/README.md).
 
-Contents: [API](#api) · [Endpoint auth](#endpoint-auth) · [Declared file](#declared-file) · [File extractor](#file-extractor) · [CRAFTS extractor](#crafts-extractor) · [REST extractor](#rest-extractor) · [REST request](#rest-request) · [Join input](#join-input) · [Query template](#query-template) · [Query parameter](#query-parameter) · [Transforms](#transforms)
+Contents: [API](#api) · [Endpoint auth](#endpoint-auth) · [Declared file](#declared-file) · [File extractor](#file-extractor) · [CRAFTS extractor](#crafts-extractor) · [REST extractor](#rest-extractor) · [REST request](#rest-request) · [Join input](#join-input) · [Query template](#query-template) · [Query parameter](#query-parameter) · [Transforms](#transforms) · [JSON-LD term](#json-ld-term)
 
 ## API
 
@@ -19,6 +19,9 @@ The configuration of an API, published with `PUT /apis/{apiId}` and validated ag
 | `apiId` | string | yes | Identifier of the API, also in its URL (/apis/{apiId}) — pattern `^[A-Za-z0-9_-]{1,64}$` |
 | `versionCode` | integer | yes | Version of this configuration, set by its author; shown as the version of the OpenAPI of the API |
 | `composableBy` | array of string |  | Users whose APIs may use this one as a source (endpoints "crafts" with "api"): their logins, or "*" for every user. The owner of the API and root can always; without it, nobody else |
+| `jsonld` | object |  | JSON-LD of the resources (GET /resource and /resources with "Accept: application/ld+json" or ?format=jsonld), with a context per element at /apis/{apiId}/context.jsonld?id=... (public). The terms of most labels are deduced (propiri, datatypes of the outputs, the terms of other APIs with jsonld); "terms" adds or changes them. Labels without a term are left out (the publication warns about them) |
+| `jsonld.prefixes` | map of string |  | Prefixes of the CURIEs of jsonld.terms, e.g. {"dwc": "http://rs.tdwg.org/dwc/terms/"} (xsd, rdf, rdfs, owl and geo, GeoSPARQL, are already declared) |
+| `jsonld.terms` | map of map of [JSON-LD term](#json-ld-term) |  | Terms of the labels of each element (by its identifier): a map from each label to its term |
 | `options` | object |  | Options of the API; those not set take the defaults of the server (defaultOptions in data/config.js) |
 | `options.compactQueries` | boolean |  | Group the types and props of an element on the same endpoint into one SPARQL query (a union), except those with altResult, orderBy, limit or offset (server default: true) |
 | `options.singletonArrays` | string |  | "collapse" returns a label with one value as that value; "keep" always returns an array (server default: collapse) — one of `collapse`, `keep` |
@@ -471,3 +474,15 @@ Operations applied in order to the values of a label.
 | `source` | string | yes | Label (or column of a container row) whose values are transformed |
 | `variable` | string | yes | Label where the result goes (it can be source itself) |
 | `mappings` | object | yes | Output value for each input value: any JSON value (text, number, boolean, object or array). Keys are the input value as text (1 and "1" are the same key); a value without a key is kept as it is, and a key whose value is null removes it |
+
+## JSON-LD term
+
+The term of a label in the JSON-LD of the resources (`jsonld.terms`): a string is its predicate (an IRI or a CURIE), null leaves the label out, and an object has these fields (see the [how-to guide](../how-to/jsonld.md)).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `@id` | string |  | Predicate (an IRI or a CURIE) |
+| `@reverse` | string |  | Predicate whose subject is the value and object the resource (its values are IRIs) |
+| `@type` | string |  | "@id" (the values are IRIs), "@json" (JSON literals) or a datatype, e.g. xsd:decimal; null drops the deduced one |
+| `@container` | string |  | "@language": the texts with a language tag go as a language map; null drops the deduced one — one of `@language`, `null` |
+| `fields` | map of [JSON-LD term](#json-ld-term) |  | Terms of the fields of the rows, in a label that is a container (its rows are blank nodes) |

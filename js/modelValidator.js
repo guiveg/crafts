@@ -350,6 +350,9 @@ async function validateApi(api, qinfo) {
 			if (qt.request == null)
 				throw new Error(`Missing "request" in queryTemplates[${i}] (${qt.id}): a "rest" endpoint needs it`);
 			checkRequest(qt.request, new Set(qt.parameters.map(par => par.label)), `queryTemplates[${i}] (${qt.id})`, "a parameter of the template");
+			// dic-26: sin variables, las filas saldrían vacías (la respuesta son resultados SPARQL con esas variables)
+			if (qt.variables.length === 0)
+				throw new Error(`Missing "variables" in queryTemplates[${i}] (${qt.id}): REST templates need at least one typed variable`);
 			for (const [j, variable] of qt.variables.entries()) {
 				if (variable.type == null)
 					throw new Error(`Missing "type" in queryTemplates[${i}].variables[${j}] (${qt.id}): REST templates need typed variables`);
@@ -368,6 +371,8 @@ async function validateApi(api, qinfo) {
 		// dic-26 (fase 2): plantillas SQL sobre ficheros: sintaxis de una sola sentencia SELECT
 		// (sin ejecutarla: los ficheros pueden subirse después)
 		if (ep.type === "files") {
+			if (qt.variables.length === 0)
+				throw new Error(`Missing "variables" in queryTemplates[${i}] (${qt.id}): file templates need at least one typed variable`);
 			for (const [j, variable] of qt.variables.entries()) {
 				if (variable.type == null)
 					throw new Error(`Missing "type" in queryTemplates[${i}].variables[${j}] (${qt.id}): file templates need typed variables`);
@@ -435,7 +440,16 @@ async function validateApi(api, qinfo) {
 		}
 	}
 	
-	return; // no hay más que hacer
+	// dic-26: JSON-LD de los recursos: términos bien formados; las etiquetas que se omiten, como avisos
+	let warnings;
+	try {
+		warnings = require('./jsonld').validate(api);
+	} catch (err) {
+		throw new Error(err.message);
+	}
+	for (const warning of warnings)
+		logger.warn(warning, { event: 'publish', apiId: qinfo.apiId });
+	return { warnings };
 }
 
 function checkCycles(api, mel) {

@@ -2,7 +2,8 @@
 // están escritos. En los tutoriales, un comentario <!-- docs-test: … --> antes de un bloque dice qué hacer con él:
 // - "api <apiId>": el bloque JSON siguiente es la configuración, que se publica (y es igual a la del fichero de al lado)
 // - "file <nombre> put <ruta>": el bloque siguiente es el fichero, que se sube (y es igual al de al lado)
-// - "get <ruta>": la petición; el siguiente bloque JSON es la respuesta esperada, que se compara entera
+// - "get <ruta>": la petición; el siguiente bloque JSON es la respuesta esperada, que se compara entera (con la URL del
+//   servidor de pruebas cambiada por http://localhost:8000, la de las guías)
 // - "status <código> get <ruta>": la petición debe dar ese código
 // dic-26 (guías): también en las guías (docs/how-to), y además
 // - "write <código> <método> <ruta>": la petición, con el token de escritura de la API y el bloque JSON siguiente como
@@ -99,7 +100,9 @@ for (const [ folder, name ] of [ ...pages(TUTORIALS), ...pages(GUIDES) ]) {
 					const expected = step.next.find(b => b.lang === 'json');
 					const r = await request(server, 'GET', rest[0], { token });
 					assert.equal(r.status, 200, JSON.stringify(r.data));
-					assert.deepEqual(r.data, JSON.parse(expected.text));
+					// dic-26: las URLs del servidor de pruebas, como en las guías (http://localhost:8000)
+					const actual = JSON.parse(JSON.stringify(r.data).replaceAll(server.base, 'http://localhost:8000'));
+					assert.deepEqual(actual, JSON.parse(expected.text));
 				}
 				else if (kind === 'status') {
 					const [ code, method, route ] = rest;
