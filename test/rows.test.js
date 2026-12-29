@@ -162,6 +162,7 @@ describe('nodos en blanco en SPARQL', { skip }, () => {
 		await bad(p => p.rows.push({ label: 'value', propiri: EX + 'x', proptype: 'datatype' }), /duplicate field "value"/);
 		await bad(p => p.rowIri = 'm/{{nada}}', /"nada" is not a field/);
 		await bad(p => { delete p.rows; }, /only for properties with "rows"/);
+		await bad(p => { delete p.rows; delete p.rowIri; p.restrictions = ['?o <http://ex.org/p> ?crafts_label .']; }, /"crafts_" are reserved/);
 	});
 });
 
@@ -172,6 +173,10 @@ describe('rowIri en los containers de ficheros', () => {
 		endpoints: [{ id: 'f', type: 'files', files: [{ alias: 'trees', format: 'csv', primaryKey: ['plot', 'code'] }] }],
 		model: [{ id: 'Plot', notest: true, extractors: [
 			{ match: { iriRegex: '^http://ex\\.org/plot/(?<id>\\d+)$' }, source: { endpoint: 'f', file: 'trees', join: [{ input: 'id', column: 'plot' }] },
+				container: 'trees', labels: ['species', 'n'], rowIri,
+				output: [{ column: 'code', label: 'code' }, { column: 'species', label: 'species', datatype: 'iri' }, { column: 'n', label: 'n', datatype: 'xsd:integer' }] },
+			// otro extractor con el mismo container que encaja con la misma IRI: sus filas se juntan
+			{ match: { iriRegex: '^http://ex\\.org/plot/(?<id>\\d+)$' }, source: { endpoint: 'f', file: 'more', join: [{ input: 'id', column: 'plot' }] },
 				container: 'trees', labels: ['species', 'n'], rowIri,
 				output: [{ column: 'code', label: 'code' }, { column: 'species', label: 'species', datatype: 'iri' }, { column: 'n', label: 'n', datatype: 'xsd:integer' }] },
 			{ match: { iriRegex: '^http://ex\\.org/plot/(?<id>\\d+)$' }, source: { endpoint: 'f', file: 'trees', join: [{ input: 'id', column: 'plot' }] },
@@ -193,6 +198,9 @@ describe('rowIri en los containers de ficheros', () => {
 		fs.writeFileSync(path.join(dir, 'trees.csv'), `plot,code,species,n\n1,PS,${EX}sp/PS,3\n1,QI,${EX}sp/QI,1\n`);
 		r = await request(server, 'PUT', '/apis/rw/f/files/trees', { auth: ROOT, body: fs.readFileSync(path.join(dir, 'trees.csv')), contentType: 'text/csv' });
 		assert.equal(r.status, 201, JSON.stringify(r.data));
+		fs.writeFileSync(path.join(dir, 'more.csv'), `plot,code,species,n\n1,PP,${EX}sp/PP,7\n`);
+		r = await request(server, 'PUT', '/apis/rw/f/files/more', { auth: ROOT, body: fs.readFileSync(path.join(dir, 'more.csv')), contentType: 'text/csv' });
+		assert.equal(r.status, 201, JSON.stringify(r.data));
 		token = (await request(server, 'GET', '/users/root', { auth: ROOT })).data.apis.rw.readToken;
 	});
 	after(async () => {
@@ -205,7 +213,8 @@ describe('rowIri en los containers de ficheros', () => {
 		assert.equal(r.status, 200, JSON.stringify(r.data));
 		same(r.data.trees, [
 			{ iri: `${server.base}/apis/rw/id/tree/1/PS`, species: EX + 'sp/PS', n: 3 },
-			{ iri: `${server.base}/apis/rw/id/tree/1/QI`, species: EX + 'sp/QI', n: 1 }
+			{ iri: `${server.base}/apis/rw/id/tree/1/QI`, species: EX + 'sp/QI', n: 1 },
+			{ iri: `${server.base}/apis/rw/id/tree/1/PP`, species: EX + 'sp/PP', n: 7 } // del otro extractor
 		]);
 		same(r.data.absolute.map(row => row.iri), [EX + 'plot/1#tree-PS', EX + 'plot/1#tree-QI']);
 		for (const row of r.data.hashed)

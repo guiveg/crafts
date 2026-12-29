@@ -113,5 +113,18 @@ Everything CRAFTS keeps is in its working folder:
 - Since version 3.2, updates to SPARQL stores go by `POST` and name their graph. Check them against your store with
   `node scripts/check-sparql-update.js <apiId> <endpointId>` (see
   [Write resources in a SPARQL store](write-sparql.md#3-check-the-writes-against-your-store)).
+- Before deploying a new version, compare the resources it gives with those of the version in production, with
+  the same data. Check out the old version in another folder (`git worktree add ~/crafts3-old v3`, with a link to
+  `node_modules`), and, in the folder of the service:
+
+  ```
+  node scripts/compare-resources.js species Species --sample=50 --code=$HOME/crafts3-old --out=old.json
+  node scripts/compare-resources.js species Species --same-as=old.json --out=new.json
+  node scripts/compare-resources.js --diff old.json new.json
+  ```
+
+  `--sample` takes IRIs from the SPARQL endpoint of the element (`--iris=<file>` takes them from a file, one per
+  line), and `--diff` lists the labels that differ, whatever the order of their values. Nothing is written in the
+  folder of the service, other than the logs.
 - Look at `logs/error-*.log` after starting: an API that cannot be loaded is reported there, and the others keep
   working.

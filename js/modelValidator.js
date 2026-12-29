@@ -1033,6 +1033,12 @@ function checkRows(api) {
 				throw new Error(`Wrong "rowIri" in ${where}: "${name}" is not a field of the rows, a named group, an input or "iri"`);
 	};
 	for (const [i, mel] of api.config.model.entries()) {
+		// las variables propias de CRAFTS en las consultas (?crafts_label, ?crafts_f0...) no pueden ir en las restricciones
+		for (const key of ['types', 'props', 'joins'])
+			for (const [k, item] of (mel[key] ?? []).entries())
+				for (const restriction of item.restrictions ?? [])
+					if (/[?$]crafts_/i.test(restriction))
+						throw new Error(`Wrong restriction in model[${i}].${key}[${k}] (${mel.id}.${item.label}): variables that start with "crafts_" are reserved by CRAFTS`);
 		for (const [k, prop] of (mel.props ?? []).entries()) {
 			const where = `model[${i}].props[${k}] (${mel.id}.${prop.label})`;
 			if (prop.rows == null) {

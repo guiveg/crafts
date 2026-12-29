@@ -30,7 +30,7 @@ WHERE {\n\
 		template: 
 '{ ?s {{{predicate}}} ?o .\n\
 {{#restrictions}}{{{.}}}\n{{/restrictions}}\
- BIND(\"{{label}}\" AS ?pl) }',
+ BIND(\"{{label}}\" AS ?crafts_label) }',
 		parameters: [ "predicate", "label", "restrictions"]
 	},
 	{ 
@@ -59,16 +59,18 @@ VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 		]
 	},
 	{ 
+		// dic-26: las variables propias de CRAFTS empiezan por crafts_ (antes ?pl), para no chocar con las de las
+		// restricciones del modelo (publicar rechaza restricciones que las usen)
 		id: "multipredobjs",
 		description: "Obtain the subjects (variable \"s\"), predicate labels (variable \"pl\") and objects (variable \"o\") given a list of subjects (parameter \"subjects\") and a list of unions (parameter \"unionsblock\"). Pagination can be used with \"limit\" and \"offset\"",
 		template: 
-'SELECT DISTINCT ?s ?pl ?o\n\
+'SELECT DISTINCT ?s ?crafts_label ?o\n\
 WHERE {\n\
 VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 {{{unionsblock}}}\n\
 }{{#orderBy}} ORDER BY {{.}}{{/orderBy}}{{#limit}} LIMIT {{.}}{{/limit}}\
 {{#offset}}\nOFFSET {{.}}{{/offset}}',
-		variables: [ "s", "pl", "o" ],
+		variables: [ "s", "crafts_label", "o" ],
 		parameters: [
 			{ label: "subjects", type: "firi[]", optional: false },
 			{ label: "unionsblock", type: "string", optional: false },

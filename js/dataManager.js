@@ -402,6 +402,7 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 	}
 
 	// extractors
+	const containersDone = new Set();
 	for (const item of melext.extractors ?? []) {
 		// dic-26: sólo los extractores cuya iriRegex encaja con la IRI aportan datos a este recurso. Si no, una etiqueta
 		// que es un container en un extractor y un valor en otro (species de las teselas y de las teselas agregadas
@@ -412,9 +413,19 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 		const targets = new Map((item.targets ?? []).map(target => [target.label, target]));
 		// caso del container (el complicado)
 		if (item.container && ent[item.container]?.length) {
+			// dic-26: las filas de varios extractores con el mismo container (juntas en ent), una vez y con los
+			// targets de todos ellos
+			if (containersDone.has(item.container))
+				continue;
+			containersDone.add(item.container);
+			for (const other of melext.extractors)
+				if (other !== item && other.container === item.container && extractorApplies(other, iri))
+					for (const target of other.targets ?? [])
+						if (!targets.has(target.label))
+							targets.set(target.label, target);
 			const rows = ent[item.container].map(row => ({ ...row }));
 			for (const row of rows) {
-				for (const label of extractorLabels(item)) {
+				for (const label of Object.keys(row)) {
 					const target = targets.get(label);
 					if (!target?.embed || row[label] == null)
 						continue;
@@ -835,10 +846,10 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 				objaux[iri][el.label] = [];
 		}
 		const aux = { ...baseAux, subjects: loteiris.map(iri => `<${iri}>`) };
-		const rows = await sparqlPages(endpoint, qtemp.template, aux, qinfo, { order: "?s ?pl ?o" });
+		const rows = await sparqlPages(endpoint, qtemp.template, aux, qinfo, { order: "?s ?crafts_label ?o" });
 		for (const row of rows) {
 			const miiri = row.s.value;
-			const pl = row.pl.value;
+			const pl = row.crafts_label.value;
 			if (!(miiri in objaux))
 				continue;
 			const el = multiel[pl];
@@ -872,9 +883,9 @@ async function extractRows(work, el, api, qinfo) {
 	const qtpred = queryTemplates.queryTemplates.find(qt => qt.id === "genPredicate");
 	const qtemp = queryTemplates.queryTemplates.find(qt => qt.id === "rows");
 	const fields = el.rows.map((field, k) => ({
-		var: `f${k}`,
+		var: `crafts_f${k}`,
 		predicate: mustache.render(qtpred.template, field),
-		valueFilter: uriOnly(field) ? `isIRI(?f${k})` : `!isBlank(?f${k})`
+		valueFilter: uriOnly(field) ? `isIRI(?crafts_f${k})` : `!isBlank(?crafts_f${k})`
 	}));
 	const baseAux = {
 		limit: getLimit(endpoint),
@@ -896,7 +907,7 @@ async function extractRows(work, el, api, qinfo) {
 				continue;
 			const obj = {};
 			el.rows.forEach((field, k) => {
-				const value = extractSPARQLValue(row[`f${k}v`], uriOnly(field));
+				const value = extractSPARQLValue(row[`crafts_f${k}v`], uriOnly(field));
 				if (value != null)
 					obj[field.label] = value;
 			});
@@ -1579,13 +1590,18 @@ function applyExtractorRows(work, ext, mapaux, rows, qinfo) {
 		if (!ext.container) {
 			// incluyo los labels
 			// la conversión a array es por los parámetros de las expresiones regulares
+			// dic-26: si otro extractor que encaja con la IRI ya dio la etiqueta, se juntan sus valores (antes, el
+			// último en terminar pisaba al otro)
 			for (const label of ext.labels) {
-				if (objaux[label] != null)
-					ent[label] = Array.isArray(objaux[label])? objaux[label] : [objaux[label]];
+				if (objaux[label] == null)
+					continue;
+				const values = Array.isArray(objaux[label])? objaux[label] : [objaux[label]];
+				ent[label] = ent[label] == null ? values : mergeValues(ent[label], values);
 			}
 		}
 		else if (ext.container && objaux[ext.container]) {
-			ent[ext.container] = [];
+			// dic-26: las filas de otro extractor con el mismo container que encaja con la IRI se conservan
+			ent[ext.container] ??= [];
 			// dic-26: IRI de cada fila (rowIri), con los valores de la fila, los grupos y entradas, y la IRI del recurso
 			const base = ext.rowIri != null ? { ...objaux, iri } : null;
 			if (base != null)
@@ -1605,6 +1621,12 @@ function applyExtractorRows(work, ext, mapaux, rows, qinfo) {
 			}
 		}
 	}
+}
+
+// valores de dos fuentes de una etiqueta, sin repetir
+function mergeValues(a, b) {
+	const seen = new Set(a.map(v => JSON.stringify(v)));
+	return [...a, ...b.filter(v => !seen.has(JSON.stringify(v)))];
 }
 
 // dic-26 (fase 4): EXTRACTOR REST
