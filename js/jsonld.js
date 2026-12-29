@@ -167,16 +167,13 @@ function computeTerms(api, melId, visiting) {
 			omit(item.label, 'transforms');
 			continue;
 		}
-		const isIri = item.proptype === 'object' || item.targetId != null;
-		const type = isIri ? '@id' : item.datatype != null ? resolveIri(item.datatype, BUILTIN_PREFIXES, `"${item.label}"`) : undefined;
-		const def = { type, element: local(item.targetId) };
-		if (type == null)
-			def.container = '@language';
+		const def = item.rows != null ? { fields: new Map(item.rows.map(field => [field.label, fieldTerm(field, local)])) }
+			: valueTerm(item, local);
 		if (item.propiri != null)
 			def.id = item.propiri;
 		else {
 			const path = simplePath(item.propexpr);
-			if (path == null || (path.reverse && !isIri)) {
+			if (path == null || (path.reverse && def.type !== '@id' && def.fields == null)) {
 				result.defs.set(item.label, def);
 				result.labels.add(item.label);
 				result.reasons.set(item.label, 'propexpr');
@@ -278,6 +275,27 @@ function computeTerms(api, melId, visiting) {
 	applyConfiguredTerms(api, mel, result);
 	visiting.delete(key);
 	return result;
+}
+// término de una prop (o de un campo de sus filas) por su proptype, targetId y datatype, sin el predicado
+function valueTerm(item, local) {
+	const isIri = item.proptype === 'object' || item.targetId != null;
+	const type = isIri ? '@id' : item.datatype != null ? resolveIri(item.datatype, BUILTIN_PREFIXES, `"${item.label}"`) : undefined;
+	const def = { type, element: local(item.targetId) };
+	if (type == null)
+		def.container = '@language';
+	return def;
+}
+// campo de las filas de nodos en blanco de una prop ("rows"): su término, con el predicado si es sencillo
+function fieldTerm(field, local) {
+	const def = valueTerm(field, local);
+	if (field.propiri != null)
+		def.id = field.propiri;
+	else {
+		const path = simplePath(field.propexpr);
+		if (path != null && (!path.reverse || def.type === '@id'))
+			def[path.reverse ? 'reverse' : 'id'] = path.iri;
+	}
+	return def;
 }
 function termsOfVisiting(api, melId, visiting) {
 	// otra API: con caché si no hay un ciclo en curso
@@ -548,7 +566,7 @@ function wantsJsonld(req) {
 const REASONS = {
 	altResult: 'a value made with altResult',
 	transforms: 'values changed by transforms',
-	propexpr: 'a property path with no single predicate',
+	propexpr: 'a property path with no single predicate: give it one in jsonld.terms',
 	join: 'a join (its subject is another label)',
 	'no predicate': 'no predicate (add it to jsonld.terms)',
 	'other API without jsonld': 'from an API without jsonld',

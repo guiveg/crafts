@@ -7,7 +7,7 @@ configuration when it is published, so this page always matches what the server 
 server checks some rules when an API is published (for instance, that templates and extractors only use names
 that exist): they are explained in the [how-to guides](../how-to/README.md).
 
-Contents: [API](#api) · [Endpoint auth](#endpoint-auth) · [Declared file](#declared-file) · [File extractor](#file-extractor) · [CRAFTS extractor](#crafts-extractor) · [REST extractor](#rest-extractor) · [REST request](#rest-request) · [Join input](#join-input) · [Query template](#query-template) · [Query parameter](#query-parameter) · [Transforms](#transforms) · [JSON-LD term](#json-ld-term)
+Contents: [API](#api) · [Endpoint auth](#endpoint-auth) · [Declared file](#declared-file) · [File extractor](#file-extractor) · [CRAFTS extractor](#crafts-extractor) · [REST extractor](#rest-extractor) · [REST request](#rest-request) · [Join input](#join-input) · [Query template](#query-template) · [Query parameter](#query-parameter) · [Transforms](#transforms) · [Row IRI](#row-iri) · [Row field](#row-field) · [JSON-LD term](#json-ld-term)
 
 ## API
 
@@ -178,6 +178,8 @@ Third-party REST API that answers JSON (fase 4), used by query templates and ext
 | `limit` | integer |  | At most this many values per resource (one query per resource) — ≥ 1 |
 | `offset` | integer |  | Values skipped per resource (one query per resource) — ≥ 0 |
 | `transforms` | [Transforms](#transforms) |  | Transforms applied in order to each value |
+| `rows` | array of [Row field](#row-field) |  | Read the blank nodes that the property gives as rows (objects) with these fields, one value each, like the rows of a container: one level and read-only (PUT does not delete them). Needs proptype "object"; other values of the property (IRIs) are left out — at least 1 items |
+| `rowIri` | [Row IRI](#row-iri) |  | IRI of each row (instead of a blank node): a template or a hash |
 
 #### `model[].joins`
 
@@ -302,6 +304,7 @@ Takes labels of a resource from a file of a `files` endpoint.
 | `source.join[].column` | string | yes | Column of the file |
 | `labels` | array of string | yes | Labels that this extractor gives (with container, the fields of each row) — at least 1 items |
 | `container` | string |  | Label whose values are objects, one per row, with the output labels as fields |
+| `rowIri` | [Row IRI](#row-iri) |  | IRI of each row (instead of a blank node): a template or a hash |
 | `output` | array of objects | yes | Columns (or labels of the other API) that become labels of the resource |
 | `output[].column` | string | yes | Column of the file or of the SQL over the answer |
 | `output[].label` | string | yes | Label in the resource |
@@ -361,6 +364,7 @@ Takes labels of a resource from a third-party REST API (a `rest` endpoint).
 | `batch.input` | string |  | Named group or input whose value the key holds (default: the IRI) |
 | `labels` | array of string | yes | Labels that this extractor gives (with container, the fields of each row) — at least 1 items |
 | `container` | string |  | Label whose values are objects, one per row, with the output labels as fields |
+| `rowIri` | [Row IRI](#row-iri) |  | IRI of each row (instead of a blank node): a template or a hash |
 | `output` | array of objects | yes | Columns (or labels of the other API) that become labels of the resource — at least 1 items |
 | `output[].column` | string | yes | Column of the file or of the SQL over the answer |
 | `output[].label` | string | yes | Label in the resource |
@@ -474,6 +478,29 @@ Operations applied in order to the values of a label.
 | `source` | string | yes | Label (or column of a container row) whose values are transformed |
 | `variable` | string | yes | Label where the result goes (it can be source itself) |
 | `mappings` | object | yes | Output value for each input value: any JSON value (text, number, boolean, object or array). Keys are the input value as text (1 and "1" are the same key); a value without a key is kept as it is, and a key whose value is null removes it |
+
+## Row IRI
+
+The IRI of each row of a container (`rowIri`), instead of a blank node: a Mustache template (a string) or a hash (an object with these fields). See the [how-to guide](../how-to/jsonld.md#5-iris-for-the-rows-of-containers).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `hash` | array of string |  | Names of the values hashed (fields of the row, named groups or inputs); by default all the fields of the row — at least 1 items |
+| `base` | string |  | Start of the IRIs instead of {scheme}://{authority}/.well-known/genid/{apiId}/ — pattern `^(https?://\|urn:)\S+$` |
+
+## Row field
+
+A field of the rows of blank nodes of a property (`rows`).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `label` | string | yes | Name of the field in each row |
+| `proptype` | string | yes | "datatype" for literals or "object" for IRIs — one of `datatype`, `object` |
+| `propiri` | string, uri |  | IRI of the predicate |
+| `propexpr` | string |  | SPARQL property path instead of propiri |
+| `datatype` | string |  | Datatype of the values, for the JSON-LD of the resources (e.g. xsd:decimal) — pattern `^(xsd:[A-Za-z]+\|https?://\S+)$` |
+| `targetId` | string |  | Identifier of a model element of this API whose resources are the values of this field (IRIs) |
+| `embed` | boolean |  | Embed the resources of targetId in the rows instead of giving only their IRIs |
 
 ## JSON-LD term
 

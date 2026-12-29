@@ -39,7 +39,9 @@ value was written before (another tool, another version, a store that normalizes
 writing again the values that it read:
 
 - **Whole labels are deleted by pattern.** A `PUT` or a `DELETE` removes every value of each writable label with a
-  `DELETE … WHERE` on its pattern and restrictions, whatever their lexical form or datatype.
+  `DELETE … WHERE` on its pattern and restrictions, whatever their lexical form or datatype. Only what reads see is deleted:
+  blank nodes are never removed (reads never return them), nor literals in types and object properties. Props with
+  `rows` (blank nodes read as rows) are read-only and never deleted.
 - **One value of a list** (`PATCH /tags/2`) is found among the terms stored for the label, by converting them as
   reads do, and deleted exactly as stored; numbers are deleted by their value, since some stores (Virtuoso) return a
   long decimal rounded.

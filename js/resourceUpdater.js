@@ -201,7 +201,8 @@ const XSD_NS = 'http://www.w3.org/2001/XMLSchema#';
 // forma escribible de un type o una prop: { predicate, inverse }, o null si no se puede escribir
 // (sólo types, propiri y propexpr de una sola propiedad, directa o inversa; nunca altResult)
 function shapeOf(item) {
-	if (item.altResult != null)
+	// dic-26: tampoco las filas de nodos en blanco ("rows"), que son de sólo lectura (un PUT no las borra)
+	if (item.altResult != null || item.rows != null)
 		return null;
 	if (item.proptype == null)
 		return { predicate: RDF_TYPE, inverse: false };
@@ -231,13 +232,19 @@ function graphOf(api, epid) {
 }
 // DELETE de todos los valores de una etiqueta de un recurso, con las restricciones de la etiqueta, para borrar sólo lo
 // que el modelo ve (las restricciones usan ?s y ?o, como al leer)
+// dic-26 (revisión de la extracción): sólo se borra lo que la lectura ve: nunca los nodos en blanco (que no se leen)
+// ni, en los types y las object properties, los literales; antes un PUT borraba también los que colgaban de la etiqueta
+function seenFilter(item) {
+	const filter = dataManager.valueFilter(item);
+	return filter == null ? [] : [ `FILTER(${filter})` ];
+}
 function deleteOperation(api, w, iri) {
 	const g = graphOf(api, w.endpoint);
 	const triple = w.inverse ? `?o ${w.predicate} ?s` : `?s ${w.predicate} ?o`;
 	// las restricciones del elemento van en el mismo grupo que la tripla, como al leer: un FILTER sólo ve
 	// las variables de su grupo, y sus patrones se buscan en el grafo que se escribe (no en el conjunto
 	// por defecto, que en Virtuoso son todos los grafos y en otros almacenes sólo el grafo sin nombre)
-	const body = [ `${triple} .`, ...(w.item.restrictions ?? []) ].join("\n");
+	const body = [ `${triple} .`, ...(w.item.restrictions ?? []), ...seenFilter(w.item) ].join("\n");
 	const where = [
 		`VALUES ?s { ${iriTerm(iri)} }`,
 		g == null ? body : `GRAPH ${g} {\n${body}\n}`

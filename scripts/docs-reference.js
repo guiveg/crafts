@@ -25,6 +25,8 @@ const SECTIONS = [
 	{ title: 'Query template', anchor: 'query-template', schema: 'QueryTemplate', intro: 'A parametrized query (SPARQL, SQL or REST), or a template that calls templates of other APIs.' },
 	{ title: 'Query parameter', anchor: 'query-parameter', schema: 'QueryParameter' },
 	{ title: 'Transforms', anchor: 'transforms', schema: 'TransformsFull', intro: 'Operations applied in order to the values of a label.' },
+	{ title: 'Row IRI', anchor: 'row-iri', schema: 'RowIri', intro: 'The IRI of each row of a container (`rowIri`), instead of a blank node: a Mustache template (a string) or a hash (an object with these fields). See the [how-to guide](../how-to/jsonld.md#5-iris-for-the-rows-of-containers).' },
+	{ title: 'Row field', anchor: 'row-field', schema: 'RowField', intro: 'A field of the rows of blank nodes of a property (`rows`).' },
 	{ title: 'JSON-LD term', anchor: 'json-ld-term', schema: 'JsonldTerm', intro: 'The term of a label in the JSON-LD of the resources (`jsonld.terms`): a string is its predicate (an IRI or a CURIE), null leaves the label out, and an object has these fields (see the [how-to guide](../how-to/jsonld.md)).' }
 ];
 const ANCHORS = Object.fromEntries(SECTIONS.map(s => [ s.schema, s.anchor ]));
@@ -35,6 +37,7 @@ ANCHORS.Extractor = 'file-extractor';
 // descripción de las propiedades que sólo son una referencia (en OpenAPI 3.0 no admiten description al lado)
 const REF_DESCRIPTIONS = {
 	EndpointAuth: 'Credentials of the endpoint, by reference to a secret',
+	RowIri: 'IRI of each row (instead of a blank node): a template or a hash',
 	TransformsBasic: 'Transforms applied in order to each value',
 	TransformsFull: 'Transforms applied in order to the labels of each resource (or of each row of the container)',
 	JoinInput: 'Values of the resource used as inputs',
@@ -177,7 +180,7 @@ function render(schemas) {
 				emit(`Transform ${op.map(code).join(', ')}`, 3, slug('transform ' + op.join(' ')), variant);
 			}
 		}
-		else if (section.schema === 'JsonldTerm')
+		else if (section.schema === 'JsonldTerm' || section.schema === 'RowIri')
 			// un texto, null o un objeto: la tabla es la del objeto
 			emit(section.title, 2, section.anchor, schema.oneOf.find(variant => variant.type === 'object'), section.intro);
 		else

@@ -440,10 +440,11 @@ async function validateApi(api, qinfo) {
 		}
 	}
 	
+	// dic-26: filas de nodos en blanco (rows) e IRIs de las filas (rowIri)
+	const warnings = checkRows(api);
 	// dic-26: JSON-LD de los recursos: términos bien formados; las etiquetas que se omiten, como avisos
-	let warnings;
 	try {
-		warnings = require('./jsonld').validate(api);
+		warnings.push(...require('./jsonld').validate(api));
 	} catch (err) {
 		throw new Error(err.message);
 	}
@@ -557,6 +558,9 @@ function validateResource(iri, objr, mel, api, source) {
                     `Resource data at ${source}.${item.label} cannot be written due to "altResult"`
                 );
             }
+			// 4) dic-26: ni las filas de nodos en blanco ("rows"), que son de sólo lectura
+			if (item.rows != null)
+				throw new Error(`Resource data at ${source}.${item.label} cannot be written: its rows of blank nodes are read-only`);
 			
 			// validación de endpoint con soporte a SPARQL update
             const ep = api.endpointsById[item.endpoint];
@@ -714,6 +718,9 @@ function validatePatch(patch, mel, api) {
 				`Wrong path in patch[${i}]. The member "${key}" of element "${mel.id}" in the API cannot be written due to "altResult"`
 			);
 		}
+		// dic-26: ni las filas de nodos en blanco ("rows")
+		if (subel.rows != null)
+			throw new Error(`Wrong path in patch[${i}]. The member "${key}" of element "${mel.id}" in the API cannot be written: its rows of blank nodes are read-only`);
 		
 		// validamos que soporte sparql update
 		const ep = api.endpointsById[subel.endpoint];
@@ -1002,6 +1009,92 @@ async function checkSqlTemplate(qt, i) {
 	}
 }
 
+
+// dic-26: FILAS DE NODOS EN BLANCO (props con "rows") E IRIS DE LAS FILAS (rowIri); devuelve los avisos
+// - rows: sólo en props con proptype "object", sin lo que no tiene sentido en una fila (altResult, transforms, limit,
+//   offset, targetId, embed, writeonly, datatype); campos con nombres distintos (y no "iri"), targetId existente y
+//   embed con targetId
+// - rowIri: sólo en un container (o una prop con rows), con una plantilla que use nombres que existen; avisa si la IRI
+//   no depende de toda la clave primaria del fichero (dos filas podrían tener la misma)
+function checkRows(api) {
+	const rowIri = require('./rowIri');
+	const warnings = [];
+	const checkRowIri = (spec, allowed, where) => {
+		if (typeof spec !== 'string')
+			return;
+		let names;
+		try {
+			names = rowIri.templateNames(spec);
+		} catch (err) {
+			throw new Error(`Wrong "rowIri" in ${where}: ${err.message}`);
+		}
+		for (const name of names)
+			if (!allowed.has(name))
+				throw new Error(`Wrong "rowIri" in ${where}: "${name}" is not a field of the rows, a named group, an input or "iri"`);
+	};
+	for (const [i, mel] of api.config.model.entries()) {
+		for (const [k, prop] of (mel.props ?? []).entries()) {
+			const where = `model[${i}].props[${k}] (${mel.id}.${prop.label})`;
+			if (prop.rows == null) {
+				if (prop.rowIri != null)
+					throw new Error(`Wrong "rowIri" in ${where}: it is only for properties with "rows"`);
+				continue;
+			}
+			if (prop.proptype !== 'object')
+				throw new Error(`Wrong "rows" in ${where}: the property must have proptype "object" (its values are blank nodes)`);
+			for (const key of ['altResult', 'transforms', 'limit', 'offset', 'targetId', 'embed', 'writeonly', 'datatype'])
+				if (prop[key] != null)
+					throw new Error(`Wrong "rows" in ${where}: "${key}" cannot go with "rows"`);
+			const seen = new Set();
+			for (const field of prop.rows) {
+				if (field.label === 'iri' || seen.has(field.label))
+					throw new Error(`Wrong "rows" in ${where}: ${field.label === 'iri' ? '"iri" cannot be a field' : `duplicate field "${field.label}"`}`);
+				seen.add(field.label);
+				if (field.targetId != null && api.modelById[field.targetId] == null)
+					throw new Error(`Wrong "rows" in ${where}: "${field.targetId}" (targetId of "${field.label}") does not exist in the model`);
+				if (field.embed && field.targetId == null)
+					throw new Error(`Wrong "rows" in ${where}: "embed" in "${field.label}" needs "targetId"`);
+				if (field.datatype != null && field.proptype !== 'datatype')
+					throw new Error(`Wrong "rows" in ${where}: "datatype" in "${field.label}" is only for proptype "datatype"`);
+			}
+			checkRowIri(prop.rowIri, new Set(['iri', ...seen]), where);
+		}
+		for (const [k, ext] of (mel.extractors ?? []).entries()) {
+			if (ext.rowIri == null)
+				continue;
+			const where = `model[${i}].extractors[${k}] (${mel.id})`;
+			if (ext.container == null)
+				throw new Error(`Wrong "rowIri" in ${where}: it is only for extractors with "container"`);
+			let groups = [];
+			if (ext.match?.iriRegex != null) {
+				try {
+					groups = Object.keys(new RegExp(`${ext.match.iriRegex}|`).exec('')?.groups ?? {});
+				} catch {
+					groups = [];
+				}
+			}
+			const allowed = new Set(['iri', ...groups, ...(ext.inputs ?? []).map(input => input.name), ...(ext.labels ?? []),
+				...(ext.output ?? []).flatMap(out => [out.label, out.as].filter(Boolean)), ...(ext.transforms ?? []).map(t => t.variable)]);
+			checkRowIri(ext.rowIri, allowed, where);
+			// ¿depende la IRI de toda la clave primaria del fichero?
+			const ep = api.config.endpoints.find(e => e.id === ext.source?.endpoint);
+			const decl = ep?.type === 'files' ? (ep.files ?? []).find(f => f.alias === ext.source.file) : null;
+			if (decl?.primaryKey == null)
+				continue;
+			const names = typeof ext.rowIri === 'string' ? rowIri.templateNames(ext.rowIri)
+				: new Set(['iri', ...(ext.rowIri.hash ?? ext.labels ?? [])]);
+			const missing = decl.primaryKey.filter(column => {
+				const join = (ext.source.join ?? []).find(j => j.column === column);
+				if (join != null && (names.has(join.input) || names.has('iri')))
+					return false;
+				return !(ext.output ?? []).some(out => out.column === column && (names.has(out.label) || names.has(out.as)));
+			});
+			if (missing.length > 0)
+				warnings.push(`The rowIri of the container "${ext.container}" of "${mel.id}" does not depend on the column${missing.length > 1 ? 's' : ''} ${missing.map(c => `"${c}"`).join(', ')} of the primary key of "${decl.alias}": two rows could get the same IRI`);
+		}
+	}
+	return warnings;
+}
 
 // dic-26: VALIDACIÓN DE EXTRACTORES (fase 0; formato generalizado en la fase 2)
 function validateExtractors(api, mel, i) {

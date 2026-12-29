@@ -167,7 +167,7 @@ their triples are right:
   "en": "Scots pine"}`, and as value objects (`{"@value": "Encina", "@language": "es"}`) if some have no tag;
 - an object that is not a resource (a value of a `json` column, a GeoJSON) goes as a JSON literal, or as text when
   its term has a datatype, such as `geo:geoJSONLiteral`;
-- the rows of a container are blank nodes (or nodes with an IRI, if a row has a field `iri`);
+- the rows of a container are blank nodes, or nodes with an IRI if they have one (see `rowIri` below);
 - the labels without a term are not there.
 
 `GET /resources` answers `{"@context": ..., "@graph": [ ... ]}`. An API without `jsonld` answers `406` to a request
@@ -209,7 +209,75 @@ It is JSON-LD 1.1: the term of a label whose values are resources of another ele
 element (a property-scoped context), so the same label can be a different predicate in two elements. The context
 changes when the API is published again; it is cached for five minutes.
 
-## 4. Compose APIs
+## 4. Normalize property paths
+
+A label read with a property path that has alternatives or a sequence, such as the scientific name of a species
+taken from seven predicates of different inventories (`<…/ifnTop/acceptedNameWithoutAuthor>|<…/ifn4/acceptedNameWithoutAuthor>|…`)
+or a WKT reached through a geometry (`<geo:hasGeometry>/<geo:asWKT>`), has no single predicate, so JSON-LD leaves it
+out. Its term in `jsonld.terms` gives it one, and JSON-LD then says the same thing whatever source the value came from:
+
+```json
+"jsonld": {
+  "prefixes": { "dwc": "http://rs.tdwg.org/dwc/terms/" },
+  "terms": { "Species": { "scientificName": "dwc:scientificName" } }
+}
+```
+
+The term is a statement of the author of the API about the values of the label (here, that each one is a
+`dwc:scientificName` of the resource), not a triple of the endpoint: the same goes for a sequence, whose term is a
+shortcut of the path. The datatype deduced from the property (its `datatype`, or texts with a language tag) is kept.
+
+## 5. IRIs for the rows of containers
+
+The rows of a container are blank nodes: they have no IRI, so they cannot be asked for or linked from elsewhere.
+`rowIri`, in an extractor with `container` (of files or REST) or in a property with `rows`, gives each row an IRI, as
+RDF 1.1 suggests for blank nodes (skolemization). It is a Mustache template with the values of the row (all its
+outputs, also those not in `labels`), the named groups and inputs of the extractor, and `{{iri}}`, the IRI of the
+resource. Each value is encoded as a part of a path (`{{{name}}}` goes as it is):
+
+```json
+"container": "infoSpeciesStock",
+"rowIri": "stock/{{plotId}}/{{speciesCode}}"
+```
+
+A template that does not give an absolute IRI goes after the space of the API, here
+`https://crafts.gsic.uva.es/apis/ifn4/id/stock/01-0001/21`; an absolute one, such as `"{{{iri}}}#stock-{{speciesCode}}"`
+or `"https://example.org/ifn4/stock/{{plotId}}/{{speciesCode}}"`, goes as it is. Each row then has an `iri` field, in
+JSON too, and in JSON-LD it is a node with that IRI. A row with a value of the template missing keeps no IRI.
+
+The IRI has to tell rows apart: when the file declares a `primaryKey`, the publication warns if the IRI does not
+depend on all its columns (the columns of the join are known from the IRI of the resource). To ask for one row as a
+resource, add an element whose `match.iriRegex` recognises that IRI and joins the file by the same columns.
+
+Without a natural key, `{"hash": ["field", ...]}` makes the IRI from a SHA-256 of the IRI of the resource and those
+values (by default, every field of the row), after `{scheme}://{authority}/.well-known/genid/{apiId}/` or the `base`
+you give. It is stable while the data do not change, but opaque: it cannot be asked for. In REST sources, prefer the
+IRIs of the third party when its answer has identifiers (`"https://www.openstreetmap.org/node/{{osmId}}"`): a hash
+changes when the third party changes the values.
+
+## 6. Blank nodes of SPARQL endpoints
+
+A blank node has no identity outside one answer of the endpoint, so CRAFTS never returns one as a value: types,
+props and joins leave them out in the query itself (`FILTER(!isBlank(?o))`, and `FILTER(isIRI(?o))` in types and
+object properties), so they do not count in the `limit` of a label. A property path can go through them
+(`<geo:hasGeometry>/<geo:asWKT>`), and an `altResult` is not filtered (`(true as ?hasGeometry)` works over a
+geometry that is a blank node).
+
+When a blank node groups several values that go together, such as a measure with its value and its unit, a property
+with `rows` reads each blank node as a row, with one value of each field, like the rows of a container:
+
+```json
+{ "label": "measures", "propiri": "http://example.org/def/measure", "proptype": "object", "endpoint": "s",
+  "rows": [ { "label": "value", "propiri": "http://qudt.org/schema/qudt/numericValue", "proptype": "datatype", "datatype": "xsd:decimal" },
+            { "label": "unit", "propiri": "http://qudt.org/schema/qudt/unit", "proptype": "object" } ] }
+```
+
+gives `"measures": [ { "value": 23.5, "unit": "http://qudt.org/vocab/unit/M" } ]`, and in JSON-LD the terms of its
+fields come from their predicates. It is one level (a field that is itself a blank node is left out), one value per
+field, and read-only: PUT and PATCH reject the label, and a PUT does not delete its blank nodes. With `rowIri`, each
+row gets an IRI as above.
+
+## 7. Compose APIs
 
 A `crafts` extractor and a delegated element of an API of this server take the terms of the other API, when it has
 `jsonld` (an empty `{}` is enough to use only the deduced terms). Labels renamed with `as` keep the term of the

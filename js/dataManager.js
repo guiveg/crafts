@@ -10,6 +10,7 @@ const queryTemplate = require('./queryTemplate');
 const composition = require('./composition');
 const restClient = require('./restClient');
 const { LRUCache } = require('lru-cache');
+const rowIri = require('./rowIri');
 
 
 // nov-26: revisión muy importante
@@ -358,6 +359,15 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 	const obj = { iri, ...remote };
 
 	// helpers
+	const embedRowFields = (row, fields) => {
+		const out = { ...row };
+		for (const field of fields) {
+			if (!field.embed || out[field.label] == null)
+				continue;
+			out[field.label] = formatResource(out[field.label], api.modelById[field.targetId], api, writeonlytoo, ctx) ?? { iri: out[field.label] };
+		}
+		return out;
+	};
 	const formatValues = (values, item) => {
 		if (!item?.embed)
 			return collapseIfNeeded([...values]);
@@ -380,6 +390,12 @@ function formatResource(iri, mel, api, writeonlytoo = false, ctx = null) {
 		melext.joins ?? []
 	]) {
 		for (const item of collection) {
+			// dic-26: las filas de nodos en blanco de una prop, con sus campos incrustados
+			if (item.rows != null) {
+				if (ent[item.label]?.length)
+					obj[item.label] = collapseIfNeeded(ent[item.label].map(row => embedRowFields(row, item.rows)));
+				continue;
+			}
 			if (writeonlytoo || !item.writeonly)
 				addValues(item.label, ent[item.label], item);
 		}
@@ -551,6 +567,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 	const work = {
 		iris: pending,
 		allCount: iris.length,
+		apiId: api.config.apiId,
 		get: iri => building.get(iri)
 	};
 	// vistas de las fuentes locales: todas las IRIs, estén o no en la caché (una vez por petición)
@@ -568,11 +585,14 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 	const viewWork = {
 		iris: [...views.keys()],
 		allCount: views.size,
+		apiId: api.config.apiId,
 		get: iri => views.get(iri)
 	};
 	const compact = api.config.options?.compactQueries ?? config.defaultOptions.compactQueries;
 	const types = melext.types.filter(el => writeonlytoo || !el.writeonly);
-	const props = melext.props.filter(el => writeonlytoo || !el.writeonly);
+	// dic-26: las props con "rows" (nodos en blanco como filas) van con su propia consulta
+	const rowProps = melext.props.filter(el => el.rows != null);
+	const props = melext.props.filter(el => el.rows == null && (writeonlytoo || !el.writeonly));
 
 	{
 		// divido en singles y groups (por endpoint)
@@ -599,6 +619,8 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 			promesas.push(extractSingleElement(work, el, api, qinfo));
 		for (const ep in groups)
 			promesas.push(extractMultipleElements(work, groups[ep], api, qinfo));
+		for (const el of rowProps)
+			promesas.push(extractRows(work, el, api, qinfo));
 		// dic-26 (fase 4): los extractores con entradas de etiquetas, después de las demás fuentes
 		for (const ext of ownExtractors.filter(ext => !hasLabelInputs(ext)))
 			promesas.push(processExtractors(work, ext, api, qinfo));
@@ -611,7 +633,7 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 		await Promise.all(promesas);
 
 		// los joins, una vez extraídos tipos y props (pueden usar sus valores como entrada)
-		await Promise.all(melext.joins.map(join => extractJoin(work, join, api, qinfo)));
+		await Promise.all(melext.joins.map(join => extractJoin(work, join, api, qinfo, melext)));
 		await Promise.all(ownExtractors.filter(hasLabelInputs).map(ext => processExtractors(work, ext, api, qinfo)));
 
 		// a la caché sólo los recursos con datos (los vacíos devuelven {iri} sin ocupar la caché),
@@ -646,6 +668,10 @@ async function extractResources(iris, mel, api, qinfo, writeonlytoo, ctx) {
 	for (const collection of [types, props, melext.joins]) {
 		for (const el of collection)
 			addCandel(el);
+	}
+	for (const el of rowProps) {
+		for (const field of el.rows)
+			addCandel(field, el.label);
 	}
 	for (const ext of melext.extractors) {
 		for (const el of ext.targets ?? [])
@@ -747,7 +773,8 @@ async function extractSingleElement(work, el, api, qinfo) {
 	const baseAux = {
 		limit: getLimit(endpoint),
 		...el, // si hay límite, lo pisará
-		predicate: mustache.render(qtpred.template, el)
+		predicate: mustache.render(qtpred.template, el),
+		valueFilter: valueFilter(el)
 	};
 	// no itero si hay límite u offset
 	const iterar = el.limit == null && el.offset == null;
@@ -790,7 +817,8 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 	// uniones de la plantilla final
 	const unions = allels.map(el => mustache.render(qtunion.template, {
 		...el,
-		predicate: mustache.render(qtpred.template, el)
+		predicate: mustache.render(qtpred.template, el),
+		valueFilter: valueFilter(el)
 	}));
 	const baseAux = {
 		unionsblock: unions.join("\nUNION "),
@@ -834,11 +862,59 @@ async function extractMultipleElements(work, multiel, api, qinfo) {
 }
 
 
-async function extractJoin(work, el, api, qinfo) {
+// dic-26: FILAS DE NODOS EN BLANCO (una prop con "rows"): cada nodo en blanco que da la prop es una fila, con un valor
+// de cada campo. Un nivel y sólo lectura. Cada nodo sale entero en una fila de la respuesta (GROUP BY y SAMPLE), porque
+// su etiqueta no vale entre consultas ni entre páginas; las páginas se ordenan por el sujeto y los valores
+async function extractRows(work, el, api, qinfo) {
+	const endpoint = api.endpointsById[el.endpoint];
+	const qtpred = queryTemplates.queryTemplates.find(qt => qt.id === "genPredicate");
+	const qtemp = queryTemplates.queryTemplates.find(qt => qt.id === "rows");
+	const fields = el.rows.map((field, k) => ({
+		var: `f${k}`,
+		predicate: mustache.render(qtpred.template, field),
+		valueFilter: uriOnly(field) ? `isIRI(?f${k})` : `!isBlank(?f${k})`
+	}));
+	const baseAux = {
+		limit: getLimit(endpoint),
+		predicate: mustache.render(qtpred.template, el),
+		restrictions: el.restrictions,
+		fields
+	};
+	const order = ["?s", ...fields.map(field => `?${field.var}v`)].join(" ");
+	const labels = el.rows.map(field => field.label);
+	await Promise.all(pages(work.iris, getResourcePage(endpoint)).map(async loteiris => {
+		const out = Object.create(null);
+		for (const iri of loteiris)
+			out[iri] = [];
+		const aux = { ...baseAux, subjects: loteiris.map(iri => `<${iri}>`) };
+		const rows = await sparqlPages(endpoint, qtemp.template, aux, qinfo, { order });
+		for (const row of rows) {
+			const iri = row.s?.value;
+			if (iri == null || !(iri in out))
+				continue;
+			const obj = {};
+			el.rows.forEach((field, k) => {
+				const value = extractSPARQLValue(row[`f${k}v`], uriOnly(field));
+				if (value != null)
+					obj[field.label] = value;
+			});
+			if (Object.keys(obj).length === 0)
+				continue;
+			const id = rowIri.rowIriOf(el.rowIri, api.config.apiId, { ...obj, iri }, labels);
+			out[iri].push(id == null ? obj : { iri: id, ...obj });
+		}
+		for (const iri of loteiris)
+			work.get(iri)[el.label] = out[iri];
+	}));
+}
+
+
+async function extractJoin(work, el, api, qinfo, melext) {
 	const eviris = work.iris;
 	
 	// preparo las entradas
 	const { label: sourceLabel, container } = el.input.source;
+	const sourceIsIri = joinSourceIsIri(melext, sourceLabel, container);
 	const inputSet = new Set();
 	const iriInputsMap = new Map();
 	for (const iri of eviris) {
@@ -857,13 +933,18 @@ async function extractJoin(work, el, api, qinfo) {
 					return Array.isArray(val) ? val : [val];
 				})
 				: cached?.[sourceLabel] ?? [];
-		const sourcevals = rawvals.map(val => {
-			// si es un objeto, simplemente me quedo con el primer valor de sus miembros
-			if (val && typeof val === "object")
-				return Object.values(val)[0] ?? null;
-			return val;
-		})
-		.filter(value => value != null);
+		// dic-26 (revisión de la extracción): sin transforms, cada valor pasa a su término SPARQL (una IRI, un literal
+		// con su idioma, un número...); antes había que escribirlo con un mustache ("<{{{iri}}}>"), y sin él la entrada
+		// se descartaba, y un texto con idioma perdía su etiqueta
+		const sourcevals = !(el.input.transforms?.length)
+			? rawvals.flatMap(val => joinTerms(val, sourceIsIri))
+			: rawvals.map(val => {
+				// si es un objeto, simplemente me quedo con el primer valor de sus miembros
+				if (val && typeof val === "object")
+					return Object.values(val)[0] ?? null;
+				return val;
+			})
+			.filter(value => value != null);
 		
 		// preparo los inputs, aplicando transformaciones si hace falta
 		for (const sv of sourcevals) {
@@ -919,7 +1000,8 @@ async function extractJoin(work, el, api, qinfo) {
 	const baseAux = {
 		limit: getLimit(endpoint),
 		...el, // si hay límite, lo pisará
-		predicate: mustache.render(qtpred.template, el)
+		predicate: mustache.render(qtpred.template, el),
+		valueFilter: valueFilter(el)
 	};
 
 	// no itero si hay límite u offset
@@ -974,6 +1056,50 @@ async function extractJoin(work, el, api, qinfo) {
 
 
 
+// dic-26 (revisión de la extracción): ¿son IRIs los valores de la etiqueta de entrada de un join? true, false, o null
+// si no se sabe (entonces, un texto que es una IRI absoluta se toma como IRI)
+function joinSourceIsIri(melext, label, container) {
+	if (label === "iri" && container == null)
+		return true;
+	if (container == null) {
+		const item = [...(melext?.types ?? []), ...(melext?.props ?? [])].find(el => el.label === label);
+		if (item != null)
+			return item.altResult != null ? null : uriOnly(item);
+	}
+	for (const ext of melext?.extractors ?? []) {
+		if ((ext.container ?? null) !== (container ?? null))
+			continue;
+		if ((ext.targets ?? []).some(t => t.label === label))
+			return true;
+		const out = (ext.output ?? []).find(o => (o.as ?? o.label) === label);
+		if (out?.datatype != null)
+			return out.datatype === "iri";
+	}
+	return null;
+}
+// términos SPARQL de un valor de entrada de un join (sin transforms)
+function joinTerms(value, isIri) {
+	if (value == null)
+		return [];
+	if (typeof value === "number")
+		return Number.isFinite(value) ? [value] : [];
+	if (typeof value === "boolean")
+		return [util.sparqlLiteral(String(value), { datatype: XSD_NS + "boolean" })];
+	if (typeof value === "object") {
+		// un texto con idioma ({"es": "Pino"} o {"es": ["Pino", "Pino albar"]})
+		if (!Array.isArray(value) && Object.keys(value).length > 0 && Object.keys(value).every(util.isValidLangTag))
+			return Object.entries(value).flatMap(([lang, texts]) => (Array.isArray(texts) ? texts : [texts])
+				.filter(text => typeof text === "string").map(text => util.sparqlLiteral(text, { lang })));
+		return [];
+	}
+	if (typeof value !== "string")
+		return [];
+	const asIri = isIri ?? /^(?:https?|urn):/i.test(value);
+	if (asIri)
+		return util.isValidIri(value, config.maxIriLength) ? [`<${value}>`] : [];
+	return [util.sparqlLiteral(value)];
+}
+
 // dic-26 (lecturas): clave de un término RDF, igual para la entrada que se manda en la consulta (texto SPARQL o
 // número) y para lo que devuelve el punto (término de los resultados JSON): IRI, literal (valor, idioma en
 // minúsculas o datatype) o número (por su valor: 5, "5"^^xsd:integer y 5.0 son la misma entrada numérica)
@@ -1016,6 +1142,17 @@ function bindingKey(binding) {
 	if (binding.type === "literal" || binding.type === "typed-literal")
 		return literalKey(binding.value, binding["xml:lang"], binding.datatype);
 	return null;
+}
+
+// dic-26 (revisión de la extracción): los valores que no se van a usar se quitan en la propia consulta: los nodos en
+// blanco (no tienen una identidad que valga fuera de la respuesta) y, en los types y las object properties, los
+// literales. Antes se quitaban al recibirlos, así que contaban en el LIMIT de cada página y, con "limit" en el modelo,
+// un recurso cuyo primer valor era un nodo en blanco se quedaba sin ninguno. Con altResult no se filtra: el valor es
+// lo que diga la expresión (p. ej. "(true as ?hasGeometry)" sobre una geometría que es un nodo en blanco)
+function valueFilter(el) {
+	if (el.altResult != null)
+		return undefined;
+	return uriOnly(el) ? "isIRI(?o)" : "!isBlank(?o)";
 }
 
 // sólo se admiten IRIs en un type o una object property; con altResult el valor es lo que diga la
@@ -1446,6 +1583,10 @@ function applyExtractorRows(work, ext, mapaux, rows, qinfo) {
 		}
 		else if (ext.container && objaux[ext.container]) {
 			ent[ext.container] = [];
+			// dic-26: IRI de cada fila (rowIri), con los valores de la fila, los grupos y entradas, y la IRI del recurso
+			const base = ext.rowIri != null ? { ...objaux, iri } : null;
+			if (base != null)
+				delete base[ext.container];
 			for (const rowobj of objaux[ext.container]) {
 				const rowout = {};			
 				for (const label of ext.labels) {
@@ -1454,8 +1595,10 @@ function applyExtractorRows(work, ext, mapaux, rows, qinfo) {
 					else if (objaux[label] != null)
 						rowout[label] = objaux[label];
 				}
-				if (Object.keys(rowout).length !== 0)
-					ent[ext.container].push(rowout);
+				if (Object.keys(rowout).length === 0)
+					continue;
+				const id = base == null ? null : rowIri.rowIriOf(ext.rowIri, work.apiId, { ...base, ...rowobj, iri }, ext.labels);
+				ent[ext.container].push(id == null ? rowout : { iri: id, ...rowout });
 			}
 		}
 	}
@@ -1824,6 +1967,8 @@ module.exports = {
 	// dic-26 (fase 5, paso 3): para quitar un valor concreto de una etiqueta (resourceUpdater)
 	extractSPARQLValue,
 	uriOnly,
+	// dic-26 (revisión de la extracción): el filtro de valores de las lecturas, también para los borrados
+	valueFilter,
 	
 	answerQuery,
 	getData,

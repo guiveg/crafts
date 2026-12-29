@@ -94,9 +94,18 @@ function elementSchema(mel) {
 			parts.push(`resources of ${item.targetId}${item.embed ? ' (embedded)' : ''}`);
 		return { description: parts.join(', ') };
 	};
-	for (const prop of mel.props ?? [])
-		if (!prop.writeonly)
-			properties[prop.label] = describe(prop, prop.proptype === 'object' ? 'Object property' : 'Datatype property');
+	const rowIri = spec => spec == null ? {} : { iri: { type: 'string', description: 'IRI of the row (rowIri)' } };
+	for (const prop of mel.props ?? []) {
+		if (prop.writeonly)
+			continue;
+		// dic-26: filas de nodos en blanco (sólo lectura)
+		if (prop.rows != null) {
+			properties[prop.label] = { type: 'array', description: `Rows of the blank nodes of <${prop.propiri ?? prop.propexpr}> (read-only)`,
+				items: { type: 'object', properties: { ...rowIri(prop.rowIri), ...Object.fromEntries(prop.rows.map(field => [field.label, describe(field, 'Field')])) } } };
+			continue;
+		}
+		properties[prop.label] = describe(prop, prop.proptype === 'object' ? 'Object property' : 'Datatype property');
+	}
 	for (const join of mel.joins ?? [])
 		properties[join.label] = describe(join, `Join with ${join.endpoint}`);
 	for (const ext of mel.extractors ?? []) {
@@ -104,7 +113,7 @@ function elementSchema(mel) {
 			? { description: `Label "${o.label}" of ${ext.source?.element} (endpoint ${ext.source?.endpoint})` }
 			: { ...(COLUMN_SCHEMAS[o.datatype] ?? {}) }]));
 		if (ext.container != null)
-			properties[ext.container] = { type: 'object', properties: outputs, description: `From the ${ext.source?.endpoint} endpoint` };
+			properties[ext.container] = { type: 'object', properties: { ...rowIri(ext.rowIri), ...outputs }, description: `From the ${ext.source?.endpoint} endpoint` };
 		else
 			Object.assign(properties, outputs);
 	}

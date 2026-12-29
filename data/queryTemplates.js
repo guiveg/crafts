@@ -30,8 +30,9 @@ WHERE {\n\
 		template: 
 '{ ?s {{{predicate}}} ?o .\n\
 {{#restrictions}}{{{.}}}\n{{/restrictions}}\
+{{#valueFilter}}FILTER({{{.}}})\n{{/valueFilter}}\
  BIND(\"{{label}}\" AS ?pl) }',
-		parameters: [ "predicate", "label", "restrictions"]
+		parameters: [ "predicate", "label", "restrictions", "valueFilter"]
 	},
 	{ 
 		id: "objects",
@@ -42,6 +43,7 @@ WHERE {\n\
 VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 ?s {{{predicate}}} ?o .\n\
 {{#restrictions}}{{{.}}}\n{{/restrictions}}\
+{{#valueFilter}}FILTER({{{.}}})\n{{/valueFilter}}\
 }{{#orderBy}} ORDER BY {{.}}{{/orderBy}}\
 {{#limit}}\nLIMIT {{.}}{{/limit}}\
 {{#offset}}\nOFFSET {{.}}{{/offset}}',
@@ -51,6 +53,7 @@ VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 			{ label: "predicate", type: "string", optional: false },
 			{ label: "restrictions", type: "string[]", optional: true },
 			{ label: "altResult", type: "string", optional: true },
+			{ label: "valueFilter", type: "string", optional: true },
 			{ label: "orderBy", type: "string", optional: true },
 			{ label: "limit", type: "number", optional: true },
 			{ label: "offset", type: "number", optional: true }
@@ -74,6 +77,25 @@ VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
 			{ label: "limit", type: "number", optional: true },
 			{ label: "offset", type: "number", optional: true }
 		]
+	},
+	// dic-26: filas de nodos en blanco de una prop ("rows"): un nodo por fila, con un valor (SAMPLE) por campo, así
+	// que cada nodo sale entero en una fila de la respuesta (su etiqueta no vale de una consulta a otra, ni entre
+	// páginas). Se ordena por el sujeto y los valores, que sí se repiten igual en cada página
+	{
+		id: "rows",
+		description: "Obtain, for each subject (variable \"s\") and each blank node (\"o\", as in the restrictions) that a predicate gives, one value of each field (variables \"f0\", \"f1\"...)",
+		template:
+'SELECT ?s{{#fields}} (SAMPLE(?{{var}}) AS ?{{var}}v){{/fields}}\n\
+WHERE {\n\
+VALUES ?s { {{#subjects}}{{{.}}} {{/subjects}}}\n\
+?s {{{predicate}}} ?o .\n\
+FILTER(isBlank(?o))\n\
+{{#restrictions}}{{{.}}}\n{{/restrictions}}\
+{{#fields}}OPTIONAL { ?o {{{predicate}}} ?{{var}} . FILTER({{{valueFilter}}}) }\n{{/fields}}\
+} GROUP BY ?s ?o{{#orderBy}} ORDER BY {{.}}{{/orderBy}}\
+{{#limit}}\nLIMIT {{.}}{{/limit}}\
+{{#offset}}\nOFFSET {{.}}{{/offset}}',
+		parameters: [ "subjects", "predicate", "restrictions", "fields", "orderBy", "limit", "offset" ]
 	}
 ];
 

@@ -163,7 +163,7 @@ describe('JSON-LD de los recursos', { skip }, () => {
 	test('la publicación avisa de las etiquetas que el JSON-LD deja fuera, y por qué', () => {
 		assert.ok(Array.isArray(warnings), 'sin avisos');
 		const species = warnings.find(w => w.includes('"Species"'));
-		assert.match(species, /either \(a property path with no single predicate\)/);
+		assert.match(species, /either \(a property path with no single predicate: give it one in jsonld.terms\)/);
 		assert.match(species, /code \(values changed by transforms\)/);
 		assert.doesNotMatch(species, /isSpecies/); // quitada a propósito (null)
 		assert.match(warnings.find(w => w.includes('"Plot"')), /trees\.dbh \(no predicate\)/);
