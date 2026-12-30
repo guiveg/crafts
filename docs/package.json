@@ -1,0 +1,14 @@
+{
+  "name": "crafts-docs",
+  "private": true,
+  "description": "Website of the documentation of CRAFTS, built with VitePress from the pages of this folder",
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4"
+  }
+}

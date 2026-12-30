@@ -1,6 +1,10 @@
 # Dependencies
 node_modules/
 
+# Website of the documentation (VitePress): built files and cache
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+
 # Local configuration and runtime data (see data/config.example.js)
 data/config.js
 data/users.json

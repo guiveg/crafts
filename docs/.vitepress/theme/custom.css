@@ -1,0 +1,7 @@
+/* la referencia de la configuración tiene tablas de cuatro columnas: más ancho para el contenido en pantallas
+   grandes (VPDoc limita el texto a 688 px con estilos con ámbito, de ahí el !important) */
+@media (min-width: 1440px) {
+  .VPDoc.has-aside .content-container {
+    max-width: 860px !important;
+  }
+}

@@ -2,7 +2,7 @@
 
 This guide puts a CRAFTS 3 server in production behind a reverse proxy: the server configuration, the proxy (with
 tokens added for the apps that run in browsers), the service, what to back up, and the checks after an upgrade. The
-installation itself is in the [README](../../README.md#installation).
+installation itself is in the [README](https://github.com/guiveg/crafts/blob/v3/README.md#installation).
 
 ## 1. Configure the server
 
@@ -84,7 +84,7 @@ writer. If the tokens leak, regenerate them with `POST /apis/{apiId}/tokens` and
 
 ## 3. Run it as a service
 
-The [README](../../README.md#deployment) has a systemd unit. CRAFTS stops gracefully on `SIGTERM`: it stops
+The [README](https://github.com/guiveg/crafts/blob/v3/README.md#deployment) has a systemd unit. CRAFTS stops gracefully on `SIGTERM`: it stops
 accepting requests, waits for the ongoing ones, closes the DuckDB databases and sends the pending analytics. Keep
 `TimeoutStopSec` above the longest request.
 

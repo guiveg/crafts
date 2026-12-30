@@ -142,6 +142,8 @@ Third-party REST API that answers JSON (fase 4), used by query templates and ext
 
 #### `model[].types`
 
+<a id="model-types"></a>
+
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `label` | string | yes | Label of the classes in the resource |
@@ -159,6 +161,8 @@ Third-party REST API that answers JSON (fase 4), used by query templates and ext
 | `transforms` | [Transforms](#transforms) |  | Transforms applied in order to each value |
 
 #### `model[].props`
+
+<a id="model-props"></a>
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -183,6 +187,8 @@ Third-party REST API that answers JSON (fase 4), used by query templates and ext
 
 #### `model[].joins`
 
+<a id="model-joins"></a>
+
 Only for "sparql" endpoints
 
 | Field | Type | Required | Description |
@@ -204,6 +210,8 @@ Only for "sparql" endpoints
 | `transforms` | [Transforms](#transforms) |  | Transforms applied in order to each value |
 
 #### `model[].write`
+
+<a id="model-write"></a>
 
 Writes of the element with a policy. With one extractor, in its writable file (an invertible mapping, checked when the API is published): POST (key set by the server), PUT, PATCH and DELETE of /resource. Without extractors, in the SPARQL endpoints of its labels (those with "sparqlUpdate"): PUT, PATCH and DELETE, with "owner", "generated" and "blocked"
 

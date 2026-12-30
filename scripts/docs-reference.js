@@ -123,6 +123,12 @@ function slug(text) {
 	return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
+// dic-26: id que GitHub (y la web de la documentación) da a un título: sin lo que no es letra, cifra, espacio, "_" o
+// "-", y los espacios como "-" (`model[].types` → modeltypes)
+function headingId(title) {
+	return title.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+}
+
 function table(rows) {
 	const lines = [ '| Field | Type | Required | Description |', '| --- | --- | --- | --- |' ];
 	for (const r of rows)
@@ -147,7 +153,7 @@ function render(schemas) {
 	let missing = 0;
 	const emit = (title, level, anchor, schema, intro, base = '', beforeNested = null) => {
 		parts.push(`${'#'.repeat(level)} ${title}`, '');
-		if (anchor !== slug(title))
+		if (anchor !== headingId(title))
 			parts.push(`<a id="${anchor}"></a>`, '');
 		if (intro ?? schema.description)
 			parts.push(escape(intro ?? schema.description), '');
