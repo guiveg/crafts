@@ -24,7 +24,13 @@
 // texto (un número JSON con decimales y ese tipo daría "2.35E1"), los textos con idioma de una etiqueta
 // se juntan en un mapa de idiomas ({"es": [...], "en": ...}; un array de objetos {idioma: texto} serían
 // nodos vacíos), y un objeto que no es un recurso va como literal JSON.
+//
+// dic-26: un término con "via" pone el valor en un nodo intermedio, como pide GeoSPARQL para las geometrías
+// (recurso geo:hasGeometry nodo, nodo geo:asWKT "POINT(…)"^^geo:wktLiteral): en JSON-LD, la etiqueta es un objeto
+// { iri?, value } con un contexto propio; sin "viaIri", el nodo es un nodo en blanco. El JSON no cambia.
+const mustache = require('mustache');
 const config = require('./config');
+const util = require('./util');
 const dataManager = require('./dataManager');
 
 const XSD = 'http://www.w3.org/2001/XMLSchema#';
@@ -354,6 +360,33 @@ function overlay(def, value, prefixes, where) {
 		out.type = '@id';
 		delete out.container;
 	}
+	// dic-26: nodo intermedio (GeoSPARQL: geo:hasGeometry/geo:asWKT): el valor va en un nodo propio, enlazado al
+	// recurso con "via"; con "viaIri", el nodo tiene IRI (una plantilla Mustache con {{{iri}}}, la del recurso)
+	if (value.via !== undefined || value.viaIri !== undefined) {
+		if (where.includes('.fields.'))
+			throw new JsonldError(`${where}: "via" is not for the fields of a container`);
+		if (value.via === null) {
+			delete out.via;
+			delete out.viaIri;
+		} else {
+			if (value.via != null)
+				out.via = resolveIri(value.via, prefixes, `${where}.via`);
+			if (out.via == null)
+				throw new JsonldError(`${where}: "viaIri" needs "via"`);
+			if (value.viaIri != null) {
+				if (typeof value.viaIri !== 'string' || !/{{{?\s*iri\s*}}}?/.test(value.viaIri))
+					throw new JsonldError(`${where}.viaIri: a template with the IRI of the resource ({{{iri}}}), such as "{{{iri}}}/geometry"`);
+				try {
+					mustache.parse(value.viaIri);
+				} catch (error) {
+					throw new JsonldError(`${where}.viaIri: ${error.message}`);
+				}
+				out.viaIri = value.viaIri;
+			}
+		}
+	}
+	if (out.via != null && (out.reverse != null || out.fields != null))
+		throw new JsonldError(`${where}: "via" is not for "@reverse" terms or containers`);
 	if (value.fields != null) {
 		if (def?.fields == null)
 			throw new JsonldError(`${where}: "fields" is only for labels that are containers`);
@@ -401,7 +434,15 @@ const mapped = def => def != null && !def.omitted && (def.id != null || def.reve
 function contextUrl(apiId, melId) {
 	return `${config.scheme}://${config.authority}${config.prepath ?? ''}/apis/${encodeURIComponent(apiId)}/context.jsonld?id=${encodeURIComponent(melId)}`;
 }
+// la etiqueta de un nodo intermedio, sin "via": la del valor dentro del nodo
+const VIA_KEY = 'value';
+const innerOf = def => {
+	const { via, viaIri, ...inner } = def;
+	return inner;
+};
 function termDefinition(def) {
+	if (def.via != null)
+		return { '@id': def.via, '@context': { [VIA_KEY]: termDefinition(innerOf(def)) } };
 	const out = def.reverse != null ? { '@reverse': def.reverse } : { '@id': def.id };
 	if (def.fields != null) {
 		const fields = {};
@@ -537,6 +578,20 @@ function renderNode(api, melId, obj) {
 		const def = defs.get(label);
 		if (!mapped(def))
 			continue;
+		if (def.via != null) {
+			// todos los valores de la etiqueta, en un nodo: { iri?, value }
+			const v = renderValue(api, innerOf(def), value);
+			if (v === undefined)
+				continue;
+			const node = {};
+			const iri = def.viaIri != null && typeof obj.iri === 'string'
+				? mustache.render(def.viaIri, { iri: obj.iri }, {}, { escape: x => String(x) }) : null;
+			if (iri != null && util.isValidIri(iri, config.maxIriLength))
+				node.iri = iri;
+			node[VIA_KEY] = v;
+			out[label] = node;
+			continue;
+		}
 		const v = renderValue(api, def, value);
 		if (v !== undefined)
 			out[label] = v;
@@ -619,6 +674,9 @@ function validate(api) {
 
 module.exports = {
 	MEDIA_TYPE,
+	VIA_KEY,
+	innerOf,
+	isPlainObject,
 	FORMATS,
 	BUILTIN_PREFIXES,
 	JsonldError,

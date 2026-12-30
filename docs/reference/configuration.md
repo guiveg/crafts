@@ -513,3 +513,5 @@ The term of a label in the JSON-LD of the resources (`jsonld.terms`): a string i
 | `@type` | string |  | "@id" (the values are IRIs), "@json" (JSON literals) or a datatype, e.g. xsd:decimal; null drops the deduced one |
 | `@container` | string |  | "@language": the texts with a language tag go as a language map; null drops the deduced one — one of `@language`, `null` |
 | `fields` | map of [JSON-LD term](#json-ld-term) |  | Terms of the fields of the rows, in a label that is a container (its rows are blank nodes) |
+| `via` | string |  | Predicate of an intermediate node (an IRI or a CURIE): the resource goes to a node with it, and the node has the values with "@id", as GeoSPARQL asks for geometries ("via": "geo:hasGeometry" with "@id": "geo:asWKT"). The node is a blank node, or has the IRI of "viaIri"; null drops it. Not for "@reverse" terms or containers |
+| `viaIri` | string |  | IRI of the intermediate node: a Mustache template with the IRI of the resource ({{{iri}}}), such as "{{{iri}}}/geometry". Labels with the same "via" and "viaIri" share the node (a WKT and a GeoJSON of the same geometry) |

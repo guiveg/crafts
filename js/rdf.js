@@ -131,6 +131,13 @@ function nodeOf(graph, api, defs, node) {
 		const def = defs.get(label);
 		if (def == null || (def.id == null && def.reverse == null))
 			continue;
+		// dic-26: nodo intermedio ("via"): el recurso -via-> nodo, y el nodo -predicado-> valores
+		if (def.via != null) {
+			const predicate = iriTerm(def.via);
+			if (predicate != null && jsonld.isPlainObject(value))
+				graph.add(subject, predicate, nodeOf(graph, api, new Map([[ jsonld.VIA_KEY, jsonld.innerOf(def) ]]), value));
+			continue;
+		}
 		const predicate = iriTerm(def.reverse ?? def.id);
 		if (predicate == null)
 			continue;
