@@ -309,7 +309,76 @@ describe('JSON-LD de los recursos', { skip }, () => {
 		const r = await request(server, 'GET', '/apis/ld/openapi.json', { token });
 		const op = r.data.paths['/resource/Species'].get;
 		assert.ok(op.responses[200].content[LD]);
-		assert.ok(op.parameters.some(p => p.name === 'format'));
+		assert.ok(op.responses[200].content['text/turtle']);
+		assert.ok(op.responses[200].content['application/n-triples']);
+		assert.deepEqual(op.parameters.find(p => p.name === 'format').schema.enum, ['json', 'jsonld', 'ttl', 'nt']);
+	});
+
+	// dic-26: Turtle y N-Triples dan el mismo grafo que el JSON-LD (los nodos en blanco se comparan como "_")
+	const rdfTriples = (text, format) => {
+		const store = new oxigraph.Store();
+		store.load(text, { format });
+		const term = t => t.termType === 'NamedNode' ? `<${t.value.replace(EX, 'ex:').replace(GEO, 'geo:')}>`
+			: t.termType === 'BlankNode' ? '_' : JSON.stringify(t.value) + (t.language ? '@' + t.language : '^^' + t.datatype.value.replace(XSD, 'xsd:').replace(GEO, 'geo:'));
+		return store.match().map(q => `${term(q.subject)} ${term(q.predicate)} ${term(q.object)}`).sort();
+	};
+	const CASES = [
+		['/apis/ld/resource', { id: 'Species', iri: EX + 'sp1' }],
+		['/apis/ld/resource', { id: 'Species', iri: EX + 'sp2' }],
+		['/apis/ld/resource', { id: 'Plot', iri: EX + 'plot/1' }],
+		['/apis/ld/resources', [['id', 'Species'], ['iris', EX + 'sp1'], ['iris', EX + 'sp2'], ['iris', EX + 'nada']]],
+		['/apis/ld2/resource', { id: 'Sp', iri: EX + 'sp1' }, 'ld2'],
+		['/apis/ld2/resource', { id: 'Delegated', iri: EX + 'sp1' }, 'ld2']
+	];
+	test('Turtle y N-Triples: el mismo grafo que el JSON-LD, por Accept y por ?format', async () => {
+		for (const [route, params, apiId] of CASES) {
+			const t = apiId === 'ld2' ? token2 : token;
+			const ld = await get(route, params, { Accept: LD }, t);
+			assert.equal(ld.status, 200, JSON.stringify(ld.data));
+			const expected = await triplesOf(server, ld.data);
+			assert.ok(expected.length > 0, route);
+			for (const [accept, format, type] of [['text/turtle', 'ttl', 'text/turtle'], ['application/n-triples', 'nt', 'application/n-triples']]) {
+				for (const r of [await get(route, params, { Accept: accept }, t), await get(route, [...(Array.isArray(params) ? params : Object.entries(params)), ['format', format]], {}, t)]) {
+					assert.equal(r.status, 200, String(r.data));
+					assert.match(r.headers.get('content-type'), new RegExp('^' + type.replace('/', '\\/') + '; charset=utf-8'));
+					assert.match(r.headers.get('vary') ?? '', /Accept/);
+					assert.deepEqual(rdfTriples(r.data, type), expected, `${route} ${JSON.stringify(params)} ${format}`);
+				}
+			}
+		}
+	});
+
+	test('Turtle: prefijos usados, "a", literales abreviados y filas dentro de [ ]', async () => {
+		let r = await get('/apis/ld/resource', { id: 'Species', iri: EX + 'sp1', format: 'ttl' });
+		const ttl = r.data;
+		assert.match(ttl, /^@prefix ex: <http:\/\/ex\.org\/> \.$/m);
+		assert.match(ttl, /^@prefix xsd: </m);
+		assert.doesNotMatch(ttl, /@prefix (owl|rdfs|wgs):/); // sólo los que se usan
+		assert.match(ttl, /^ex:sp1\n\ta ex:Species ;$/m);
+		assert.match(ttl, /ex:height 23\.5 ;/); // xsd:decimal sin comillas
+		assert.match(ttl, /ex:born "2020-01-02"\^\^xsd:date/);
+		assert.match(ttl, /ex:vulgar ("Pino silvestre"@es|"Pino albar"@es|"Scots pine"@en)(, ("Pino silvestre"@es|"Pino albar"@es|"Scots pine"@en)){2}/);
+		assert.match(ttl, /^ex:forest1\n\tex:contains ex:sp1 \.$/m); // la etiqueta inversa
+		r = await get('/apis/ld/resource', { id: 'Plot', iri: EX + 'plot/1', format: 'ttl' });
+		assert.match(r.data, /ex:tree \[\n\t\tex:species ex:sp[12] ;\n\t\tex:count [13]\n\t\]/);
+		assert.match(r.data, /wgs:lat 42\.81234|wgs:lat "42\.81234"\^\^xsd:decimal/);
+		assert.match(r.data, /geo:asGeoJSON "\{\\"type\\":\\"Point\\",\\"coordinates\\":\[-2\.5,42\.81234\]\}"\^\^geo:geoJSONLiteral/);
+		assert.match(r.data, /^<http:\/\/ex\.org\/plot\/1>$/m); // "plot/1" no vale como nombre local
+		// N-Triples: una tripla por línea, sin prefijos y con los nodos en blanco con etiqueta
+		r = await get('/apis/ld/resource', { id: 'Plot', iri: EX + 'plot/1', format: 'nt' });
+		const lines = r.data.trim().split('\n');
+		assert.ok(lines.every(l => / \.$/.test(l) && !l.startsWith('@')));
+		assert.ok(lines.some(l => /^<http:\/\/ex\.org\/plot\/1> <http:\/\/ex\.org\/tree> _:b\d+ \.$/.test(l)));
+	});
+
+	test('406 si se pide Turtle o N-Triples a una API sin "jsonld"', async () => {
+		const plainToken = (await request(server, 'GET', '/users/root', { auth: ROOT })).data.apis.plain.readToken;
+		for (const headers of [{ Accept: 'text/turtle' }, { Accept: 'application/n-triples' }]) {
+			const r = await get('/apis/plain/resource', { id: 'Plot', iri: EX + 'plot/1' }, headers, plainToken);
+			assert.equal(r.status, 406, JSON.stringify(r.data));
+		}
+		const r = await get('/apis/plain/resource', { id: 'Plot', iri: EX + 'plot/1', format: 'ttl' }, {}, plainToken);
+		assert.equal(r.status, 406);
 	});
 });
 

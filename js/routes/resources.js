@@ -16,6 +16,7 @@ const access = require('../http/access');
 const writeAuth = require('../writeAuth');
 const sparqlResources = require('../sparqlResources');
 const jsonld = require('../jsonld');
+const rdf = require('../rdf');
 
 const router = express.Router();
 
@@ -98,21 +99,30 @@ async function sparqlWrite(req, res, operation) {
 }
 const resourceLocation = (apiId, melId, iri) => `${config.prepath}/apis/${apiId}/resource?id=${encodeURIComponent(melId)}&iri=${encodeURIComponent(iri)}`;
 
-// dic-26: JSON-LD de los recursos (jsonld.js), con Accept: application/ld+json o ?format=jsonld; sin
-// pedirlo, el JSON de siempre. Las dos representaciones varían con Accept
+// dic-26: JSON-LD, Turtle y N-Triples de los recursos (jsonld.js y rdf.js), con Accept (application/ld+json,
+// text/turtle, application/n-triples) o ?format=jsonld|ttl|nt; sin pedirlos, el JSON de siempre. Las
+// representaciones varían con Accept, y las de RDF piden "jsonld" en la configuración de la API
 const negotiate = (req, res, next) => {
 	res.vary('Accept');
-	const ld = jsonld.wantsJsonld(req);
-	if (ld && res.locals.api.config.jsonld == null) {
-		res.errorMessage = `The API "${res.locals.api.config.apiId}" has no JSON-LD (no "jsonld" in its configuration)`;
+	const format = jsonld.formatOf(req);
+	if (format !== 'json' && res.locals.api.config.jsonld == null) {
+		res.errorMessage = `The API "${res.locals.api.config.apiId}" has no RDF representations (no "jsonld" in its configuration)`;
 		return res.status(406).json({ status: 406, message: res.errorMessage });
 	}
-	res.locals.jsonld = ld;
+	res.locals.format = format;
 	next();
 };
 const sendJsonld = (res, doc) => {
 	res.type(jsonld.MEDIA_TYPE);
 	res.send(JSON.stringify(doc));
+};
+// el recurso o los recursos en el formato negociado (json no pasa por aquí)
+const sendRdf = (res, melId, objs, single) => {
+	const { api, format } = res.locals;
+	if (format === 'jsonld')
+		return sendJsonld(res, single ? jsonld.resourceDocument(api, melId, objs[0]) : jsonld.resourcesDocument(api, melId, objs));
+	res.type(`${jsonld.FORMATS[format]}; charset=utf-8`);
+	res.send(rdf.serialize(api, melId, objs, format));
 };
 
 // CONTEXTO JSON-LD DE UN ELEMENTO (público, como /apis/{apiId}/docs/: sólo describe el modelo, y los
@@ -132,8 +142,8 @@ router.get('/apis/:apiId/resource', access.requireReadToken, access.loadApi, acc
 	access.requireValidIri, negotiate, route('Extraction error', async (req, res) => {
 		const datos = await dataManager.getData({ api: res.locals.api, id: req.query.id, iris: [req.query.iri] }, qinfo(req));
 		if (datos.data != null && datos.data.length === 1) {
-			if (res.locals.jsonld)
-				return sendJsonld(res, jsonld.resourceDocument(res.locals.api, req.query.id, datos.data[0]));
+			if (res.locals.format !== 'json')
+				return sendRdf(res, req.query.id, datos.data, true);
 			return res.json(datos.data[0]);
 		}
 		throw new HttpError(400, 'Invalid request: include the "id" of an existing model element and the "iri" of the resource to retrieve');
@@ -159,8 +169,8 @@ router.get('/apis/:apiId/resources', access.requireReadToken, access.loadApi, ac
 			throw new HttpError(400, 'Invalid request: some of the "iris" are not well-formatted. Invalid IRI');
 		const datos = await dataManager.getData({ api: res.locals.api, id: req.query.id, iris: unique }, qinfo(req));
 		if (datos.data != null) {
-			if (res.locals.jsonld)
-				return sendJsonld(res, jsonld.resourcesDocument(res.locals.api, req.query.id, datos.data));
+			if (res.locals.format !== 'json')
+				return sendRdf(res, req.query.id, datos.data, false);
 			return res.json(datos.data);
 		}
 		throw new HttpError(400, 'Invalid request: include the "id" of an existing model element, a list of "iris" of the resource to retrieve, and optionally a namespace "ns" with prefix "nspref"');

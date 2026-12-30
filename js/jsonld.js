@@ -552,14 +552,17 @@ function resourcesDocument(api, melId, objs) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// NEGOCIACIÓN: ?format=jsonld|json manda; si no, Accept (con empate o */*, el JSON de siempre)
-function wantsJsonld(req) {
-	if (req.query?.format === 'jsonld')
-		return true;
-	if (req.query?.format === 'json')
-		return false;
-	return req.accepts(['application/json', MEDIA_TYPE]) === MEDIA_TYPE;
+// NEGOCIACIÓN: ?format=json|jsonld|ttl|nt manda; si no, Accept (con empate o */*, el JSON de siempre).
+// Turtle y N-Triples (rdf.js) salen de los mismos términos que JSON-LD
+const FORMATS = { json: 'application/json', jsonld: MEDIA_TYPE, ttl: 'text/turtle', nt: 'application/n-triples' };
+function formatOf(req) {
+	const asked = req.query?.format;
+	if (typeof asked === 'string' && FORMATS[asked] != null)
+		return asked;
+	const type = req.accepts(Object.values(FORMATS));
+	return Object.keys(FORMATS).find(f => FORMATS[f] === type) ?? 'json';
 }
+const wantsJsonld = req => formatOf(req) === 'jsonld';
 
 // ---------------------------------------------------------------------------------------------
 // VALIDACIÓN AL PUBLICAR: errores (lanza) y avisos (las etiquetas que se omiten)
@@ -616,6 +619,8 @@ function validate(api) {
 
 module.exports = {
 	MEDIA_TYPE,
+	FORMATS,
+	BUILTIN_PREFIXES,
 	JsonldError,
 	termsOf,
 	contextOf,
@@ -624,5 +629,6 @@ module.exports = {
 	resourceDocument,
 	resourcesDocument,
 	wantsJsonld,
+	formatOf,
 	validate
 };

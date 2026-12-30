@@ -1,11 +1,13 @@
-CRAFTS: Configurable REST APIs For Triple Stores
+CRAFTS: Configurable REST APIs over Files, Triplestores and Services
 ==========
-CRAFTS (Configurable REST APIs For Triple Stores) is a configurable generator of REST APIs to simplify access to triple stores.
-CRAFTS allows knowledge engineers to configure REST APIs over multiple triple stores. 
-Web developers can then use a CRAFTS API to read and write Linked Open Data. 
-CRAFTS automatically handles the translation of API calls into SPARQL queries, delivering results in JSON format. 
-Since version 3, a CRAFTS API can also integrate tabular data files (CSV, JSON or Parquet) alongside SPARQL endpoints.
-The API of CRAFTS is uniform, domain-independent, and described with the OpenAPI specification. 
+CRAFTS (Configurable REST APIs over Files, Triplestores and Services) is a configurable generator of REST APIs over heterogeneous data sources.
+Knowledge engineers configure an API over SPARQL endpoints, tabular data files (CSV, JSON or Parquet, queried with
+DuckDB), third-party REST APIs, and other CRAFTS or SCRAPI APIs, which it can compose.
+Web developers can then use a CRAFTS API to read and write Linked Open Data and tabular data alike: CRAFTS translates
+API calls into SPARQL or SQL and delivers resources as JSON, and also as JSON-LD, Turtle or N-Triples.
+The API of CRAFTS is uniform, domain-independent, and described with the OpenAPI specification, as is each API it serves.
+
+Until version 3, CRAFTS stood for *Configurable REST APIs For Triple Stores*, the title of the publication below.
 
 The documentation of version 3 is in [`docs/`](docs/README.md): a tutorial, how-to guides (writes in files and
 SPARQL stores, users of apps, deployment), the reference of the configuration and explanations of the security
@@ -26,13 +28,14 @@ Target audience
 
 Key features
 ==========
-* Generic approach for creating REST APIs over Linked Open Data
-* Expose RDF resources through a CRAFTS API
-* Read and write operations over RDF resources
-* Easy formulation of parametrized SPARQL queries
-* Access to multiple triple stores
+* Generic approach for creating REST APIs over Linked Open Data and tabular data
+* Expose RDF resources through a CRAFTS API, as JSON, JSON-LD, Turtle or N-Triples
+* Read and write operations over resources in triplestores and in files
+* Easy formulation of parametrized SPARQL and SQL queries
+* Access to multiple triplestores
 * "Files" endpoints: upload CSV, JSON or Parquet files and query them with [DuckDB](https://duckdb.org)
-* Integration of SPARQL and file data in the same resource model
+* Third-party REST APIs as sources, and composition of CRAFTS and SCRAPI APIs
+* Integration of SPARQL, file, REST and composed data in the same resource model
 
 
 What's new in version 3
@@ -71,7 +74,7 @@ What's new in version 3
 * **Removed:** dumps (`/apis/{apiId}/dumps`) are no longer supported.
 * **Who reads an API.** An API is read with one of its tokens, or by its owner or root with their user and password; other users need its read token too, and `GET /apis` lists only the APIs of the user who asks (root sees all). The documentation of an API (`/apis/{apiId}/docs/`) is public.
 * **State of the service.** `GET /health` (public, not logged) answers `ok` or `degraded` (the last call to some endpoint failed) with the version and uptime, for monitors. `GET /health/details` (root) and `GET /apis/{apiId}/health` (its owner) give, since the service started, each endpoint with its calls, errors, latencies and last success and failure, the requests by kind and the cache; `?probe=true` also tries the SPARQL and files endpoints. See [Deploy CRAFTS](docs/how-to/deploy.md#5-monitor-it).
-* **JSON-LD of the resources.** An API with `jsonld` in its configuration also answers `/resource` and `/resources` in JSON-LD, with `Accept: application/ld+json` or `?format=jsonld`; without asking for it, the JSON does not change. The keys are the same labels, and each element has a public context at `/apis/{apiId}/context.jsonld?id={element}`. The terms of most labels are deduced (`propiri`, simple `propexpr`, the datatypes of props and outputs, the terms of other APIs of the server with `jsonld`); `jsonld.terms` gives the predicates of file and REST columns, changes deduced terms or leaves labels out (`null`), and `jsonld.prefixes` declares the prefixes of its CURIEs. Labels without a term are left out, and the publication lists them in `warnings`. Values are written so that their triples are right: decimals as text, texts with a language tag as a language map, and objects as JSON literals. `/query` answers with `application/sparql-results+json` when it is asked for. See [Serve resources as JSON-LD](docs/how-to/jsonld.md).
+* **JSON-LD, Turtle and N-Triples of the resources.** An API with `jsonld` in its configuration also answers `/resource` and `/resources` in JSON-LD, with `Accept: application/ld+json` or `?format=jsonld`; without asking for it, the JSON does not change. The keys are the same labels, and each element has a public context at `/apis/{apiId}/context.jsonld?id={element}`. The terms of most labels are deduced (`propiri`, simple `propexpr`, the datatypes of props and outputs, the terms of other APIs of the server with `jsonld`); `jsonld.terms` gives the predicates of file and REST columns, changes deduced terms or leaves labels out (`null`), and `jsonld.prefixes` declares the prefixes of its CURIEs. Labels without a term are left out, and the publication lists them in `warnings`. Values are written so that their triples are right: decimals as text, texts with a language tag as a language map, and objects as JSON literals. The same triples also come in Turtle (`Accept: text/turtle` or `?format=ttl`) and N-Triples (`Accept: application/n-triples` or `?format=nt`). `/query` answers with `application/sparql-results+json` when it is asked for. See [Serve resources as JSON-LD, Turtle or N-Triples](docs/how-to/jsonld.md).
 * **Blank nodes and IRIs of rows.** Blank nodes are never returned as values; the query of a single label (with `limit`, `offset` or `orderBy`, or without `compactQueries`) and of a join leaves them out itself (`FILTER(!isBlank(?o))`; types and object properties keep only IRIs, `FILTER(isIRI(?o))`), so they do not use up the `limit` of a label, and compacted queries drop them on arrival (Virtuoso does not compile a `FILTER` in each branch of a `UNION`); `altResult` is not filtered, and a property path can go through them. A prop with `rows` reads each blank node of the property as a row with one value of each field (`[{"label": "value", "propiri": "...", "proptype": "datatype"}, ...]`): one level and read-only. `rowIri`, in a container of a file or REST extractor or in a prop with `rows`, gives each row an IRI instead of a blank node: a Mustache template with the values of the row, the named groups and inputs and `{{iri}}` (relative ones go after `/apis/{apiId}/id/` of the server), or `{"hash": [...]}`, an opaque IRI under `/.well-known/genid/{apiId}/` or `base`. Writes only delete what reads see: a `PUT` or `DELETE` no longer removes the blank nodes, nor the literals of an object property, that hang from a label. The input of a join without `transforms` becomes a SPARQL term by itself (an IRI, a text with its language tag, a number), with no Mustache template. When two extractors that fit the same IRI give the same container or label, their rows and values go together (before, one replaced the other). The variables of CRAFTS in queries start with `crafts_` (`?crafts_label` in compacted queries, before `?pl`), and restrictions cannot use them.
 * **Any registered user can publish APIs**, within per-user quotas (number of APIs, file storage, upload size, DuckDB memory, threads, query time and rows). Root can raise them with `PATCH /users/{login}/quotas`; root's own APIs have no quotas.
 * **Security hardening.** Query parameters are escaped for SPARQL and SQL, IRIs are strictly validated, file query templates may only run `SELECT` statements on a sandboxed DuckDB (no access to the server's files or network), and the APIs of non-root users cannot reach private or local network addresses (except for the hosts listed in `trustedHosts`). Internal errors are logged with a reference instead of being returned to clients.
@@ -159,7 +162,7 @@ A systemd service keeps CRAFTS running and stops it gracefully (it waits for ong
 
 ```ini
 [Unit]
-Description=CRAFTS: Configurable REST APIs For Triple Stores
+Description=CRAFTS: Configurable REST APIs over Files, Triplestores and Services
 After=network-online.target
 Wants=network-online.target
 

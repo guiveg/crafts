@@ -164,11 +164,14 @@ function buildSpec(api) {
 	const iriParameter = { name: 'iri', in: 'query', required: true, schema: { type: 'string', description: 'IRI' }, description: 'IRI of the resource' };
 	// dic-26: JSON-LD de los recursos, en las APIs con "jsonld"
 	const hasJsonld = conf.jsonld != null;
-	const formatParameter = { name: 'format', in: 'query', schema: { type: 'string', enum: ['json', 'jsonld'] },
-		description: '"jsonld" for JSON-LD (as with "Accept: application/ld+json"); "json" for JSON whatever the Accept header' };
+	const formatParameter = { name: 'format', in: 'query', schema: { type: 'string', enum: ['json', 'jsonld', 'ttl', 'nt'] },
+		description: '"jsonld", "ttl" or "nt" for JSON-LD, Turtle or N-Triples (as with "Accept: application/ld+json", "text/turtle" or "application/n-triples"); "json" for JSON whatever the Accept header' };
 	const readParameters = hasJsonld ? [formatParameter] : [];
-	const ldContent = (mel, description) => hasJsonld ? { 'application/ld+json': { schema: { type: 'object', description:
-		`${description}, with the context ${require('./jsonld').contextUrl(conf.apiId, mel.id)}` } } } : {};
+	const ldContent = (mel, description) => hasJsonld ? {
+		'application/ld+json': { schema: { type: 'object', description: `${description} as JSON-LD, with the context ${require('./jsonld').contextUrl(conf.apiId, mel.id)}` } },
+		'text/turtle': { schema: { type: 'string', description: `${description} in Turtle (the same triples as the JSON-LD)` } },
+		'application/n-triples': { schema: { type: 'string', description: `${description} in N-Triples (the same triples as the JSON-LD)` } }
+	} : {};
 	for (const mel of conf.model ?? []) {
 		schemas[mel.id] = elementSchema(mel);
 		const ref = { $ref: `#/components/schemas/${mel.id}` };
@@ -176,7 +179,7 @@ function buildSpec(api) {
 			get: {
 				operationId: `get_${mel.id}`, tags: ['resources'], summary: `Get a resource of ${mel.id}`, security,
 				parameters: [iriParameter, ...readParameters],
-				responses: { 200: { description: 'The resource', content: { 'application/json': { schema: ref }, ...ldContent(mel, 'The resource as JSON-LD') } },
+				responses: { 200: { description: 'The resource', content: { 'application/json': { schema: ref }, ...ldContent(mel, 'The resource') } },
 					...errors([400, 401, 403, 404, ...(hasJsonld ? [] : [406]), 502]) }
 			}
 		};
@@ -236,7 +239,7 @@ function buildSpec(api) {
 				...readParameters
 			],
 			responses: { 200: { description: 'The resources', content: { 'application/json': { schema: { type: 'array', items: ref } },
-				...ldContent(mel, 'The resources as JSON-LD ({"@context": ..., "@graph": [...]})') } }, ...errors([400, 401, 403, 404, ...(hasJsonld ? [] : [406]), 502]) }
+				...ldContent(mel, 'The resources') } }, ...errors([400, 401, 403, 404, ...(hasJsonld ? [] : [406]), 502]) }
 		} };
 	}
 

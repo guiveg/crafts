@@ -13,8 +13,9 @@
 // hacer que CRAFTS pida claves a una URL cualquiera.
 //
 // El seudónimo de un usuario es HMAC-SHA256(clave del servidor, emisor + " " + sub + " " + ámbito), en base64url de 22
-// caracteres (el emisor por su nombre en data/config.js). La clave se crea al primer arranque en data/pseudonym.key (fuera de git) y no se debe cambiar: con otra,
-// los seudónimos guardados ya no corresponden a nadie. No se guarda ni el sub, ni el correo, ni el nombre.
+// caracteres (el emisor por su nombre en data/config.js). La clave se crea en data/pseudonym.key (fuera de git) la
+// primera vez que hace falta, con el primer JWT que se comprueba, y no se debe cambiar: con otra, los seudónimos
+// guardados ya no corresponden a nadie. No se guarda ni el sub, ni el correo, ni el nombre.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
