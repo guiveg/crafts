@@ -926,6 +926,10 @@ components:
               enum:
                 - "@language"
                 - null
+            "@language":
+              description: "Language tag of its texts, such as \"es\" (texts without a language of a label like labelEs); not with \"@type\" or \"@container\"; null drops it"
+              type: string
+              nullable: true
             fields:
               description: "Terms of the fields of the rows, in a label that is a container (its rows are blank nodes)"
               type: object
@@ -963,6 +967,9 @@ components:
               enum:
                 - "@language"
                 - null
+            "@language":
+              type: string
+              nullable: true
     WriteRule:
       type: array
       minItems: 1

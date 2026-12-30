@@ -79,8 +79,13 @@ class Graph {
 
 // valor (ya convertido por renderNode) de una etiqueta con su término: los objetos que da
 function objectsOf(graph, api, def, value) {
-	if (def.fields != null)
-		return asArray(value).filter(isPlainObject).map(row => nodeOf(graph, api, def.fields, row));
+	if (def.fields != null) {
+		// filas (nodos en blanco o con rowIri) y valores sueltos, que van como los de una etiqueta sin "fields"
+		const items = asArray(value);
+		const loose = items.filter(v => !isPlainObject(v));
+		return [...items.filter(isPlainObject).map(row => nodeOf(graph, api, def.fields, row)),
+			...(loose.length > 0 ? objectsOf(graph, api, { ...def, fields: null }, loose) : [])];
+	}
 	if (def.type === '@json')
 		return [jsonLiteral(value)];
 	if (def.type === '@id' || def.element != null) {
@@ -117,6 +122,8 @@ function objectsOf(graph, api, def, value) {
 						out.push(literal(String(text), null, lang));
 		} else if (isPlainObject(v) || Array.isArray(v))
 			out.push(jsonLiteral(v));
+		else if (typeof v === 'string' && def.language != null)
+			out.push(literal(v, null, def.language));
 		else
 			out.push(primitiveLiteral(v, datatype));
 	}
