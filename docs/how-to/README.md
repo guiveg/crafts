@@ -7,6 +7,7 @@ each feature of version 3, and the [configuration reference](../reference/config
 - [Write resources in a SPARQL store](write-sparql.md)
 - [Let the users of an app write with their own identity](user-writes.md)
 - [Serve resources as JSON-LD, Turtle or N-Triples](jsonld.md)
+- [Show where the data of a resource comes from](provenance.md)
 - [Deploy CRAFTS](deploy.md)
 
 Planned:
