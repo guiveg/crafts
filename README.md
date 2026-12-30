@@ -9,9 +9,9 @@ The API of CRAFTS is uniform, domain-independent, and described with the OpenAPI
 
 Until version 3, CRAFTS stood for *Configurable REST APIs For Triple Stores*, the title of the publication below.
 
-The documentation of version 3 is in [`docs/`](docs/README.md): a tutorial, how-to guides (writes in files and
-SPARQL stores, users of apps, deployment), the reference of the configuration and explanations of the security
-model and of writes.
+The documentation of version 3 is in [`docs/`](docs/README.md): a tutorial, how-to guides (reading SPARQL stores,
+files and REST services, composition, secrets, writes, JSON-LD and Turtle, provenance, deployment and migration from
+version 2), the reference of the configuration and explanations of how CRAFTS works, its security model and writes.
 
 
 Please cite CRAFTS as:

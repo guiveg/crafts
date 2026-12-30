@@ -24,8 +24,8 @@ be another URL with credentials (in Virtuoso, `/sparql-auth` with a user that ca
 
 - `graphURI`: the graph that is read and written (the update endpoint takes the one of the endpoint unless it has
   its own). Every update names it (`GRAPH <…>`), so nothing is written to the default graph.
-- `auth`: a secret with the credentials (`digest` for Virtuoso), whose `urls` include the update URL. See the
-  [secrets](../../README.md) section of the README.
+- `auth`: a secret with the credentials (`digest` for Virtuoso), whose `urls` include the update URL. See
+  [Keep credentials in secrets](secrets.md).
 - `parameter`: the form parameter of the updates, `query` by default (Virtuoso) or `update` (the SPARQL 1.1
   Protocol: Fuseki, GraphDB, Oxigraph…). Updates always go by `POST`, so their data never end up in URLs or logs.
 
