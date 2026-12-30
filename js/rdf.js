@@ -47,7 +47,12 @@ const literal = (value, datatype, language) => language != null
 function canonicalDouble(n) {
 	if (!Number.isFinite(n))
 		return n > 0 ? 'INF' : n < 0 ? '-INF' : 'NaN';
-	return n.toExponential(15).replace(/(\d)0*e\+?/, '$1E');
+	// dic-26: con los dígitos justos para volver al mismo número (toExponential sin argumento), no con los 15 decimales
+	// de JSON-LD a RDF (%1.15E), que pierden el último dígito de muchos dobles (104.98500061035156 → 1.049850006103516E2)
+	let [mantissa, exponent] = n.toExponential().split('e');
+	if (!mantissa.includes('.'))
+		mantissa += '.0';
+	return `${mantissa}E${Number(exponent)}`;
 }
 // literal de un valor primitivo según JSON-LD a RDF: datatype el del término (o ninguno)
 function primitiveLiteral(v, datatype) {
@@ -79,8 +84,13 @@ class Graph {
 
 // valor (ya convertido por renderNode) de una etiqueta con su término: los objetos que da
 function objectsOf(graph, api, def, value) {
-	if (def.fields != null)
-		return asArray(value).filter(isPlainObject).map(row => nodeOf(graph, api, def.fields, row));
+	if (def.fields != null) {
+		// filas (nodos en blanco o con rowIri) y valores sueltos, que van como los de una etiqueta sin "fields"
+		const items = asArray(value);
+		const loose = items.filter(v => !isPlainObject(v));
+		return [...items.filter(isPlainObject).map(row => nodeOf(graph, api, def.fields, row)),
+			...(loose.length > 0 ? objectsOf(graph, api, { ...def, fields: null }, loose) : [])];
+	}
 	if (def.type === '@json')
 		return [jsonLiteral(value)];
 	if (def.type === '@id' || def.element != null) {
@@ -117,6 +127,8 @@ function objectsOf(graph, api, def, value) {
 						out.push(literal(String(text), null, lang));
 		} else if (isPlainObject(v) || Array.isArray(v))
 			out.push(jsonLiteral(v));
+		else if (typeof v === 'string' && def.language != null)
+			out.push(literal(v, null, def.language));
 		else
 			out.push(primitiveLiteral(v, datatype));
 	}

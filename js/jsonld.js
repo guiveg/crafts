@@ -203,7 +203,9 @@ function computeTerms(api, melId, visiting) {
 				if (def != null && (def.id != null || def.reverse != null))
 					put(label, def);
 				else
-					omit(label, other == null ? 'other API without jsonld' : 'no term in the other API');
+					// dic-26: la otra API la deja fuera a propósito (término null): aquí también, sin aviso
+					omit(label, other == null ? 'other API without jsonld'
+						: sub.reasons.get(out.label) === 'omitted' ? 'omitted' : 'no term in the other API');
 			}
 			continue;
 		}
@@ -256,7 +258,7 @@ function computeTerms(api, melId, visiting) {
 					put(label, cloneDef(def));
 			for (const label of sub.labels)
 				if (!result.defs.has(label))
-					omit(label, 'no term in the other API');
+					omit(label, sub.reasons.get(label) === 'omitted' ? 'omitted' : 'no term in the other API');
 		}
 		for (const tgt of melext.targets ?? []) {
 			if (tgt.container == null) {
@@ -354,6 +356,17 @@ function overlay(def, value, prefixes, where) {
 		else
 			out.container = value['@container'];
 	}
+	// dic-26: idioma de los textos sin idioma de la etiqueta (labelEs, vulgarNameEn…), como "@language" de JSON-LD
+	if (value['@language'] !== undefined) {
+		if (value['@language'] === null)
+			delete out.language;
+		else if (typeof value['@language'] !== 'string' || !LANG_TAG.test(value['@language']))
+			throw new JsonldError(`${where}: "@language" must be a language tag, such as "es"`);
+		else
+			out.language = value['@language'];
+	}
+	if (out.language != null && (out.type != null || out.container != null || out.fields != null))
+		throw new JsonldError(`${where}: "@language" is for texts: not with "@type", "@container" or "fields"`);
 	if (out.reverse != null) {
 		if (out.type != null && out.type !== '@id')
 			throw new JsonldError(`${where}: a "@reverse" term only takes IRIs ("@type": "@id")`);
@@ -450,12 +463,17 @@ function termDefinition(def) {
 			if (mapped(fdef))
 				fields[field] = termDefinition(fdef);
 		out['@context'] = fields;
+		// los valores sueltos de la etiqueta (no filas) toman su "@type"
+		if (def.type != null)
+			out['@type'] = def.type;
 		return out;
 	}
 	if (def.type != null)
 		out['@type'] = def.type;
 	if (def.container != null)
 		out['@container'] = def.container;
+	if (def.language != null)
+		out['@language'] = def.language;
 	if (def.element != null)
 		out['@context'] = contextUrl(def.element.apiId, def.element.melId);
 	return out;
@@ -527,7 +545,15 @@ function languageValues(value) {
 function renderValue(api, def, value) {
 	const keepShape = vals => Array.isArray(value) ? vals : vals[0];
 	if (def.fields != null) {
-		const rows = asArray(value).filter(isPlainObject).map(row => renderRow(api, def.fields, row));
+		// dic-26: una etiqueta que es container en un extractor y valores sueltos en otro (las especies de una tesela original
+		// y las de una agregada): los valores sueltos van con el predicado y el "@type" del término
+		const items = asArray(value);
+		const rows = items.filter(isPlainObject).map(row => renderRow(api, def.fields, row));
+		const loose = items.filter(v => !isPlainObject(v));
+		if (loose.length > 0) {
+			const plain = renderValue(api, { ...def, fields: null }, loose);
+			rows.push(...asArray(plain ?? []));
+		}
 		return rows.length === 0 ? undefined : keepShape(rows);
 	}
 	if (def.type === '@json')

@@ -25,8 +25,11 @@ An API has JSON-LD when its configuration has a `jsonld` object. CRAFTS deduces 
 The columns of files and REST answers have no predicate, so you give it in `jsonld.terms`, by element and label. A
 term is a predicate (an absolute IRI or a CURIE with a prefix of `jsonld.prefixes`; `xsd`, `rdf`, `rdfs`, `owl` and
 `geo`, GeoSPARQL, are already declared), `null` to leave the label out, or an object with `@id` (or `@reverse`),
-`@type`, `@container` and, in a label that is a container, `fields`. A term also changes a deduced one: you can
-publish a label with a predicate of another vocabulary than the one of the source.
+`@type`, `@container`, `@language` (the language of texts that have none, such as those of a label `labelEs`) and,
+in a label that is a container, `fields`. A term also changes a deduced one: you can publish a label with a predicate
+of another vocabulary than the one of the source. A label that is a container in one extractor and plain values in
+another (the species of an original patch, and those of an aggregated one with their percentages) takes the same
+term: the rows go as nodes with `fields`, and the plain values with the `@type` of the term.
 
 <!-- docs-test: api forest -->
 ```json
@@ -380,7 +383,8 @@ not for `@reverse` terms or containers, and `"via": null` drops it from a term.
 
 A `crafts` extractor and a delegated element of an API of this server take the terms of the other API, when it has
 `jsonld` (an empty `{}` is enough to use only the deduced terms). Labels renamed with `as` keep the term of the
-original label. For an API of another server, CRAFTS does not fetch its context: give the terms in `jsonld.terms`.
+original label. A label that the other API leaves out on purpose (`null`) is left out here too, without a warning.
+For an API of another server, CRAFTS does not fetch its context: give the terms in `jsonld.terms`.
 
 ## Query templates
 

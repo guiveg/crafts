@@ -24,17 +24,26 @@ const api = {
 			{ column: 'num', label: 'num' }, { column: 'int', label: 'int', datatype: 'xsd:integer' },
 			{ column: 'flag', label: 'flag', datatype: 'xsd:boolean' }, { column: 'js', label: 'js', datatype: 'json' },
 			{ column: 'link', label: 'link', datatype: 'iri' }, { column: 'en', label: 'en' },
-			{ column: 'wkt', label: 'wkt', datatype: 'wkt' }, { column: 'gj', label: 'gj' }, { column: 'wkt', label: 'centroid', datatype: 'wkt' }] }] }],
+			{ column: 'wkt', label: 'wkt', datatype: 'wkt' }, { column: 'gj', label: 'gj' }, { column: 'wkt', label: 'centroid', datatype: 'wkt' }] }] },
+	// dic-26: una etiqueta con valores sueltos en un extractor (tesela original) y filas en otro (tesela agregada)
+	{ id: 'Patch', notest: true, extractors: [
+		{ match: { iriRegex: '^http://ex\\.org/patch/(?<id>\\d+)$', groups: { id: 'integer' } },
+			source: { endpoint: 'f', file: 'patchsp', join: [{ input: 'id', column: 'patch' }] },
+			labels: ['species'], output: [{ column: 'species', label: 'species', datatype: 'iri' }] },
+		{ match: { iriRegex: '^http://ex\\.org/patch/L2-(?<id>\\d+)$', groups: { id: 'integer' } },
+			source: { endpoint: 'f', file: 'patchsp', join: [{ input: 'id', column: 'patch' }] }, container: 'species',
+			labels: ['species', 'pct'], output: [{ column: 'species', label: 'species', datatype: 'iri' }, { column: 'pct', label: 'pct', datatype: 'xsd:decimal' }] }] }],
 	queryTemplates: [],
 	jsonld: {
 		prefixes: { ex: EX, exs: EX + 'sub/' },
 		terms: { Thing: { txt: 'ex:txt', dbl: { '@id': 'ex:dbl', '@type': 'xsd:double' }, num: 'ex:num', int: 'ex:int', flag: 'ex:flag', js: 'ex:js', link: { '@id': 'ex:link', '@type': '@id' },
-			en: { '@id': 'ex:en', '@container': '@language' },
+			en: { '@id': 'ex:en', '@language': 'en' },
 			// dic-26: GeoSPARQL, con un nodo intermedio: la geometría con IRI, compartida por el WKT y el GeoJSON, y
 			// el centroide como nodo en blanco
 			wkt: { '@id': 'geo:asWKT', via: 'geo:hasGeometry', viaIri: '{{{iri}}}/geometry' },
 			gj: { '@id': 'geo:asGeoJSON', '@type': 'geo:geoJSONLiteral', via: 'geo:hasGeometry', viaIri: '{{{iri}}}/geometry' },
-			centroid: { '@id': 'geo:asWKT', via: 'geo:hasCentroid' } } }
+			centroid: { '@id': 'geo:asWKT', via: 'geo:hasCentroid' } },
+			Patch: { species: { '@id': 'ex:species', '@type': '@id', fields: { species: 'ex:taxon', pct: 'ex:percentage' } } } }
 	}
 };
 const ROWS = [
@@ -51,6 +60,9 @@ describe('Turtle y N-Triples', { skip }, () => {
 		let r = await request(server, 'PUT', '/apis/ttl', { auth: ROOT, json: api });
 		assert.equal(r.status, 201, JSON.stringify(r.data));
 		r = await request(server, 'PUT', '/apis/ttl/f/files/things', { auth: ROOT, body: JSON.stringify(ROWS), contentType: 'application/json' });
+		assert.equal(r.status, 201, JSON.stringify(r.data));
+		r = await request(server, 'PUT', '/apis/ttl/f/files/patchsp', { auth: ROOT, contentType: 'application/json',
+			body: JSON.stringify([{ patch: 1, species: EX + 'taxon/1', pct: 60 }, { patch: 1, species: EX + 'taxon/2', pct: 40 }]) });
 		assert.equal(r.status, 201, JSON.stringify(r.data));
 		token = (await request(server, 'GET', '/users/root', { auth: ROOT })).data.apis.ttl.readToken;
 	});
@@ -70,7 +82,7 @@ describe('Turtle y N-Triples', { skip }, () => {
 		assert.ok(expected.some(t => t.startsWith(`${T} <${EX}dbl> "`) && t.endsWith(`^^<${XSD}double>`)), expected.join('\n'));
 		assert.ok(expected.includes(`${T} <${EX}flag> "true"^^<${XSD}boolean>`));
 		assert.ok(expected.includes(`${T} <${EX}link> <${EX}sub/hoja>`));
-		assert.ok(expected.includes(`${T} <${EX}en> "Pine"^^<${XSD}string>`));
+		assert.ok(expected.includes(`${T} <${EX}en> "Pine"@en`), expected.join('\n')); // "@language" del término
 		// un valor JSON es un literal rdf:JSON canónico
 		assert.ok(expected.some(t => t.startsWith(`${T} <${EX}js> `) && t.endsWith('^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#JSON>')), expected.join('\n'));
 		assert.match(nt, /\\u0001/);
@@ -104,7 +116,7 @@ describe('Turtle y N-Triples', { skip }, () => {
 		assert.ok(!other.some(t => t.includes('hasGeometry') || t.includes('hasCentroid')), other.join('\n'));
 	});
 
-	test('"via" mal puesto: errores al publicar', async () => {
+	test('"via" y "@language" mal puestos: errores al publicar', async () => {
 		const bad = async (terms, pattern) => {
 			const conf = structuredClone(api);
 			conf.apiId = 'ttlbad';
@@ -117,6 +129,18 @@ describe('Turtle y N-Triples', { skip }, () => {
 		await bad({ wkt: { '@id': 'geo:asWKT', via: 'geo:hasGeometry', viaIri: 'http://ex.org/geometry' } }, /\{\{\{iri\}\}\}/);
 		await bad({ wkt: { '@id': 'geo:asWKT', viaIri: '{{{iri}}}/g' } }, /"viaIri" needs "via"/);
 		await bad({ wkt: { '@id': 'geo:asWKT', via: 'nopre:x' } }, /nopre/);
+		// "@language" mal puesto
+		await bad({ en: { '@id': 'ex:en', '@language': 'e s' } }, /language tag/);
+		await bad({ en: { '@id': 'ex:en', '@language': 'en', '@type': 'xsd:string' } }, /"@language" is for texts/);
+	});
+
+	test('una etiqueta que es container en un extractor y valores sueltos en otro: los dos, con el mismo predicado', async () => {
+		const pget = params => request(server, 'GET', `/apis/ttl/resource?${qs({ id: 'Patch', ...params })}`, { token });
+		const { expected: loose } = await sameGraphs(pget, { iri: EX + 'patch/1' });
+		assert.deepEqual(loose, [`<${EX}patch/1> <${EX}species> <${EX}taxon/1>`, `<${EX}patch/1> <${EX}species> <${EX}taxon/2>`].sort());
+		const { expected: rows } = await sameGraphs(pget, { iri: EX + 'patch/L2-1' });
+		assert.equal(rows.length, 6, rows.join('\n'));
+		assert.ok(rows.some(t => t.endsWith(`<${EX}taxon> <${EX}taxon/2>`)), rows.join('\n'));
 	});
 
 	test('una IRI con espacio se deja fuera, y varios recursos van en un documento', async () => {
@@ -142,5 +166,8 @@ describe('Turtle y N-Triples', { skip }, () => {
 		assert.equal(rdf.canonicalDouble(1), '1.0E0');
 		assert.equal(rdf.canonicalDouble(-0.00125), '-1.25E-3');
 		assert.equal(rdf.canonicalDouble(1e21), '1.0E21');
+		// sin perder dígitos (JSON-LD a RDF, con %1.15E, daría 1.049850006103516E2)
+		assert.equal(rdf.canonicalDouble(104.98500061035156), '1.0498500061035156E2');
+		assert.equal(Number(rdf.canonicalDouble(0.1 + 0.2)), 0.1 + 0.2);
 	});
 });
