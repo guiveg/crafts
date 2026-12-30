@@ -931,6 +931,13 @@ components:
               type: object
               additionalProperties:
                 $ref: "#/components/schemas/JsonldField"
+            via:
+              description: "Predicate of an intermediate node (an IRI or a CURIE): the resource goes to a node with it, and the node has the values with \"@id\", as GeoSPARQL asks for geometries (\"via\": \"geo:hasGeometry\" with \"@id\": \"geo:asWKT\"). The node is a blank node, or has the IRI of \"viaIri\"; null drops it. Not for \"@reverse\" terms or containers"
+              type: string
+              nullable: true
+            viaIri:
+              description: "IRI of the intermediate node: a Mustache template with the IRI of the resource ({{{iri}}}), such as \"{{{iri}}}/geometry\". Labels with the same \"via\" and \"viaIri\" share the node (a WKT and a GeoJSON of the same geometry)"
+              type: string
     JsonldField:
       description: "Term of a field of the rows of a container: its predicate, null to leave it out, or an object"
       oneOf:

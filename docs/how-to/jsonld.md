@@ -342,7 +342,41 @@ fields come from their predicates. It is one level (a field that is itself a bla
 field, and read-only: PUT and PATCH reject the label, and a PUT does not delete its blank nodes. With `rowIri`, each
 row gets an IRI as above.
 
-## 8. Compose APIs
+## 8. Geometries with GeoSPARQL
+
+GeoSPARQL does not hang a geometry from the resource: the resource has a geometry node (`geo:hasGeometry`), and
+the node has its serializations (`geo:asWKT`, `geo:asGeoJSON`). A term with `via` builds that node: the label keeps
+its predicate in `@id` and goes, through `via`, into a node of its own. Without `viaIri` the node is a blank node;
+with it, the node has an IRI made from the one of the resource, and labels with the same `via` and `viaIri` share
+it:
+
+```json
+"jsonld": {
+  "terms": {
+    "Plot": {
+      "wkt": { "@id": "geo:asWKT", "via": "geo:hasGeometry", "viaIri": "{{{iri}}}/geometry" },
+      "geojson": { "@id": "geo:asGeoJSON", "@type": "geo:geoJSONLiteral", "via": "geo:hasGeometry", "viaIri": "{{{iri}}}/geometry" }
+    }
+  }
+}
+```
+
+An output with `datatype: wkt` already has the type `geo:wktLiteral`. The triples of a plot are then:
+
+```turtle
+<http://example.org/plot/1>
+	geo:hasGeometry <http://example.org/plot/1/geometry> .
+
+<http://example.org/plot/1/geometry>
+	geo:asWKT "POINT(-4.72 41.65)"^^geo:wktLiteral ;
+	geo:asGeoJSON "{\"type\":\"Point\",\"coordinates\":[-4.72,41.65]}"^^geo:geoJSONLiteral .
+```
+
+In JSON-LD the label is an object with the node and its value, `"wkt": {"iri": "http://example.org/plot/1/geometry",
+"value": "POINT(-4.72 41.65)"}`, whose context says what `value` is; the JSON of the API does not change. `via` is
+not for `@reverse` terms or containers, and `"via": null` drops it from a term.
+
+## 9. Compose APIs
 
 A `crafts` extractor and a delegated element of an API of this server take the terms of the other API, when it has
 `jsonld` (an empty `{}` is enough to use only the deduced terms). Labels renamed with `as` keep the term of the
