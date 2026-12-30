@@ -47,7 +47,12 @@ const literal = (value, datatype, language) => language != null
 function canonicalDouble(n) {
 	if (!Number.isFinite(n))
 		return n > 0 ? 'INF' : n < 0 ? '-INF' : 'NaN';
-	return n.toExponential(15).replace(/(\d)0*e\+?/, '$1E');
+	// dic-26: con los dígitos justos para volver al mismo número (toExponential sin argumento), no con los 15 decimales
+	// de JSON-LD a RDF (%1.15E), que pierden el último dígito de muchos dobles (104.98500061035156 → 1.049850006103516E2)
+	let [mantissa, exponent] = n.toExponential().split('e');
+	if (!mantissa.includes('.'))
+		mantissa += '.0';
+	return `${mantissa}E${Number(exponent)}`;
 }
 // literal de un valor primitivo según JSON-LD a RDF: datatype el del término (o ninguno)
 function primitiveLiteral(v, datatype) {

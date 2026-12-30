@@ -166,5 +166,8 @@ describe('Turtle y N-Triples', { skip }, () => {
 		assert.equal(rdf.canonicalDouble(1), '1.0E0');
 		assert.equal(rdf.canonicalDouble(-0.00125), '-1.25E-3');
 		assert.equal(rdf.canonicalDouble(1e21), '1.0E21');
+		// sin perder dígitos (JSON-LD a RDF, con %1.15E, daría 1.049850006103516E2)
+		assert.equal(rdf.canonicalDouble(104.98500061035156), '1.0498500061035156E2');
+		assert.equal(Number(rdf.canonicalDouble(0.1 + 0.2)), 0.1 + 0.2);
 	});
 });
