@@ -184,10 +184,10 @@ async function authorize(identity, api, mel, operation, current, qinfo) {
 const contextOf = (identity, qinfo) => ({ user: identity?.user ?? null, qinfo, now: new Date().toISOString() });
 
 // PUT: { created, datos }
-async function put(api, mel, iri, body, { identity, qinfo, ifNoneMatch = false } = {}) {
+async function put(api, mel, iri, body, { identity, qinfo, ifNoneMatch = false, precondition } = {}) {
 	checkBodySize(mel, body);
 	let created;
-	const datos = await resourceUpdater.putResource(iri, body, mel, api, qinfo, { prepare: async current => {
+	const datos = await resourceUpdater.putResource(iri, body, mel, api, qinfo, { precondition, prepare: async current => {
 		const existed = exists(current);
 		if (existed && ifNoneMatch)
 			throw new HttpError(412, 'Precondition failed: the resource already exists');
@@ -208,10 +208,10 @@ async function put(api, mel, iri, body, { identity, qinfo, ifNoneMatch = false }
 
 // PATCH
 const labelOf = path => path.split('/')[1]?.replace(/~1/g, '/').replace(/~0/g, '~');
-async function patch(api, mel, iri, operations, { identity, qinfo } = {}) {
+async function patch(api, mel, iri, operations, { identity, qinfo, precondition } = {}) {
 	checkBodySize(mel, operations);
 	requireOperation(mel, 'update');
-	return resourceUpdater.patchResource(iri, operations, mel, api, qinfo, { prepare: async current => {
+	return resourceUpdater.patchResource(iri, operations, mel, api, qinfo, { precondition, prepare: async current => {
 		const ctx = contextOf(identity, qinfo);
 		if (ctx.user != null && !exists(current))
 			throw new HttpError(404, 'Resource not found');
@@ -276,9 +276,9 @@ async function patch(api, mel, iri, operations, { identity, qinfo } = {}) {
 }
 
 // DELETE
-async function remove(api, mel, iri, { identity, qinfo } = {}) {
+async function remove(api, mel, iri, { identity, qinfo, precondition } = {}) {
 	requireOperation(mel, 'delete');
-	return resourceUpdater.deleteResource(iri, mel, api, qinfo, { prepare: async current => {
+	return resourceUpdater.deleteResource(iri, mel, api, qinfo, { precondition, prepare: async current => {
 		if (identity != null && !identity.admin && !exists(current)) {
 			// a quien no puede borrarlo no se le dice si existe
 			if (writeAuth.ruleOf(mel, 'delete')?.some(r => r === 'anyone' || r === 'user'))

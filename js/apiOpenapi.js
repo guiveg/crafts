@@ -200,33 +200,35 @@ function buildSpec(api) {
 					? 'Only the owner of the API, root and the write token of the API.'
 					: `Allowed to: ${rule.join(', ')} (with a user token, a JWT in "Authorization: Bearer"), and always to the owner of the API, root and its write token.`;
 			};
+			const ifMatch = { name: 'If-Match', in: 'header', schema: { type: 'string' }, description: 'Only if the resource exists and has one of these ETags (from GET), or with "*" if it exists; 412 if not' };
 			if (ops.has('create') && serverKey)
 				resource.post = { operationId: `post_${mel.id}`, tags: ['resources'], summary: `Create a resource of ${mel.id} (its IRI is set by the server)`, description: who('create'), security,
 					requestBody: body, responses: { 200: { ...done, description: 'It already existed' }, 201: { ...done, description: 'Created (the IRI is in "iri" and Location)' },
 						...errors([400, 401, 403, 405, 409, 507, ...limits]) } };
 			if (ops.has('replace') || (ops.has('create') && !serverKey))
 				resource.put = { operationId: `put_${mel.id}`, tags: ['resources'], summary: `Create or replace a resource of ${mel.id}`, description: who('replace'), security,
-					parameters: [iriParameter, { name: 'If-None-Match', in: 'header', schema: { type: 'string', enum: ['*'] }, description: 'Only create it' }],
+					parameters: [iriParameter, { name: 'If-None-Match', in: 'header', schema: { type: 'string', enum: ['*'] }, description: 'Only create it' }, ifMatch],
 					requestBody: body, responses: { 200: done, 201: done, ...errors([400, 401, 403, 405, 409, 412, 507, ...limits]) } };
 			if (ops.has('update'))
 				resource.patch = { operationId: `patch_${mel.id}`, tags: ['resources'], summary: `Update a resource of ${mel.id} (JSON Patch)`, description: who('update'), security,
-					parameters: [iriParameter],
+					parameters: [iriParameter, ifMatch],
 					requestBody: { required: true, content: { 'application/json-patch+json': { schema: { type: 'array', items: { type: 'object' } } } } },
-					responses: { 200: done, ...errors([400, 401, 403, 404, 405, ...limits]) } };
+					responses: { 200: done, ...errors([400, 401, 403, 404, 405, 412, ...limits]) } };
 			if (ops.has('delete'))
 				resource.delete = { operationId: `delete_${mel.id}`, tags: ['resources'], summary: `Delete a resource of ${mel.id}`, description: who('delete'), security,
-					parameters: [iriParameter], responses: { 200: done, ...errors([400, 401, 403, 404, 405, ...limits]) } };
+					parameters: [iriParameter, ifMatch], responses: { 200: done, ...errors([400, 401, 403, 404, 405, 412, ...limits]) } };
 		}
 		else if (canWrite && mel.writable !== false && mel.source == null) {
 			const body = { required: true, content: { 'application/json': { schema: ref } } };
+			const ifMatch = { name: 'If-Match', in: 'header', schema: { type: 'string' }, description: 'Only if the resource exists and has one of these ETags (from GET), or with "*" if it exists; 412 if not' };
 			resource.put = { operationId: `put_${mel.id}`, tags: ['resources'], summary: `Create or replace a resource of ${mel.id}`, security,
-				parameters: [iriParameter], requestBody: body, responses: { 200: done, 201: done, ...errors([400, 401, 403, 404, 502]) } };
+				parameters: [iriParameter, ifMatch], requestBody: body, responses: { 200: done, 201: done, ...errors([400, 401, 403, 404, 412, 502]) } };
 			resource.patch = { operationId: `patch_${mel.id}`, tags: ['resources'], summary: `Update a resource of ${mel.id} (JSON Patch)`, security,
-				parameters: [iriParameter],
+				parameters: [iriParameter, ifMatch],
 				requestBody: { required: true, content: { 'application/json-patch+json': { schema: { type: 'array', items: { type: 'object' } } } } },
-				responses: { 200: done, ...errors([400, 401, 403, 404, 502]) } };
+				responses: { 200: done, ...errors([400, 401, 403, 404, 412, 502]) } };
 			resource.delete = { operationId: `delete_${mel.id}`, tags: ['resources'], summary: `Delete a resource of ${mel.id}`, security,
-				parameters: [iriParameter], responses: { 200: done, ...errors([400, 401, 403, 404, 502]) } };
+				parameters: [iriParameter, ifMatch], responses: { 200: done, ...errors([400, 401, 403, 404, 412, 502]) } };
 		}
 		paths[`/resource/${mel.id}`] = resource;
 		paths[`/resources/${mel.id}`] = { get: {

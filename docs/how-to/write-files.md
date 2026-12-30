@@ -145,6 +145,17 @@ the resource:
 A label that is part of the IRI (the key) or that the server fills cannot be sent (400), and the `iri` of a `PUT`
 body must be the one of the request.
 
+To avoid overwriting a change made by someone else since you read the resource, send its `ETag` (from `GET`) in
+`If-Match`: the write is only done if the resource has not changed, and otherwise it answers 412 with the current
+ETag. `If-Match: *` only requires that it exists. The answer of the write carries the new ETag:
+
+```
+curl -i -u owner 'http://localhost:8000/apis/notes/resource?id=Note&iri=…'          # ETag: "kq3…"
+curl -u owner -X PATCH -H 'If-Match: "kq3…"' -H 'Content-Type: application/json-patch+json' \
+  --data '[ { "op": "replace", "path": "/text", "value": "Nest in the crown, empty" } ]' \
+  'http://localhost:8000/apis/notes/resource?id=Note&iri=…'
+```
+
 ## 4. Limit the writes
 
 `write` limits what clients can do with the resources of the element:

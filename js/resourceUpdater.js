@@ -98,14 +98,16 @@ function noteRefs(item, values, objcache) {
 // dic-26 (fase 5, paso 3): options.prepare(current) se llama con la representación actual, dentro del bloqueo del
 // recurso, para decidir con ella (reglas de escritura, ver sparqlResources.js) y devolver lo que se escribe:
 // en un PUT, la representación nueva; en un PATCH, las operaciones; en un DELETE, { unlink } (enlaces a quitar)
+// dic-26: options.precondition(), después (If-Match, ver routes/resources.js), también dentro del bloqueo
 
 // CREACIÓN/REEMPLAZO DE RECURSO
-function putResource(iri, objr, mel, api, qinfo, { prepare } = {}) {
+function putResource(iri, objr, mel, api, qinfo, { prepare, precondition } = {}) {
 	return withResourceLock(api, iri, async () => {
 		// representación actual (para la caché y para saber si existía)
 		const current = await readCurrent(iri, mel, api, qinfo);
 		if (prepare != null)
 			objr = await prepare(structuredClone(current));
+		await precondition?.();
 		const objcache = { mods: new Set([ iri ]), refs: new Set() };
 		const resp = { deletedTriples: 0, insertedTriples: 0, numberOfQueries: 0 };
 		const ops = newOps(api);
@@ -140,10 +142,11 @@ function putResource(iri, objr, mel, api, qinfo, { prepare } = {}) {
 // BORRADO DE RECURSO
 // (paso 3: unlink, de options.prepare, son enlaces { endpoint, predicate } que llegan al recurso desde otros —p. ej.,
 // desde los recursos que lo embeben— y se quitan en la misma petición)
-function deleteResource(iri, mel, api, qinfo, { prepare } = {}) {
+function deleteResource(iri, mel, api, qinfo, { prepare, precondition } = {}) {
 	return withResourceLock(api, iri, async () => {
 		const current = await readCurrent(iri, mel, api, qinfo);
 		const { unlink = [] } = prepare != null ? (await prepare(structuredClone(current))) ?? {} : {};
+		await precondition?.();
 		const objcache = { mods: new Set([ iri ]), refs: new Set() };
 		const resp = { deletedTriples: 0, numberOfQueries: 0 };
 		const ops = newOps(api);
@@ -168,11 +171,12 @@ function deleteResource(iri, mel, api, qinfo, { prepare } = {}) {
 // ACTUALIZACIÓN DE RECURSO
 // las operaciones del patch se aplican en orden sobre la representación actual (objr), y sus borrados e inserciones
 // se mandan juntos, en orden, en una petición por endpoint
-function patchResource(iri, patch, mel, api, qinfo, { prepare } = {}) {
+function patchResource(iri, patch, mel, api, qinfo, { prepare, precondition } = {}) {
 	return withResourceLock(api, iri, async () => {
 		const objr = await readCurrent(iri, mel, api, qinfo);
 		if (prepare != null)
 			patch = await prepare(structuredClone(objr));
+		await precondition?.();
 		const objcache = { mods: new Set([ iri ]), refs: new Set() };
 		const resp = { deletedTriples: 0, insertedTriples: 0, numberOfQueries: 0 };
 		const ops = newOps(api);

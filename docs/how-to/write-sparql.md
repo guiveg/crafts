@@ -41,6 +41,9 @@ labels are in an endpoint with `sparqlUpdate`:
 - `PATCH` with a JSON Patch changes some labels: `add`, `replace` and `remove` of a whole label (`/height`) or of one
   element of a list (`/tags/2`, `/tags/-` to add one at the end).
 - `DELETE` removes the resource.
+- With `If-Match` and the `ETag` of a `GET`, any of them is only done if the resource has not changed since (412
+  with the current ETag otherwise), as in files (see
+  [Write rows and resources in files](write-files.md#3-serve-the-rows-as-resources)).
 
 What is written:
 

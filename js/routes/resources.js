@@ -1,4 +1,5 @@
 // Rutas de recursos: /apis/{apiId}/resource y /apis/{apiId}/resources
+const crypto = require('node:crypto');
 const express = require('express');
 
 const config = require('../config');
@@ -97,6 +98,63 @@ async function sparqlWrite(req, res, operation) {
 	}
 	return operation(identity);
 }
+// dic-26: ETag de un recurso y If-Match en sus escrituras. La ETag es fuerte, un hash del JSON del recurso (de su
+// forma canónica), igual para todos los que lo leen; en JSON-LD, Turtle y N-Triples lleva además el formato, pues
+// cada representación tiene la suya ("…-ld", "…-ttl", "…-nt"). Un PUT, PATCH o DELETE con If-Match sólo se hace si
+// el recurso existe y su ETag es una de las dadas (de cualquiera de sus representaciones), o con "*", si existe;
+// si no, 412 con la ETag actual. Se comprueba dentro del bloqueo del recurso y tras las reglas de escritura, con
+// el recurso leído de sus fuentes (sin caché), y la respuesta de una escritura con If-Match lleva la ETag nueva.
+// Las lecturas condicionales (If-None-Match y 304) las resuelve Express con estas mismas ETag
+const ETAG_SUFFIX = { json: '', jsonld: '-ld', ttl: '-ttl', nt: '-nt' };
+const resourceHash = obj => crypto.createHash('sha256').update(fileWriter.canonicalJson(obj)).digest('base64url').slice(0, 22);
+const etagOf = (obj, format = 'json') => `"${resourceHash(obj)}${ETAG_SUFFIX[format] ?? ''}"`;
+const existsResource = obj => obj != null && Object.keys(obj).some(k => k !== 'iri');
+// If-Match: "*" o los hashes de las ETag fuertes de la lista (las débiles, W/"…", nunca casan)
+function parseIfMatch(header) {
+	if (header.trim() === '*')
+		return '*';
+	const hashes = new Set();
+	for (const part of header.split(',').map(p => p.trim()).filter(p => p !== '')) {
+		const m = part.match(/^(W\/)?"([^"]*)"$/);
+		if (m == null)
+			throw new HttpError(400, 'Invalid request: "If-Match" must be "*" or a list of entity tags ("…")');
+		if (m[1] == null)
+			hashes.add(m[2].replace(/-(ld|ttl|nt)$/, ''));
+	}
+	return hashes;
+}
+// el recurso tal como lo da GET (sin caché: de sus fuentes)
+async function readFresh(req, res) {
+	const { api, mel } = res.locals;
+	dataManager.deleteResourceCache(api, mel.id, req.query.iri);
+	const datos = await dataManager.getData({ api, id: mel.id, iris: [req.query.iri] }, writeInfo(req));
+	return datos.data?.[0] ?? { iri: req.query.iri };
+}
+// la comprobación de If-Match, para hacerla dentro del bloqueo (null sin If-Match)
+function preconditionOf(req, res) {
+	const header = req.get('If-Match');
+	if (header == null)
+		return null;
+	const wanted = parseIfMatch(header);
+	return async () => {
+		const current = await readFresh(req, res);
+		if (!existsResource(current))
+			throw new HttpError(412, 'Precondition failed: the resource does not exist');
+		if (wanted !== '*' && !wanted.has(resourceHash(current))) {
+			res.set('ETag', etagOf(current));
+			throw new HttpError(412, `Precondition failed: the resource has changed (its ETag is now ${etagOf(current)})`);
+		}
+	};
+}
+// tras una escritura con If-Match, la ETag nueva (para la siguiente)
+async function setNewEtag(req, res) {
+	if (req.get('If-Match') == null)
+		return;
+	const current = await readFresh(req, res);
+	if (existsResource(current))
+		res.set('ETag', etagOf(current));
+}
+
 const resourceLocation = (apiId, melId, iri) => `${config.prepath}/apis/${apiId}/resource?id=${encodeURIComponent(melId)}&iri=${encodeURIComponent(iri)}`;
 
 // dic-26: JSON-LD, Turtle y N-Triples de los recursos (jsonld.js y rdf.js), con Accept (application/ld+json,
@@ -142,6 +200,7 @@ router.get('/apis/:apiId/resource', access.requireReadToken, access.loadApi, acc
 	access.requireValidIri, negotiate, route('Extraction error', async (req, res) => {
 		const datos = await dataManager.getData({ api: res.locals.api, id: req.query.id, iris: [req.query.iri] }, qinfo(req));
 		if (datos.data != null && datos.data.length === 1) {
+			res.set('ETag', etagOf(datos.data[0], res.locals.format));
 			if (res.locals.format !== 'json')
 				return sendRdf(res, req.query.id, datos.data, true);
 			return res.json(datos.data[0]);
@@ -187,7 +246,9 @@ router.put('/apis/:apiId/resource', access.requireResourceWriteAccess, access.lo
 			const ifNoneMatch = req.get('If-None-Match');
 			if (ifNoneMatch != null && ifNoneMatch.trim() !== '*')
 				throw new HttpError(400, 'Invalid request: only "If-None-Match: *" is supported');
-			const { created } = await fileWrite(req, res, identity => fileResources.put(api, mel, iri, req.body, { ifNoneMatch: ifNoneMatch != null, identity }));
+			const precondition = preconditionOf(req, res);
+			const { created } = await fileWrite(req, res, identity => fileResources.put(api, mel, iri, req.body, { ifNoneMatch: ifNoneMatch != null, identity, precondition }));
+			await setNewEtag(req, res);
 			const loc = resourceLocation(api.config.apiId, mel.id, iri);
 			res.location(loc);
 			res.loc = loc;
@@ -200,16 +261,18 @@ router.put('/apis/:apiId/resource', access.requireResourceWriteAccess, access.lo
 			throw new HttpError(400, 'Invalid request: ' + error.message);
 		}
 		let datos;
+		const precondition = preconditionOf(req, res);
 		if (sparqlResources.isSparqlWritable(mel)) {
 			const ifNoneMatch = req.get('If-None-Match');
 			if (ifNoneMatch != null && ifNoneMatch.trim() !== '*')
 				throw new HttpError(400, 'Invalid request: only "If-None-Match: *" is supported');
 			({ datos } = await sparqlWrite(req, res, identity => sparqlResources.put(api, mel, iri, req.body,
-				{ identity, qinfo: writeInfo(req), ifNoneMatch: ifNoneMatch != null })));
+				{ identity, qinfo: writeInfo(req), ifNoneMatch: ifNoneMatch != null, precondition })));
 		}
 		else
-			datos = await resourceUpdater.putResource(iri, req.body, mel, api, writeInfo(req));
+			datos = await resourceUpdater.putResource(iri, req.body, mel, api, writeInfo(req), { precondition });
 		noteTriples(res, datos);
+		await setNewEtag(req, res);
 		// dic-26: la localización incluye el prefijo del despliegue (antes, sólo req.url)
 		const loc = config.prepath + req.url;
 		res.location(loc);
@@ -244,8 +307,10 @@ router.post('/apis/:apiId/resource', access.requireResourceWriteAccess, access.l
 router.patch('/apis/:apiId/resource', access.requireResourceWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	access.requireValidIri, route('Resource update error', async (req, res) => {
 		const { api, mel } = res.locals;
+		const precondition = preconditionOf(req, res);
 		if (fileResources.isFileWritable(mel)) {
-			await fileWrite(req, res, identity => fileResources.patch(api, mel, req.query.iri, req.body, { identity }));
+			await fileWrite(req, res, identity => fileResources.patch(api, mel, req.query.iri, req.body, { identity, precondition }));
+			await setNewEtag(req, res);
 			return res.status(200).json({ status: 200, message: 'Resource updated' });
 		}
 		try {
@@ -254,9 +319,10 @@ router.patch('/apis/:apiId/resource', access.requireResourceWriteAccess, access.
 			throw new HttpError(400, 'Invalid request: ' + error.message);
 		}
 		const datos = sparqlResources.isSparqlWritable(mel)
-			? await sparqlWrite(req, res, identity => sparqlResources.patch(api, mel, req.query.iri, req.body, { identity, qinfo: writeInfo(req) }))
-			: await resourceUpdater.patchResource(req.query.iri, req.body, mel, api, writeInfo(req));
+			? await sparqlWrite(req, res, identity => sparqlResources.patch(api, mel, req.query.iri, req.body, { identity, qinfo: writeInfo(req), precondition }))
+			: await resourceUpdater.patchResource(req.query.iri, req.body, mel, api, writeInfo(req), { precondition });
 		noteTriples(res, datos);
+		await setNewEtag(req, res);
 		res.status(200).json({
 			status: 200,
 			message: `Resource updated. #queries: ${datos.numberOfQueries}. #deleted triples: ${datos.deletedTriples}. #inserted triples: ${datos.insertedTriples}`
@@ -267,13 +333,14 @@ router.patch('/apis/:apiId/resource', access.requireResourceWriteAccess, access.
 router.delete('/apis/:apiId/resource', access.requireResourceWriteAccess, access.loadApi, access.loadModelElement, requireWritable,
 	access.requireValidIri, route('Resource delete error', async (req, res) => {
 		const { api, mel } = res.locals;
+		const precondition = preconditionOf(req, res);
 		if (fileResources.isFileWritable(mel)) {
-			await fileWrite(req, res, identity => fileResources.remove(api, mel, req.query.iri, { identity }));
+			await fileWrite(req, res, identity => fileResources.remove(api, mel, req.query.iri, { identity, precondition }));
 			return res.status(200).json({ status: 200, message: 'Resource deleted' });
 		}
 		const datos = sparqlResources.isSparqlWritable(mel)
-			? await sparqlWrite(req, res, identity => sparqlResources.remove(api, mel, req.query.iri, { identity, qinfo: writeInfo(req) }))
-			: await resourceUpdater.deleteResource(req.query.iri, mel, api, writeInfo(req));
+			? await sparqlWrite(req, res, identity => sparqlResources.remove(api, mel, req.query.iri, { identity, qinfo: writeInfo(req), precondition }))
+			: await resourceUpdater.deleteResource(req.query.iri, mel, api, writeInfo(req), { precondition });
 		noteTriples(res, datos);
 		res.status(200).json({
 			status: 200,

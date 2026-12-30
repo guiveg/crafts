@@ -271,7 +271,7 @@ async function put(api, mel, iri, body, options = {}) {
 	const mapping = mappingOf(api, mel);
 	return withRowLock(mapping, keyFromIri(mapping, iri), () => putLocked(api, mel, iri, body, options));
 }
-async function putLocked(api, mel, iri, body, { ifNoneMatch = false, identity } = {}) {
+async function putLocked(api, mel, iri, body, { ifNoneMatch = false, identity, precondition } = {}) {
 	const mapping = mappingOf(api, mel);
 	checkBodySize(mel, body);
 	const key = keyFromIri(mapping, iri);
@@ -280,6 +280,8 @@ async function putLocked(api, mel, iri, body, { ifNoneMatch = false, identity } 
 		throw new WriteError('Precondition failed: the resource already exists', 412);
 	requireOperation(mapping, current == null ? 'create' : 'replace');
 	await authorize(identity, api, mel, mapping, current == null ? 'create' : 'replace', current);
+	// dic-26: If-Match (routes/resources.js), dentro del bloqueo y tras las reglas
+	await precondition?.();
 	const prepared = fileWriter.prepareRow(mapping.decl, columnsFromBody(mapping, body, iri),
 		{ mode: current == null ? 'create' : 'replace', current, keyFromIri: key, subject: subjectOf(identity) });
 	const changes = current == null ? { insert: [ prepared ] } : { upsert: [ prepared ] };
@@ -293,7 +295,7 @@ async function patch(api, mel, iri, operations, options = {}) {
 	const mapping = mappingOf(api, mel);
 	return withRowLock(mapping, keyFromIri(mapping, iri), () => patchLocked(api, mel, iri, operations, options));
 }
-async function patchLocked(api, mel, iri, operations, { identity } = {}) {
+async function patchLocked(api, mel, iri, operations, { identity, precondition } = {}) {
 	const mapping = mappingOf(api, mel);
 	requireOperation(mapping, 'update');
 	checkBodySize(mel, operations);
@@ -302,6 +304,7 @@ async function patchLocked(api, mel, iri, operations, { identity } = {}) {
 	if (current == null)
 		throw new WriteError('Resource not found', 404);
 	await authorize(identity, api, mel, mapping, 'update', current);
+	await precondition?.();
 	const input = applyPatch(mapping, labelsFromRow(mapping, current), operations);
 	const prepared = fileWriter.prepareRow(mapping.decl, input, { mode: 'update', current, keyFromIri: key, subject: subjectOf(identity) });
 	await duckdbManager.writeRows(mapping.apiId, mapping.endpoint, mapping.decl, { upsert: [ prepared ] });
@@ -311,7 +314,7 @@ async function remove(api, mel, iri, options = {}) {
 	const mapping = mappingOf(api, mel);
 	return withRowLock(mapping, keyFromIri(mapping, iri), () => removeLocked(api, mel, iri, options));
 }
-async function removeLocked(api, mel, iri, { identity } = {}) {
+async function removeLocked(api, mel, iri, { identity, precondition } = {}) {
 	const mapping = mappingOf(api, mel);
 	requireOperation(mapping, 'delete');
 	if (identity != null && !identity.admin) {
@@ -323,6 +326,7 @@ async function removeLocked(api, mel, iri, { identity } = {}) {
 		if (current == null)
 			throw new WriteError('Resource not found', 404);
 	}
+	await precondition?.();
 	const key = fileWriter.prepareKey(mapping.decl, keyFromIri(mapping, iri));
 	const result = await duckdbManager.writeRows(mapping.apiId, mapping.endpoint, mapping.decl, { delete: [ key ] });
 	if (result.deleted === 0)
