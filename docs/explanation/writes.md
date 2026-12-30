@@ -16,6 +16,11 @@ For both stores:
   process.
 - **The policy is checked against the current resource**, inside that turn: whether it exists (create or replace),
   who owns it, and what the rules allow.
+- **Conditional writes.** `GET` of a resource gives a strong `ETag`, a hash of its JSON. A `PUT`, `PATCH` or
+  `DELETE` with `If-Match` is only done if the resource still has that ETag (checked in the same turn, after the
+  rules, with the resource read again from its sources); otherwise it answers 412 with the current ETag, and the
+  client reads the resource again and decides. So two people editing the same resource do not overwrite each
+  other's changes without knowing. The answer of a write with `If-Match` carries the new ETag.
 - **Caches follow.** A write cleans the cache of the API (and, for files, of the APIs that share them) and moves its
   `Last-Modified`, so clients see the change at once.
 
@@ -63,7 +68,7 @@ the tests against a real store before an upgrade.
 | --- | --- | --- |
 | Unit | A row of a table | The triples of the labels of a resource in a graph |
 | Atomicity | A transaction per write | One request per update endpoint |
-| Conditional writes | `If-Match` with the ETag of the file | — |
+| Conditional writes | `If-Match` with the ETag of the resource, or of the file for rows | `If-Match` with the ETag of the resource |
 | Owner of a resource | A column with `"generated": "subject"` | The label of `write.owner` |
 | Dates set by the server | `generated` of the declaration | `write.generated` of the element |
 | Key set by the server (`POST`) | `uuid` or a hash | — (the client gives the IRI) |

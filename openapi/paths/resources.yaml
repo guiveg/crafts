@@ -45,6 +45,11 @@ paths:
       responses:
         "200":
           description: The data about a resource
+          headers:
+            ETag:
+              description: Strong ETag of the resource (a hash of its JSON; with "-ld", "-ttl" or "-nt" in the other formats), for If-None-Match and for the If-Match of its writes
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -138,6 +143,12 @@ paths:
             enum:
               - "*"
           description: 'Only create the resource (412 if it already exists); elements with "write" only'
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: 'Only if the resource exists and its ETag (from GET) is one of these, or with "*" if it exists; 412 with the current ETag if not'
       requestBody:
         description: The data about the resource
         required: true
@@ -318,6 +329,12 @@ paths:
             format: uri
           allowReserved: true # IRIs sin codificar en la consulta
           description: The IRI of the resource
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: 'Only if the resource exists and its ETag (from GET) is one of these, or with "*" if it exists; 412 with the current ETag if not'
       requestBody:
         description: The data about the resource to be patched
         required: true
@@ -419,6 +436,12 @@ paths:
             format: uri
           allowReserved: true # IRIs sin codificar en la consulta
           description: The IRI of the resource
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: 'Only if the resource exists and its ETag (from GET) is one of these, or with "*" if it exists; 412 with the current ETag if not'
       responses:
         "200":
           description: Resource deleted
