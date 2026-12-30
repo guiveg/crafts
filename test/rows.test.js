@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { startCrafts, request, qs, USERS } = require('./helpers');
 const { oxigraph, skip, startOxigraph } = require('./oxigraphServer');
+const { sameGraphs } = require('./rdfHelpers');
 
 const ROOT = 'root:changeme';
 const EX = 'http://ex.org/';
@@ -148,6 +149,12 @@ describe('nodos en blanco en SPARQL', { skip }, () => {
 		assert.match(row.iri, /\/apis\/rs\/id\/measure\//);
 	});
 
+	test('Turtle y N-Triples: las filas con IRI y sin ella, el mismo grafo que el JSON-LD', async () => {
+		const { expected, ttl } = await sameGraphs(get, {});
+		assert.ok(expected.some(t => t.startsWith(`<${EX}p1> <${EX}measure> <`) && t.includes('/apis/rs/id/measure/')), expected.join('\n'));
+		assert.match(ttl, /\/apis\/rs\/id\/measure\//);
+	});
+
 	test('errores de "rows" y "rowIri" al publicar', async () => {
 		const bad = async (change, pattern) => {
 			const conf = sparqlApi(oxi.base);
@@ -227,6 +234,11 @@ describe('rowIri en los containers de ficheros', () => {
 		const r = await get({ format: 'jsonld' });
 		const row = r.data.trees.find(t => t.n === 3);
 		assert.deepEqual(row, { iri: `${server.base}/apis/rw/id/tree/1/PS`, species: EX + 'sp/PS', n: 3 });
+	});
+
+	test('Turtle y N-Triples de las filas con IRI de ficheros', { skip }, async () => {
+		const { expected } = await sameGraphs(get, {});
+		assert.ok(expected.includes(`<${EX}plot/1> <${EX}tree> <${server.base}/apis/rw/id/tree/1/PP>`), expected.join('\n'));
 	});
 
 	test('aviso si la IRI no depende de toda la clave primaria; error con un nombre que no existe', async () => {

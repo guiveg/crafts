@@ -39,7 +39,9 @@ paths:
             enum:
               - json
               - jsonld
-          description: '"jsonld" for the JSON-LD of the resources (as with "Accept: application/ld+json"), in the APIs with "jsonld"; "json" for the JSON whatever the Accept header'
+              - ttl
+              - nt
+          description: '"jsonld", "ttl" or "nt" for the JSON-LD, Turtle or N-Triples of the resources (as with "Accept: application/ld+json", "text/turtle" or "application/n-triples"), in the APIs with "jsonld"; "json" for the JSON whatever the Accept header'
       responses:
         "200":
           description: The data about a resource
@@ -52,8 +54,16 @@ paths:
               schema:
                 type: object
                 description: 'The resource as JSON-LD, with the context of its element ("@context": .../apis/{apiId}/context.jsonld?id=...)'
+            text/turtle:
+              schema:
+                type: string
+                description: The triples of the resource in Turtle (the same graph as its JSON-LD)
+            application/n-triples:
+              schema:
+                type: string
+                description: The triples of the resource in N-Triples (the same graph as its JSON-LD)
         "406":
-          description: JSON-LD was asked for, but the API has no "jsonld"
+          description: JSON-LD, Turtle or N-Triples was asked for, but the API has no "jsonld"
           content:
             application/json:
               schema:
@@ -507,7 +517,9 @@ paths:
             enum:
               - json
               - jsonld
-          description: '"jsonld" for the JSON-LD of the resources (as with "Accept: application/ld+json"), in the APIs with "jsonld"; "json" for the JSON whatever the Accept header'
+              - ttl
+              - nt
+          description: '"jsonld", "ttl" or "nt" for the JSON-LD, Turtle or N-Triples of the resources (as with "Accept: application/ld+json", "text/turtle" or "application/n-triples"), in the APIs with "jsonld"; "json" for the JSON whatever the Accept header'
       responses:
         "200":
           description: The data about the set of resources
@@ -529,8 +541,16 @@ paths:
                     type: array
                     items:
                       type: object
+            text/turtle:
+              schema:
+                type: string
+                description: The triples of the resources in Turtle (the same graph as their JSON-LD)
+            application/n-triples:
+              schema:
+                type: string
+                description: The triples of the resources in N-Triples (the same graph as their JSON-LD)
         "406":
-          description: JSON-LD was asked for, but the API has no "jsonld"
+          description: JSON-LD, Turtle or N-Triples was asked for, but the API has no "jsonld"
           content:
             application/json:
               schema:

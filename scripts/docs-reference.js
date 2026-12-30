@@ -25,7 +25,7 @@ const SECTIONS = [
 	{ title: 'Query template', anchor: 'query-template', schema: 'QueryTemplate', intro: 'A parametrized query (SPARQL, SQL or REST), or a template that calls templates of other APIs.' },
 	{ title: 'Query parameter', anchor: 'query-parameter', schema: 'QueryParameter' },
 	{ title: 'Transforms', anchor: 'transforms', schema: 'TransformsFull', intro: 'Operations applied in order to the values of a label.' },
-	{ title: 'Row IRI', anchor: 'row-iri', schema: 'RowIri', intro: 'The IRI of each row of a container (`rowIri`), instead of a blank node: a Mustache template (a string) or a hash (an object with these fields). See the [how-to guide](../how-to/jsonld.md#5-iris-for-the-rows-of-containers).' },
+	{ title: 'Row IRI', anchor: 'row-iri', schema: 'RowIri', intro: 'The IRI of each row of a container (`rowIri`), instead of a blank node: a Mustache template (a string) or a hash (an object with these fields). See the [how-to guide](../how-to/jsonld.md#6-iris-for-the-rows-of-containers).' },
 	{ title: 'Row field', anchor: 'row-field', schema: 'RowField', intro: 'A field of the rows of blank nodes of a property (`rows`).' },
 	{ title: 'JSON-LD term', anchor: 'json-ld-term', schema: 'JsonldTerm', intro: 'The term of a label in the JSON-LD of the resources (`jsonld.terms`): a string is its predicate (an IRI or a CURIE), null leaves the label out, and an object has these fields (see the [how-to guide](../how-to/jsonld.md)).' }
 ];

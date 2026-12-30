@@ -481,7 +481,7 @@ Operations applied in order to the values of a label.
 
 ## Row IRI
 
-The IRI of each row of a container (`rowIri`), instead of a blank node: a Mustache template (a string) or a hash (an object with these fields). See the [how-to guide](../how-to/jsonld.md#5-iris-for-the-rows-of-containers).
+The IRI of each row of a container (`rowIri`), instead of a blank node: a Mustache template (a string) or a hash (an object with these fields). See the [how-to guide](../how-to/jsonld.md#6-iris-for-the-rows-of-containers).
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

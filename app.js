@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// CRAFTS App: Configurable RESTful APIs For Triple Stores
+// CRAFTS App: Configurable REST APIs over Files, Triplestores and Services
 
 // librerías externas
 const fs = require('node:fs');

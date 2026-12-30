@@ -1,7 +1,7 @@
 {
   "name": "CRAFTS",
   "version": "3.2.0",
-  "description": "Configurable RESTful APIs For Triple Stores",
+  "description": "CRAFTS: Configurable REST APIs over Files, Triplestores and Services",
   "main": "app.js",
   "scripts": {
     "start": "node app.js",

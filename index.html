@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, shrink-to-fit=no">
     
-    <meta name="description" content="CRAFTS: Configurable REST APIs For Triple Stores">
+    <meta name="description" content="CRAFTS: Configurable REST APIs over Files, Triplestores and Services">
     <meta name="author" content="Guillermo Vega Gorgojo">
 
-    <title>CRAFTS: Configurable REST APIs For Triple Stores</title>
+    <title>CRAFTS: Configurable REST APIs over Files, Triplestores and Services</title>
     
     <!-- Bootstrap core CSS -->
     <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/css/bootstrap.min.css" 
@@ -26,12 +26,14 @@
   <body>
     <div class="container">
   	  <h1>Welcome to CRAFTS!</h1>
-  	  <p><em>CRAFTS (Configurable REST APIs For Triple Stores)</em> is a configurable generator of REST APIs to simplify access to triple stores.
-CRAFTS allows knowledge engineers to configure REST APIs over multiple triple stores. 
-Web developers can then use a CRAFTS API to read and write Linked Open Data. 
-CRAFTS automatically handles the translation of API calls into SPARQL queries, delivering results in JSON format. 
-Since version 3, a CRAFTS API can also integrate tabular data files (CSV, JSON or Parquet) alongside SPARQL endpoints.
-The API of CRAFTS is uniform, domain-independent, and described with the OpenAPI specification.</p>
+  	  <p><em>CRAFTS (Configurable REST APIs over Files, Triplestores and Services)</em> is a configurable generator of REST APIs over heterogeneous data sources.
+Knowledge engineers configure an API over SPARQL endpoints, tabular data files (CSV, JSON or Parquet, queried with
+DuckDB), third-party REST APIs, and other CRAFTS or SCRAPI APIs, which it can compose.
+Web developers can then use a CRAFTS API to read and write Linked Open Data and tabular data alike: CRAFTS translates
+API calls into SPARQL or SQL and delivers resources as JSON, and also as JSON-LD, Turtle or N-Triples.
+The API of CRAFTS is uniform, domain-independent, and described with the OpenAPI specification, as is each API it serves.</p>
+
+	  <p>Until version 3, CRAFTS stood for <em>Configurable REST APIs For Triple Stores</em>, the title of the publication below.</p>
 
 	  <p>Please cite CRAFTS as:</p>
 
@@ -46,13 +48,14 @@ The API of CRAFTS is uniform, domain-independent, and described with the OpenAPI
       
   	  <h2>Key features</h2>
       <ul>
-        <li>Generic approach for creating REST APIs over Linked Open Data</li>
-        <li>Expose RDF resources through a CRAFTS API</li>
-        <li>Read and write operations over RDF resources</li>
-        <li>Easy formulation of parametrized SPARQL queries</li>
-        <li>Access to multiple triple stores</li>
+        <li>Generic approach for creating REST APIs over Linked Open Data and tabular data</li>
+        <li>Expose RDF resources through a CRAFTS API, as JSON, JSON-LD, Turtle or N-Triples</li>
+        <li>Read and write operations over resources in triplestores and in files</li>
+        <li>Easy formulation of parametrized SPARQL and SQL queries</li>
+        <li>Access to multiple triplestores</li>
         <li>"Files" endpoints: upload CSV, JSON or Parquet files and query them with DuckDB</li>
-        <li>Integration of SPARQL and file data in the same resource model</li>
+        <li>Third-party REST APIs as sources, and composition of CRAFTS and SCRAPI APIs</li>
+        <li>Integration of SPARQL, file, REST and composed data in the same resource model</li>
       </ul>
     
       <h2>Documentation</h2>
