@@ -221,6 +221,22 @@ _:b0 <http://example.org/def/meanDbh> "21.5"^^<http://www.w3.org/2001/XMLSchema#
 `GET /resources` gives the triples of all the resources in one document. A value that is not a valid IRI (for
 instance, one with a space) gives no triple, as in JSON-LD processors. An API without `jsonld` answers `406`.
 
+To check that a store loads them, `scripts/check-rdf-load.js` takes the endpoint and the credentials of a published
+API with `sparqlUpdate`. It writes test triples, reads them as a resource and deletes them; then, one format at a
+time, it uploads the Turtle, N-Triples and JSON-LD (with the context inside) of the resource with the Graph Store
+protocol, compares the triples with the original ones and deletes them. JSON-LD only gives warnings: not every store
+reads it, and some read it badly (the JSON-LD reader of Virtuoso 7 does not know property-scoped contexts, `@reverse`
+or language maps), so the script also tries a flattened JSON-LD 1.0 document, without context. Load Turtle or
+N-Triples into a store; JSON-LD is for clients and conformant processors.
+
+It works in the graph of the endpoint (or the one of `--graph`), with resources of its own, so the user of the store
+only needs to write there. For Virtuoso, the Graph Store URL is the update URL with `/sparql-graph-crud-auth` (give
+another with `--gsp`), and it must be in the `urls` of the secret:
+
+```
+node scripts/check-rdf-load.js educawood educawood
+```
+
 ## 4. The context
 
 Each element has its context at `/apis/{apiId}/context.jsonld?id={element}`. It is public, like the documentation of

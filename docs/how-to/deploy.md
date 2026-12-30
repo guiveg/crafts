@@ -147,6 +147,9 @@ How to read them:
 - Since version 3.2, updates to SPARQL stores go by `POST` and name their graph. Check them against your store with
   `node scripts/check-sparql-update.js <apiId> <endpointId>` (see
   [Write resources in a SPARQL store](write-sparql.md#3-check-the-writes-against-your-store)).
+- Since version 3.2, resources also come in Turtle and N-Triples. Check that your store loads them, with the same
+  triples they came from, with `node scripts/check-rdf-load.js <apiId> <endpointId>` (see
+  [Serve resources as JSON-LD, Turtle or N-Triples](jsonld.md#3-ask-for-turtle-or-n-triples)).
 - Before deploying a new version, compare the resources it gives with those of the version in production, with
   the same data. Check out the old version in another folder (`git worktree add ~/crafts3-old v3`, with a link to
   `node_modules`), and, in the folder of the service:
