@@ -1,0 +1,49 @@
+# Web de la documentación (dic-26): construye docs/ con VitePress y la publica en GitHub Pages
+# (https://guiveg.github.io/crafts/). En el repositorio, Settings > Pages > Build and deployment > Source tiene que
+# ser "GitHub Actions". Cuando v3 pase a main, cambiar la rama de abajo y el enlace de edición de docs/.vitepress/config.mjs
+name: docs
+
+on:
+  push:
+    branches: [ v3 ]
+    paths: [ 'docs/**', '.github/workflows/docs.yml' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - uses: actions/configure-pages@v4
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/.vitepress/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

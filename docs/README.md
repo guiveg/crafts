@@ -65,7 +65,10 @@ Serve and run:
 
 ## About this documentation
 
-The pages are Markdown in `docs/` of the repository. The configuration reference is generated with
+The pages are Markdown in `docs/` of the repository, and are published as a website at
+[guiveg.github.io/crafts](https://guiveg.github.io/crafts/) with [VitePress](https://vitepress.dev): `npm install` and
+`npm run dev` in `docs/` serve it locally, and `.github/workflows/docs.yml` publishes it on every push to `v3` that
+changes `docs/`. The configuration reference is generated with
 `node scripts/docs-reference.js` from `openapi/schemas/api.yaml`, and the tutorials are run as tests
 (`test/docs.test.js`): a request in a tutorial whose answer changes makes the tests fail. The guides are tested
 the same way: their configurations are published (or checked against the schema, when their endpoints do not exist
