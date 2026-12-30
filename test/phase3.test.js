@@ -176,7 +176,7 @@ describe('composición de APIs del mismo servidor', () => {
 		assert.equal(spec.status, 200, JSON.stringify(spec.data));
 		assert.ok(spec.data.paths['/query/todas'].get);
 		assert.match(spec.data.components.schemas.Copia.description, /Plot \(endpoint b\)/);
-		assert.deepEqual(Object.keys(spec.data.components.schemas.Mezcla.properties), ['iri', 'superficie', 'superficieAnterior', 'prov']);
+		assert.deepEqual(Object.keys(spec.data.components.schemas.Mezcla.properties), ['iri', 'superficie', 'superficieAnterior', 'prov', '_provenance']);
 	});
 
 	test('cada API tiene su documentación interactiva en /apis/{apiId}/docs/', async () => {

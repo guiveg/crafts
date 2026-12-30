@@ -18,6 +18,7 @@ const writeAuth = require('../writeAuth');
 const sparqlResources = require('../sparqlResources');
 const jsonld = require('../jsonld');
 const rdf = require('../rdf');
+const provenance = require('../provenance');
 
 const router = express.Router();
 
@@ -107,7 +108,8 @@ async function sparqlWrite(req, res, operation) {
 // Las lecturas condicionales (If-None-Match y 304) las resuelve Express con estas mismas ETag
 const ETAG_SUFFIX = { json: '', jsonld: '-ld', ttl: '-ttl', nt: '-nt' };
 const resourceHash = obj => crypto.createHash('sha256').update(fileWriter.canonicalJson(obj)).digest('base64url').slice(0, 22);
-const etagOf = (obj, format = 'json') => `"${resourceHash(obj)}${ETAG_SUFFIX[format] ?? ''}"`;
+// (con ?provenance=true, "…-prov": la ETag del recurso, el mismo hash, y otra representación)
+const etagOf = (obj, format = 'json', prov = false) => `"${resourceHash(obj)}${ETAG_SUFFIX[format] ?? ''}${prov ? '-prov' : ''}"`;
 const existsResource = obj => obj != null && Object.keys(obj).some(k => k !== 'iri');
 // If-Match: "*" o los hashes de las ETag fuertes de la lista (las débiles, W/"…", nunca casan)
 function parseIfMatch(header) {
@@ -119,7 +121,7 @@ function parseIfMatch(header) {
 		if (m == null)
 			throw new HttpError(400, 'Invalid request: "If-Match" must be "*" or a list of entity tags ("…")');
 		if (m[1] == null)
-			hashes.add(m[2].replace(/-(ld|ttl|nt)$/, ''));
+			hashes.add(m[2].replace(/-prov$/, '').replace(/-(ld|ttl|nt)$/, ''));
 	}
 	return hashes;
 }
@@ -168,6 +170,12 @@ const negotiate = (req, res, next) => {
 		return res.status(406).json({ status: 406, message: res.errorMessage });
 	}
 	res.locals.format = format;
+	// dic-26: la procedencia (?provenance=true), sólo en JSON
+	res.locals.provenance = provenance.wanted(req);
+	if (res.locals.provenance && format !== 'json') {
+		res.errorMessage = 'Invalid request: "provenance" is only for JSON (not with JSON-LD, Turtle or N-Triples)';
+		return res.status(400).json({ status: 400, message: res.errorMessage });
+	}
 	next();
 };
 const sendJsonld = (res, doc) => {
@@ -200,9 +208,11 @@ router.get('/apis/:apiId/resource', access.requireReadToken, access.loadApi, acc
 	access.requireValidIri, negotiate, route('Extraction error', async (req, res) => {
 		const datos = await dataManager.getData({ api: res.locals.api, id: req.query.id, iris: [req.query.iri] }, qinfo(req));
 		if (datos.data != null && datos.data.length === 1) {
-			res.set('ETag', etagOf(datos.data[0], res.locals.format));
+			res.set('ETag', etagOf(datos.data[0], res.locals.format, res.locals.provenance));
 			if (res.locals.format !== 'json')
 				return sendRdf(res, req.query.id, datos.data, true);
+			if (res.locals.provenance)
+				return res.json((await provenance.annotate(res.locals.api, req.query.id, datos.data))[0]);
 			return res.json(datos.data[0]);
 		}
 		throw new HttpError(400, 'Invalid request: include the "id" of an existing model element and the "iri" of the resource to retrieve');
@@ -230,6 +240,8 @@ router.get('/apis/:apiId/resources', access.requireReadToken, access.loadApi, ac
 		if (datos.data != null) {
 			if (res.locals.format !== 'json')
 				return sendRdf(res, req.query.id, datos.data, false);
+			if (res.locals.provenance)
+				return res.json(await provenance.annotate(res.locals.api, req.query.id, datos.data));
 			return res.json(datos.data);
 		}
 		throw new HttpError(400, 'Invalid request: include the "id" of an existing model element, a list of "iris" of the resource to retrieve, and optionally a namespace "ns" with prefix "nspref"');

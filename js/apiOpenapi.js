@@ -117,6 +117,9 @@ function elementSchema(mel) {
 		else
 			Object.assign(properties, outputs);
 	}
+	// dic-26: la procedencia (con ?provenance=true), al final
+	properties._provenance = { type: 'object', description: 'With ?provenance=true: label -> its sources (endpoint, type, file and updatedAt, property or path, other API...)',
+		additionalProperties: { type: 'array', items: { type: 'object' } } };
 	const schema = { type: 'object', properties, required: ['iri'], additionalProperties: true };
 	if (mel.source != null)
 		schema.description = `Resources of ${mel.source.element} (endpoint ${mel.source.endpoint}), with the labels of that element`;
@@ -166,7 +169,10 @@ function buildSpec(api) {
 	const hasJsonld = conf.jsonld != null;
 	const formatParameter = { name: 'format', in: 'query', schema: { type: 'string', enum: ['json', 'jsonld', 'ttl', 'nt'] },
 		description: '"jsonld", "ttl" or "nt" for JSON-LD, Turtle or N-Triples (as with "Accept: application/ld+json", "text/turtle" or "application/n-triples"); "json" for JSON whatever the Accept header' };
-	const readParameters = hasJsonld ? [formatParameter] : [];
+	// dic-26: la procedencia de cada etiqueta (sólo en JSON)
+	const provenanceParameter = { name: 'provenance', in: 'query', schema: { type: 'boolean' },
+		description: 'With true, the resource (and each embedded one) has "_provenance": the sources of each of its labels. Only in JSON' };
+	const readParameters = hasJsonld ? [formatParameter, provenanceParameter] : [provenanceParameter];
 	const ldContent = (mel, description) => hasJsonld ? {
 		'application/ld+json': { schema: { type: 'object', description: `${description} as JSON-LD, with the context ${require('./jsonld').contextUrl(conf.apiId, mel.id)}` } },
 		'text/turtle': { schema: { type: 'string', description: `${description} in Turtle (the same triples as the JSON-LD)` } },

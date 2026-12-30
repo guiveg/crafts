@@ -42,12 +42,18 @@ paths:
               - ttl
               - nt
           description: '"jsonld", "ttl" or "nt" for the JSON-LD, Turtle or N-Triples of the resources (as with "Accept: application/ld+json", "text/turtle" or "application/n-triples"), in the APIs with "jsonld"; "json" for the JSON whatever the Accept header'
+        - name: provenance
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: 'With true, each resource (and each embedded one) has "_provenance": the sources of each of its labels (endpoint, file and its date, SPARQL property, other API...). Only in JSON'
       responses:
         "200":
           description: The data about a resource
           headers:
             ETag:
-              description: Strong ETag of the resource (a hash of its JSON; with "-ld", "-ttl" or "-nt" in the other formats), for If-None-Match and for the If-Match of its writes
+              description: Strong ETag of the resource (a hash of its JSON; with "-ld", "-ttl" or "-nt" in the other formats, and "-prov" with provenance), for If-None-Match and for the If-Match of its writes
               schema:
                 type: string
           content:
@@ -543,6 +549,12 @@ paths:
               - ttl
               - nt
           description: '"jsonld", "ttl" or "nt" for the JSON-LD, Turtle or N-Triples of the resources (as with "Accept: application/ld+json", "text/turtle" or "application/n-triples"), in the APIs with "jsonld"; "json" for the JSON whatever the Accept header'
+        - name: provenance
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: 'With true, each resource (and each embedded one) has "_provenance": the sources of each of its labels (endpoint, file and its date, SPARQL property, other API...). Only in JSON'
       responses:
         "200":
           description: The data about the set of resources

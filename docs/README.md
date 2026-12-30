@@ -23,6 +23,8 @@ by doing, how-to guides for a given task, reference to look things up, and expla
   and roles.
 - [Serve resources as JSON-LD, Turtle or N-Triples](how-to/jsonld.md): the context of each element, deduced and
   configured terms, and how values become triples.
+- [Show where the data of a resource comes from](how-to/provenance.md): `_provenance`, the sources of each label
+  of a resource (endpoint, file and its date, SPARQL property, other API).
 - [Deploy CRAFTS](how-to/deploy.md): server configuration, reverse proxy and tokens for apps in browsers, service,
   backups and upgrades.
 
