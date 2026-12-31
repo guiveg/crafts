@@ -10,6 +10,9 @@ data/config.js
 data/users.json
 # key of the pseudonyms of end users (fase 5, paso 2): never commit or change it
 data/pseudonym.key
+# figures of /health/details (dic-26), and the unreadable copies moved aside on start
+data/metrics.json
+data/metrics.json.bad-*
 
 # DuckDB databases and uploaded files of "files" endpoints
 duckdb/

@@ -118,8 +118,9 @@ underneath.
 - **Logs**: each request writes one JSON line with what was asked, how it ended, its time, and the calls it made to
   each kind of source with their time and the cache hits. Calls slower than 5 s are logged as `slow` warnings with
   their query or URL.
-- **Health**: since the service started, each API and endpoint counts its calls, errors and latencies, which
-  `GET /health/details` and `GET /apis/{apiId}/health` show ([Deploy CRAFTS](../how-to/deploy.md#5-monitor-it)).
+- **Health**: each API and endpoint counts its calls, errors and latencies, and each API its requests and cache use by
+  day, which `GET /health/details` and `GET /apis/{apiId}/health` show; the figures are saved in `data/metrics.json`
+  and survive restarts ([Deploy CRAFTS](../how-to/deploy.md#5-monitor-it)).
 - **Analytics**: optionally, an event per request to Google Analytics, with an identifier of the client that changes
   every day.
 - **Provenance**: nothing. `?provenance=true` is deduced from the model when it is asked for, and does not change what

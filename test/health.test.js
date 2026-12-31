@@ -121,4 +121,95 @@ describe('/health', () => {
 		assert.equal(h.probe.f.ok, true);
 		assert.equal(h.probe.s.ok, false);
 	});
+
+	// dic-26: cifras guardadas en data/metrics.json
+	test('el histórico por día y ?days', async () => {
+		const today = new Date().toISOString().slice(0, 10);
+		const h = (await request(server, 'GET', '/apis/h/health', { auth: ALICE })).data;
+		assert.equal(h.persistent, true);
+		assert.equal(h.restarts, 0);
+		assert.ok(!Number.isNaN(Date.parse(h.since)));
+		assert.equal(h.days[0].date, today, JSON.stringify(h.days));
+		assert.ok(h.days[0].requests >= 3 && h.days[0].calls >= 1, JSON.stringify(h.days[0]));
+		assert.ok(h.days[0].errors + h.days[0].callErrors >= 1, JSON.stringify(h.days[0]));
+		assert.ok(h.days[0].cacheHits >= 1 && h.days[0].cacheMisses >= 1, JSON.stringify(h.days[0]));
+		const none = (await request(server, 'GET', '/apis/h/health?days=0', { auth: ALICE })).data;
+		assert.equal('days' in none, false);
+		const details = (await request(server, 'GET', '/health/details?days=1', { auth: ROOT })).data;
+		assert.equal(details.apis.h.days.length, 1);
+		assert.equal(details.since, h.since);
+		assert.equal((await request(server, 'GET', '/apis/h/health?days=-1', { auth: ALICE })).status, 400);
+	});
+
+	test('las cifras siguen tras reiniciar; un fallo anterior se ve pero no deja "degraded"', async () => {
+		const before = (await request(server, 'GET', '/apis/h/health', { auth: ALICE })).data;
+		await server.restart();
+		const file = path.join(server.dir, 'data', 'metrics.json');
+		assert.ok(fs.existsSync(file));
+		const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+		assert.equal(saved.format, 1);
+		assert.ok(saved.apis.h && saved.days[new Date().toISOString().slice(0, 10)].h);
+		const after = (await request(server, 'GET', '/apis/h/health', { auth: ALICE })).data;
+		assert.equal(after.since, before.since);
+		assert.equal(after.restarts, 1);
+		assert.equal(after.requests.resource.count, before.requests.resource.count);
+		assert.equal(after.endpoints.s.errors, before.endpoints.s.errors);
+		assert.deepEqual(after.endpoints.s.lastError, before.endpoints.s.lastError);
+		assert.equal(after.endpoints.s.failing, undefined);
+		assert.equal(after.status, 'ok');
+		assert.equal((await (await fetch(`${server.base}/health`)).json()).status, 'ok');
+		// la petición que leyó before (a /apis/h/health) se apuntó después de responder
+		assert.deepEqual(after.days[0], { ...before.days[0], requests: before.days[0].requests + 1 });
+		// vuelve a fallar en este proceso: "degraded" otra vez
+		const r = await request(server, 'GET', '/apis/h/resource?' + qs({ id: 'Thing', iri: 'http://ex.org/t2' }), { token });
+		assert.notEqual(r.status, 200);
+		assert.equal((await (await fetch(`${server.base}/health`)).json()).status, 'degraded');
+		down = false;
+	});
+
+	test('POST /health/reset (root) las pone a cero', async () => {
+		assert.equal((await request(server, 'POST', '/health/reset', { auth: ALICE })).status, 403);
+		const r = await request(server, 'POST', '/health/reset', { auth: ROOT });
+		assert.equal(r.status, 200, JSON.stringify(r.data));
+		const h = (await request(server, 'GET', '/apis/h/health', { auth: ALICE })).data;
+		assert.equal(h.since, r.data.since);
+		assert.equal(h.restarts, 0);
+		assert.equal(h.endpoints.s.count, 0);
+		assert.equal(h.status, 'ok');
+		// /apis/h/health se apunta al terminar: al leerla, el histórico aún está vacío
+		assert.deepEqual(h.days, []);
+		const saved = JSON.parse(fs.readFileSync(path.join(server.dir, 'data', 'metrics.json'), 'utf8'));
+		assert.equal(saved.since, r.data.since);
+	});
+
+	test('un fichero ilegible se aparta y se empieza de cero', async () => {
+		const file = path.join(server.dir, 'data', 'metrics.json');
+		await server.stop();
+		fs.writeFileSync(file, '{ no es JSON');
+		await server.start();
+		const bad = fs.readdirSync(path.join(server.dir, 'data')).filter(f => f.startsWith('metrics.json.bad-'));
+		assert.equal(bad.length, 1);
+		const h = (await request(server, 'GET', '/apis/h/health', { auth: ALICE })).data;
+		assert.equal(h.restarts, 0);
+		const log = fs.readdirSync(path.join(server.dir, 'logs')).filter(f => f.startsWith('info-'))
+			.map(f => fs.readFileSync(path.join(server.dir, 'logs', f), 'utf8')).join('');
+		assert.match(log, /Could not read the saved metrics/);
+	});
+});
+
+describe('/health sin fichero de métricas', () => {
+	let server;
+	before(async () => {
+		server = await startCrafts({ users: structuredClone(USERS), config: { metrics: { file: null } } });
+	});
+	after(async () => await server?.cleanup());
+
+	test('no guarda nada y lo dice', async () => {
+		const details = (await request(server, 'GET', '/health/details', { auth: ROOT })).data;
+		assert.equal(details.persistent, false);
+		assert.equal(details.since, details.startedAt);
+		await server.restart();
+		assert.equal(fs.existsSync(path.join(server.dir, 'data', 'metrics.json')), false);
+		assert.equal((await request(server, 'GET', '/health/details', { auth: ROOT })).data.restarts, 0);
+	});
 });
