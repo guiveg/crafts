@@ -4,7 +4,7 @@
 // - "file <nombre> put <ruta>": el bloque siguiente es el fichero, que se sube (y es igual al de al lado)
 // - "get <ruta>": la petición; el siguiente bloque JSON es la respuesta esperada, que se compara entera (con la URL del
 //   servidor de pruebas cambiada por http://localhost:8000, la de las guías); si el bloque siguiente es turtle o
-//   ntriples, se compara el texto
+//   ntriples (o csv, dic-26), se compara el texto
 // - "status <código> get <ruta>": la petición debe dar ese código
 // dic-26 (guías): también en las guías (docs/how-to), y además
 // - "write <código> <método> <ruta>": la petición, con el token de escritura de la API y el bloque JSON siguiente como
@@ -145,9 +145,11 @@ for (const [ folder, name ] of [ ...pages(TUTORIALS), ...pages(GUIDES) ]) {
 				else if (kind === 'get') {
 					const r = await request(server, 'GET', rest[0], { token });
 					assert.equal(r.status, 200, JSON.stringify(r.data));
-					// dic-26: una respuesta en Turtle o N-Triples (bloque turtle o ntriples), que se compara como texto
-					if (['turtle', 'ntriples'].includes(step.next[0]?.lang)) {
-						assert.equal(String(r.data).replaceAll(server.base, 'http://localhost:8000'), step.next[0].text);
+					// dic-26: una respuesta en Turtle, N-Triples o CSV (bloque turtle, ntriples o csv), que se compara como texto
+					// (el primer bloque que no es la orden: sh)
+					const shown = step.next.find(b => b.lang !== 'sh');
+					if (['turtle', 'ntriples', 'csv'].includes(shown?.lang)) {
+						assert.equal(String(r.data).replaceAll(server.base, 'http://localhost:8000'), shown.text);
 						return;
 					}
 					const expected = step.next.find(b => b.lang === 'json');

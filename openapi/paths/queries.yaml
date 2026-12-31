@@ -27,6 +27,17 @@ paths:
           schema:
             type: string
           description: The id of a query template element defined in the API
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+          description: >-
+            Format of the results: json (by default), csv, ndjson or parquet (also with Accept: text/csv, application/x-ndjson or
+            application/vnd.apache.parquet). For a template over a files endpoint, csv, ndjson and parquet are written
+            by DuckDB and sent as a stream, with the columns of its SQL and no maximum of rows; for the other templates,
+            csv and ndjson are made from the results (parquet is only for files). If the template has a parameter
+            "format", this parameter is its own and the format is chosen with Accept
       responses:
         "200":
           description: The answer to the submitted parametrized query
@@ -67,6 +78,19 @@ paths:
                 description: |
                   The query results, as defined in https://www.w3.org/TR/rdf-sparql-json-res/
                   The executed query is included in the returned object
+            text/csv:
+              schema:
+                type: string
+                description: One row per result, with a header (format=csv)
+            application/x-ndjson:
+              schema:
+                type: string
+                description: One JSON object per line and result (format=ndjson)
+            application/vnd.apache.parquet:
+              schema:
+                type: string
+                format: binary
+                description: The results as a Parquet file (format=parquet, templates over files endpoints)
         "400":
           description: Invalid request
           content:

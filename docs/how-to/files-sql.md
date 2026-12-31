@@ -263,6 +263,28 @@ A list goes in the query string as one parameter per value (`provinces=47&provin
 
 <!-- docs-test: status 400 get /apis/forest/query?id=plotsInProvinces&provinces=Valladolid -->
 
+The same query gives its rows as CSV with `format=csv`, as NDJSON (one JSON object per line) with `format=ndjson`,
+or as a Parquet file with `format=parquet`:
+
+<!-- docs-test: get /apis/forest/query?id=plotsInProvinces&provinces=47&minTrees=1&format=csv -->
+```sh
+curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8000/apis/forest/query?id=plotsInProvinces&provinces=47&minTrees=1&format=csv'
+```
+
+```csv
+plot,surveyed,trees
+http://example.org/plot/1,2019-06-12,3
+http://example.org/plot/2,2019-07-03,1
+```
+
+DuckDB writes these files itself, with the columns of the `SELECT` as it outputs them, and CRAFTS sends them as
+they are written, without turning the rows into JSON. So they have no maximum of rows (the JSON answer has the
+`maxQueryRows` of the owner of the API), only the time limit of the query; they are not cached. The `Accept` header
+does the same (`text/csv`, `application/x-ndjson`, `application/vnd.apache.parquet`), and is the only way when a
+template has a parameter called `format`. Templates over SPARQL and REST endpoints, and those with `calls`, also have
+`csv` and `ndjson`, made from their results (the CSV with the values only, as in the SPARQL CSV format, and lines
+ending in CRLF), but not `parquet`.
+
 ## 6. What runs where
 
 - When the API is published, each template is parsed by DuckDB, and must be a single `SELECT`; the tables and columns

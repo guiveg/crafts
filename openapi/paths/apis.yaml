@@ -225,6 +225,113 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/versions:
+    get:
+      summary: Versions of the configuration of an API (its owner and root)
+      description: >-
+        The configurations published with PUT (or by going back to a version), newest first, without the configuration
+        itself: number, date, user who published it, its versionCode and, for the one published now, current. The
+        most recent ones are kept (20 by default).
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: apiVersions
+      parameters:
+        - $ref: "#/components/parameters/ApiIdPath"
+      responses:
+        "200":
+          description: The versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ApiVersionInfo"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/versions/{version}:
+    get:
+      summary: A version of the configuration of an API (its owner and root)
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: apiVersion
+      parameters:
+        - $ref: "#/components/parameters/ApiIdPath"
+        - $ref: "#/components/parameters/ApiVersionPath"
+      responses:
+        "200":
+          description: The version, with its configuration in "config"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiVersionInfo"
+                  - type: object
+                    required:
+                      - config
+                    properties:
+                      config:
+                        type: object
+                        additionalProperties: true
+        "404":
+          description: No such version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/versions/{version}/restore:
+    post:
+      summary: Publish a previous version of the configuration again (its owner and root)
+      description: >-
+        Publishes the configuration of that version as PUT /apis/{apiId} would, with the same checks (the endpoints
+        and other APIs it uses must still be there), and records it as the newest version. Validate it first with
+        POST /apis/{apiId}/validate and the "config" of GET /apis/{apiId}/versions/{version} to see what it changes.
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: restoreApiVersion
+      parameters:
+        - $ref: "#/components/parameters/ApiIdPath"
+        - $ref: "#/components/parameters/ApiVersionPath"
+      responses:
+        "200":
+          description: API updated with that version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          description: The version is no longer valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "404":
+          description: No such version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
   /apis/{apiId}/docs/:
     get:
       summary: Interactive documentation of an API (Swagger UI)
@@ -455,7 +562,46 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
 components:
+  parameters:
+    ApiIdPath:
+      name: apiId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,64}$
+    ApiVersionPath:
+      name: version
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
   schemas:
+    ApiVersionInfo:
+      type: object
+      required:
+        - version
+        - savedAt
+        - savedBy
+        - versionCode
+      properties:
+        version:
+          type: integer
+        savedAt:
+          type: string
+          nullable: true
+          description: When it was published (for the configuration before the first version, the date of its file)
+        savedBy:
+          type: string
+          nullable: true
+          description: User who published it (null for the configuration before the first version)
+        versionCode:
+          type: integer
+          nullable: true
+        current:
+          type: boolean
+          description: It is the configuration published now
     ApiChanges:
       type: object
       additionalProperties: false

@@ -58,6 +58,7 @@ export default defineConfig({
         { text: 'JSON-LD, Turtle, N-Triples', link: '/how-to/jsonld' },
         { text: 'Provenance', link: '/how-to/provenance' },
         { text: 'Validate before publishing', link: '/how-to/validate' },
+        { text: 'Previous versions', link: '/how-to/versions' },
         { text: 'Deploy', link: '/how-to/deploy' },
         { text: 'Migrate from version 2', link: '/how-to/migrate-v2' }
       ] },

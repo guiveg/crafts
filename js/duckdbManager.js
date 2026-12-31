@@ -1070,20 +1070,7 @@ async function selectRows(connection, sql, params, { queryTimeoutMs, maxQueryRow
 		}
 		if (prepared.statementType !== StatementType.SELECT)
 			throw new FileQueryError(400, "INVALID_QUERY", "Only SELECT queries are allowed");
-		// dic-26 (fase 2): parámetros enlazados, por posición (lista) o por nombre ($nombre);
-		// los que no vienen en la petición van como NULL
-		if (params != null) {
-			if (Array.isArray(params))
-				prepared.bind(params.map(toDuckValue));
-			else {
-				const bound = {};
-				for (let i = 1; i <= prepared.parameterCount; i++) {
-					const name = prepared.parameterName(i);
-					bound[name] = toDuckValue(params[name]);
-				}
-				prepared.bind(bound);
-			}
-		}
+		bindParams(prepared, params);
 		let reader;
 		try {
 			reader = await prepared.runAndReadUntil(maxQueryRows + 1);
@@ -1097,6 +1084,86 @@ async function selectRows(connection, sql, params, { queryTimeoutMs, maxQueryRow
 	} finally {
 		clearTimeout(timer);
 		prepared?.destroySync?.();
+	}
+}
+
+// dic-26 (fase 2): parámetros enlazados, por posición (lista) o por nombre ($nombre);
+// los que no vienen en la petición van como NULL
+function bindParams(prepared, params) {
+	if (params == null)
+		return;
+	if (Array.isArray(params))
+		prepared.bind(params.map(toDuckValue));
+	else {
+		const bound = {};
+		for (let i = 1; i <= prepared.parameterCount; i++) {
+			const name = prepared.parameterName(i);
+			bound[name] = toDuckValue(params[name]);
+		}
+		prepared.bind(bound);
+	}
+}
+
+// dic-26: resultado de una plantilla sobre ficheros como fichero (format=csv, ndjson o parquet en /query): DuckDB lo
+// escribe en la carpeta de intercambio (COPY de la consulta, con los parámetros enlazados) y la ruta lo envía en flujo,
+// sin pasar las filas por JavaScript. Las columnas son las de la consulta, tal como las escribe DuckDB. Con el tiempo
+// máximo de la consulta (queryTimeoutMs) pero sin máximo de filas: el resultado no ocupa memoria. Devuelve
+// { path, size, rows, mediaType, extension, cleanup }
+const QUERY_FORMATS = {
+	csv: { options: "FORMAT CSV, HEADER", mediaType: "text/csv", extension: "csv" },
+	ndjson: { options: "FORMAT JSON", mediaType: "application/x-ndjson", extension: "ndjson" },
+	parquet: { options: "FORMAT PARQUET, COMPRESSION ZSTD", mediaType: "application/vnd.apache.parquet", extension: "parquet" }
+};
+async function exportQuery(qtemp, aux, qinfo, formatName) {
+	const format = QUERY_FORMATS[formatName];
+	if (format == null)
+		throw new TypeError(`Unsupported query format: "${formatName}"`);
+	const { sql, params } = queryTemplate.toSql(qtemp, aux);
+	const run = () => withEndpoint(qinfo.apiId, qtemp.endpoint, context => copyQuery(context, sql, params, format));
+	const start = performance.now();
+	const out = await telemetry.measure(qinfo, 'files', { endpoint: qtemp.endpoint, query: sql }, run);
+	telemetry.log(qinfo).debug({ event: 'files', endpoint: qtemp.endpoint, query: sql, format: formatName, rows: out.rows, bytes: out.size,
+		ms: Math.round(performance.now() - start) });
+	return out;
+}
+async function copyQuery(context, sql, params, format) {
+	const connection = await context.instance.connect();
+	let directory;
+	let timer;
+	let prepared;
+	try {
+		timer = setTimeout(() => connection.interrupt(), context.limits.queryTimeoutMs);
+		// la plantilla tiene que ser una sentencia SELECT por sí sola (como en selectRows)
+		try {
+			prepared = await connection.prepare(sql);
+		} catch (error) {
+			throw translateQueryError(error);
+		}
+		if (prepared.statementType !== StatementType.SELECT)
+			throw new FileQueryError(400, "INVALID_QUERY", "Only SELECT queries are allowed");
+		prepared.destroySync?.();
+		directory = await fs.mkdtemp(path.join(context.sandbox, "query-"));
+		const filePath = path.join(directory, `result.${format.extension}`);
+		// los saltos de línea dejan fuera de la consulta un comentario final (-- …)
+		prepared = await connection.prepare(`COPY (\n${sql.replace(/;\s*$/, "")}\n) TO ${quoteStringLiteral(filePath)} (${format.options})`);
+		bindParams(prepared, params);
+		let result;
+		try {
+			result = await prepared.run();
+		} catch (error) {
+			throw translateQueryError(error);
+		}
+		const stat = await fs.stat(filePath);
+		return { path: filePath, size: stat.size, rows: Number(result.rowsChanged ?? 0), mediaType: format.mediaType,
+			extension: format.extension, cleanup: createCleanup(directory) };
+	} catch (error) {
+		if (directory != null)
+			await ignoreError(() => fs.rm(directory, { recursive: true, force: true }));
+		throw error;
+	} finally {
+		clearTimeout(timer);
+		prepared?.destroySync?.();
+		connection.closeSync();
 	}
 }
 
@@ -1839,6 +1906,8 @@ function poolStatus() {
 
 module.exports = {
 	fileColumnTypes,
+	exportQuery,
+	QUERY_FORMATS,
 	initializeEndpoint,
 	reconfigureEndpoint,
 	removeEndpoint,
