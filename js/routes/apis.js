@@ -10,6 +10,7 @@ const apiRegistry = require('../apiRegistry');
 const composition = require('../composition');
 const dataManager = require('../dataManager');
 const modelValidator = require('../modelValidator');
+const sparqlClient = require('../sparqlClient');
 const lastModified = require('../lastModified');
 const { HttpError, route } = require('../http/errors');
 const { requireReadToken, requireApiAdmin, loadApi } = require('../http/access');
@@ -39,8 +40,9 @@ router.get('/apis/:apiId', requireReadToken, loadApi, route('API error', async (
 	res.json(res.locals.api.config);
 }));
 
-// CREACIÓN O ACTUALIZACIÓN
-router.put('/apis/:apiId', route('API error', async (req, res) => {
+// COMPROBACIONES DE UNA CONFIGURACIÓN (las mismas para publicarla con PUT y para validarla en seco)
+// dic-26: devuelve la configuración preparada, su dueño y los avisos; lanza un HttpError como el PUT
+async function checkConfig(req, { dryRun = false } = {}) {
 	const apiId = req.params.apiId;
 	// si la API no existe, su dueño será quien la publica
 	const owner = userStore.ownerOf(apiId) ?? req.login;
@@ -61,7 +63,7 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 	// dic-26 (fase 2): migración al esquema actual, validación del esquema y secretos
 	let apiconf;
 	try {
-		({ config: apiconf } = await apiRegistry.prepareConfig(req.body, owner));
+		({ config: apiconf } = await apiRegistry.prepareConfig(req.body, owner, { dryRun }));
 	} catch (err) {
 		throw new HttpError(400, `Invalid API configuration: ${err.message}`);
 	}
@@ -74,6 +76,12 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 	} catch (err) {
 		throw new HttpError(400, `Invalid API configuration: ${err.message}`);
 	}
+	return { apiId, owner, apiconf, warnings };
+}
+
+// CREACIÓN O ACTUALIZACIÓN
+router.put('/apis/:apiId', route('API error', async (req, res) => {
+	const { apiId, owner, apiconf, warnings } = await checkConfig(req);
 
 	const api = apiRegistry.create(apiconf, false, owner);
 	await apiRegistry.save(apiconf, owner);
@@ -98,6 +106,100 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 	res.location(body.location);
 	res.loc = body.location;
 	res.status(body.status).json(body);
+}));
+
+// VALIDACIÓN EN SECO
+// dic-26: las mismas comprobaciones que el PUT (esquema, secretos, prueba de los endpoints, modelo, composición), sin
+// guardar ni desplegar nada; responde como lo haría el PUT (400 o 403 con el mismo mensaje) o, si la publicaría, con
+// lo que cambiaría respecto de la publicada: elementos, plantillas y endpoints añadidos, quitados y cambiados, los
+// endpoints de ficheros que se borrarían y las APIs que la usan
+const byId = list => new Map((list ?? []).map(x => [x.id, x]));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function diffById(previous, next) {
+	const before = byId(previous);
+	const after = byId(next);
+	return {
+		added: [...after.keys()].filter(id => !before.has(id)),
+		removed: [...before.keys()].filter(id => !after.has(id)),
+		changed: [...after.keys()].filter(id => before.has(id) && !same(before.get(id), after.get(id)))
+	};
+}
+// referencias de una configuración a elementos o plantillas de otra API (por sus endpoints "crafts" a ella)
+function referencesTo(conf, apiId) {
+	const eps = new Set((conf.endpoints ?? []).filter(ep => ep.type === 'crafts' && ep.api === apiId).map(ep => ep.id));
+	const refs = { elements: new Set(), queries: new Set() };
+	const walk = node => {
+		if (Array.isArray(node))
+			return node.forEach(walk);
+		if (node == null || typeof node !== 'object')
+			return;
+		if (eps.has(node.endpoint)) {
+			if (typeof node.element === 'string')
+				refs.elements.add(node.element);
+			if (typeof node.query === 'string')
+				refs.queries.add(node.query);
+		}
+		Object.values(node).forEach(walk);
+	};
+	walk(conf.model);
+	walk(conf.queryTemplates);
+	return refs;
+}
+function changesFrom(current, next) {
+	const prev = current.config;
+	const changes = {
+		endpoints: diffById(prev.endpoints, next.endpoints),
+		model: diffById(prev.model, next.model),
+		queryTemplates: diffById(prev.queryTemplates, next.queryTemplates)
+	};
+	const other = [...new Set([...Object.keys(prev), ...Object.keys(next)])]
+		.filter(k => !['endpoints', 'model', 'queryTemplates'].includes(k) && !same(prev[k], next[k]));
+	if (other.length > 0)
+		changes.other = other;
+	return changes;
+}
+
+router.post('/apis/:apiId/validate', route('API validation error', async (req, res) => {
+	const apiId = req.params.apiId;
+	try {
+		const { apiconf, warnings } = await checkConfig(req, { dryRun: true });
+		const current = apiRegistry.get(apiId);
+		const body = {
+			status: 200,
+			message: current == null ? `The configuration is valid: PUT would create API "${apiId}"`
+				: `The configuration is valid: PUT would update API "${apiId}"`,
+			created: current == null
+		};
+		const notes = [...warnings];
+		if (current != null) {
+			body.changes = changesFrom(current, apiconf);
+			// endpoints de ficheros que el PUT quitaría (o que cambian de dataset): se borran sus ficheros y filas
+			const removed = apiRegistry.getFilesEndpointChanges(current, { config: apiconf }).removed.map(ep => ep.id);
+			for (const id of removed)
+				notes.push(`files endpoint "${id}" would be removed or change its dataset: its files and written rows would be deleted`);
+			// APIs que la usan: lo que quitaría y ellas piden
+			const usedBy = composition.dependentsOf(apiId);
+			if (usedBy.length > 0)
+				body.usedBy = usedBy;
+			const gone = { elements: new Set(body.changes.model.removed), queries: new Set(body.changes.queryTemplates.removed) };
+			for (const id of usedBy) {
+				const refs = referencesTo(apiRegistry.get(id).config, apiId);
+				for (const el of refs.elements)
+					if (gone.elements.has(el))
+						notes.push(`the API "${id}" uses the element "${el}", which this configuration removes`);
+				for (const q of refs.queries)
+					if (gone.queries.has(q))
+						notes.push(`the API "${id}" uses the query "${q}", which this configuration removes`);
+			}
+		}
+		if (notes.length > 0)
+			body.warnings = notes;
+		res.json(body);
+	} finally {
+		// la API de prueba no se despliega: fuera su caché y sus limitadores (el PUT lo hace al desplegar)
+		dataManager.cleanAPICache(`${apiId}_testing`);
+		sparqlClient.removeLimiters(`${apiId}_testing`);
+	}
 }));
 
 // NUEVOS TOKENS DE ACCESO

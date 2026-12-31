@@ -106,7 +106,9 @@ curl -u alice -X PUT -H 'Content-Type: application/json' --data-binary @trees.js
 ```
 
 `curl` asks for the password. CRAFTS validates the configuration and answers `201` with the location of the new API.
-If something is wrong, the answer is `400` with a message that says where.
+If something is wrong, the answer is `400` with a message that says where. To check a configuration without
+publishing it, send it to `/apis/trees/validate` with `POST` ([Check a configuration before publishing
+it](../how-to/validate.md)).
 
 ## 4. Upload the data
 

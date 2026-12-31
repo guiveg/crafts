@@ -25,6 +25,7 @@ const KINDS = {
 	'/users/:login/secrets/:name': 'secrets',
 	'/apis': 'apis',
 	'/apis/:apiId': 'api',
+	'/apis/:apiId/validate': 'validate',
 	'/apis/:apiId/openapi.json': 'openapi',
 	'/apis/:apiId/tokens': 'tokens',
 	'/apis/:apiId/cache': 'cache',

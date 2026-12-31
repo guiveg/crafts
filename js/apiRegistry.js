@@ -139,10 +139,17 @@ async function storeMigratedSecrets(migration, owner) {
 
 // PREPARACIÓN DE UNA CONFIGURACIÓN PUBLICADA (PUT): migración, esquema y secretos
 // devuelve la configuración en el esquema actual; lanza un error si no es válida
-async function prepareConfig(body, owner) {
+// dic-26: con dryRun (POST /apis/{apiId}/validate) no se guarda nada, así que una configuración con credenciales
+// dentro (authInfo de la v2) no se puede validar: sus secretos aún no existen
+async function prepareConfig(body, owner, { dryRun = false } = {}) {
 	const migration = configMigrator.migrate(body);
 	configSchema.validateConfig(migration.config);
-	await storeMigratedSecrets(migration, owner);
+	if (dryRun && migration.secrets.length > 0)
+		throw new Error(`it has credentials inside (authInfo of ${migration.secrets.length} endpoint(s)), which a validation `
+			+ 'does not store: create the secrets first (PUT /users/{login}/secrets/{name}) and refer to them with "auth", '
+			+ 'or publish it with PUT, which moves them to secrets');
+	if (!dryRun)
+		await storeMigratedSecrets(migration, owner);
 	// los secretos referenciados tienen que existir, el dueño poder usarlos y la URL del endpoint
 	// estar entre las de cada secreto (dic-26, fase 3)
 	for (const target of authTargets(migration.config)) {
@@ -356,5 +363,6 @@ module.exports = {
 	remove,
 	usedBytes,
 	reconfigureFilesEndpoints,
+	getFilesEndpointChanges,
 	apiFilePath
 };
