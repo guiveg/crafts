@@ -20,10 +20,11 @@ paths:
     get:
       summary: State of the service and of every API (root only)
       description: >-
-        Since the service started: for each API, each endpoint (calls, errors, latencies, last success and last failure),
-        the requests by kind and the cache; and the global cache, the databases of files and the process. With
-        probe=true, every SPARQL endpoint (ASK {}) and files endpoint (SELECT 1) is tried; REST endpoints and those
-        of other CRAFTS servers only have what was observed.
+        Since "since" (the first start of the saved figures, or of this process if they are not saved; "restarts"
+        counts the starts after it): for each API, each endpoint (calls, errors, latencies, last success and last
+        failure), the requests by kind, the cache and its last days (days=N, 30 by default); and the global cache, the
+        databases of files and the process. With probe=true, every SPARQL endpoint (ASK {}) and files endpoint
+        (SELECT 1) is tried; REST endpoints and those of other CRAFTS servers only have what was observed.
       security:
         - BasicAuth: []
       tags:
@@ -31,6 +32,7 @@ paths:
       operationId: healthDetails
       parameters:
         - $ref: "#/components/parameters/HealthProbe"
+        - $ref: "#/components/parameters/HealthDays"
       responses:
         "200":
           description: State of the service
@@ -51,12 +53,55 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
+  /health/reset:
+    post:
+      summary: Set the figures of the service to zero (root only)
+      description: >-
+        Starts every figure of /health/details again from zero, with "since" now and no restarts, and saves them if
+        they are kept in a file.
+      security:
+        - BasicAuth: []
+      tags:
+        - service
+      operationId: healthReset
+      responses:
+        "200":
+          description: The figures were reset
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - status
+                  - message
+                  - since
+                properties:
+                  status:
+                    type: integer
+                  message:
+                    type: string
+                  since:
+                    type: string
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Only root
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
   /apis/{apiId}/health:
     get:
       summary: State of an API (its owner and root)
       description: >-
-        Since the service started: each endpoint of the API (calls, errors, latencies, last success and last failure),
-        its requests by kind and its use of the cache. With probe=true, its SPARQL and files endpoints are tried.
+        Since "since" (see /health/details): each endpoint of the API (calls, errors, latencies, last success and last
+        failure), its requests by kind, its use of the cache and its last days (days=N, 30 by default). With
+        probe=true, its SPARQL and files endpoints are tried.
       security:
         - BasicAuth: []
       tags:
@@ -70,6 +115,7 @@ paths:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,64}$
         - $ref: "#/components/parameters/HealthProbe"
+        - $ref: "#/components/parameters/HealthDays"
       responses:
         "200":
           description: State of the API
@@ -98,6 +144,17 @@ components:
           - "1"
           - "0"
       description: "true: also try the SPARQL and files endpoints now"
+    HealthDays:
+      name: days
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+      description: >-
+        Days of history of each API, newest first (30 by default, at most the days kept, 90 by default; 0 for none):
+        requests, their errors (5xx) and 4xx, calls to endpoints and their errors, and cache hits and misses, by day
+        (UTC)
   schemas:
     Health:
       type: object

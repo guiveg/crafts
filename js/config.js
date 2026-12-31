@@ -59,6 +59,9 @@ const DEFAULT_RATE_LIMITS = {
 config.rateLimits = { ...DEFAULT_RATE_LIMITS, ...(config.rateLimits ?? {}) };
 // pool de instancias DuckDB: las que no se usan en idleMs se cierran (y se reabren al pedirlas)
 config.duckdbPool = { idleMs: 10 * 60 * 1000, ...(config.duckdbPool ?? {}) };
+// dic-26: métricas de /health guardadas en dataPath/file cada saveMs y al parar, con el histórico por día (UTC) de los
+// últimos historyDays días; con file null, sólo en memoria (se pierden al reiniciar)
+config.metrics = { file: 'metrics.json', saveMs: 5 * 60 * 1000, historyDays: 90, ...(config.metrics ?? {}) };
 
 // dic-26 (fase 4): fuentes REST de terceros (endpoints "rest")
 // - userAgent: el de todas las peticiones (Wikimedia y OSM piden que identifique la aplicación y un contacto)

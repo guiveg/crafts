@@ -98,6 +98,7 @@ Everything CRAFTS keeps is in its working folder:
 | `data/users.json` | Users, password hashes, API tokens and quotas | |
 | `data/secrets.json` | Credentials of the endpoints | Not in git; keep it private |
 | `data/pseudonym.key` | Key of the pseudonyms of app users | Created on first use; without it, stored pseudonyms match no one |
+| `data/metrics.json` | Figures of `/health/details` and their history by day | Saved every 5 minutes and on shutdown; losing it only loses the history |
 | `apis/` | Published API configurations | |
 | `duckdb/` | Files of files endpoints, written rows, and `.snapshots/` of replaced writable files | Copy it with the service stopped, or download each file (`GET …/files/{alias}?format=parquet`) |
 | `logs/` | Logs, rotated daily | |
@@ -113,13 +114,23 @@ curl https://crafts.example.org/health
 {"status":"ok","version":"3.2.0","startedAt":"2027-01-08T09:00:00.000Z","uptimeSeconds":86400}
 ```
 
-`GET /health/details` (root) gives, since the service started, each API with each of its endpoints (calls, errors,
+`GET /health/details` (root) gives, since `since`, each API with each of its endpoints (calls, errors,
 mean, median, 95th percentile and maximum latency, last success and last failure, with its message), its requests by
 kind (`resource`, `resources`, `query`, `files`… with their 4xx and 5xx) and its use of the cache; and the global
 cache (entries, bytes, hits and misses), the databases of files and the memory of the process. The owner of an API
 sees the same for it at `GET /apis/{apiId}/health`. With `?probe=true`, the SPARQL endpoints (`ASK {}`) and files
 endpoints (`SELECT 1`) are also tried at that moment; REST endpoints and those of other CRAFTS servers only have what
-was observed, so as not to call third parties. Figures are kept in memory: they start again with the service.
+was observed, so as not to call third parties.
+
+The figures are saved in `data/metrics.json` every 5 minutes and when the service stops, and loaded when it starts,
+so they survive restarts and upgrades: `since` is the first start they cover and `restarts` the starts after it
+(`startedAt` and `uptimeSeconds` are still those of the running process). Each API also has `days`, its last 30 days
+newest first (`?days=N` for more or fewer, up to the 90 kept; `?days=0` for none), each with its requests, their 5xx
+(`errors`) and 4xx, the calls to its endpoints and their errors, and its cache hits and misses. Days are UTC. The last
+failure of an endpoint before a restart is still shown, but it only makes the service `degraded` again if the
+endpoint fails in the new process. `POST /health/reset` (root) sets everything to zero. To keep the figures only in
+memory, as before, set `metrics: { file: null }` in `data/config.js`; `saveMs` and `historyDays` change how often
+they are saved and how many days are kept.
 
 How to read them:
 

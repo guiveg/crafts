@@ -65,6 +65,9 @@ const config = {
 	},
 	// DuckDB instances not used for idleMs are closed (and reopened on demand)
 	duckdbPool: { idleMs: 10 * 60 * 1000 },
+	// figures of /health/details, kept in dataPath/file (saved every saveMs and on shutdown) so that they survive a
+	// restart, with the history by day (UTC) of the last historyDays days; file: null keeps them only in memory
+	metrics: { file: "metrics.json", saveMs: 5 * 60 * 1000, historyDays: 90 },
 	// validation of responses against the OpenAPI specification; by default only outside production
 	// validateResponses: true,
 	

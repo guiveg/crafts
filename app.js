@@ -21,6 +21,7 @@ const userStore = require('./js/userStore');
 const apiRegistry = require('./js/apiRegistry');
 const secretStore = require('./js/secretStore');
 const duckdbManager = require('./js/duckdbManager');
+const metrics = require('./js/metrics');
 const apiOpenapi = require('./js/apiOpenapi');
 const { loadSpec } = require('./js/openapi');
 const requestLog = require('./js/http/requestLog');
@@ -223,11 +224,16 @@ function startServer(app) {
 }
 
 async function start() {
+	// dic-26: las cifras de /health guardadas (antes de las APIs, para que las primeras peticiones ya sumen)
+	const saved = metrics.load();
+	if (saved.loaded)
+		logger.info(`Metrics loaded: since ${saved.since}, restart ${saved.restarts}`, { event: 'startup' });
 	// usuarios y APIs
 	await userStore.load();
 	await secretStore.load();
 	await apiRegistry.loadAll();
 	startServer(createApp());
+	metrics.startSaving();
 }
 
 function closeServer() {
@@ -247,6 +253,8 @@ async function shutdown(signal) {
 		// primero dejo de aceptar conexiones y espero a las peticiones en curso;
 		// después cierro las instancias DuckDB
 		await closeServer();
+		// dic-26: las cifras de /health, después de las últimas peticiones
+		await metrics.stopSaving();
 		await duckdbManager.closeAll();
 		// las analíticas pendientes
 		await analytics.flush();
