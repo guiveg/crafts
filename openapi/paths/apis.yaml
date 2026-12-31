@@ -169,6 +169,62 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
+  /apis/{apiId}/validate:
+    post:
+      summary: Validate a configuration without publishing it
+      description: >-
+        Runs the checks of PUT /apis/{apiId} (schema, secrets, test of the endpoints, model, composition) and saves or
+        deploys nothing. It answers 400 or 403 with the message PUT would give, or 200 with what PUT would change in the
+        published API: elements, query templates and endpoints added, removed and changed, the files endpoints whose
+        files would be deleted, and the APIs that use it (warnings if they use something it removes). Like PUT, a
+        SPARQL endpoint with sparqlUpdate gets a test insertion and deletion. Configurations with credentials inside
+        (authInfo) cannot be validated: their secrets do not exist yet.
+      security:
+        - BasicAuth: []
+      tags:
+        - api
+      operationId: validateApi
+      parameters:
+        - name: apiId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      requestBody:
+        description: The API configuration, as for PUT /apis/{apiId}
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - apiId
+      responses:
+        "200":
+          description: PUT would publish it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiValidation"
+        "400":
+          description: Invalid API configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        default:
+          description: Error (any other status code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
   /apis/{apiId}/docs/:
     get:
       summary: Interactive documentation of an API (Swagger UI)
@@ -398,3 +454,65 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
+components:
+  schemas:
+    ApiChanges:
+      type: object
+      additionalProperties: false
+      required:
+        - added
+        - removed
+        - changed
+      properties:
+        added:
+          type: array
+          items:
+            type: string
+        removed:
+          type: array
+          items:
+            type: string
+        changed:
+          type: array
+          items:
+            type: string
+    ApiValidation:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - message
+        - created
+      properties:
+        status:
+          type: integer
+        message:
+          type: string
+        created:
+          type: boolean
+          description: true if PUT would create the API (then there are no changes)
+        changes:
+          type: object
+          additionalProperties: false
+          description: What PUT would change in the published configuration, by id
+          properties:
+            endpoints:
+              $ref: "#/components/schemas/ApiChanges"
+            model:
+              $ref: "#/components/schemas/ApiChanges"
+            queryTemplates:
+              $ref: "#/components/schemas/ApiChanges"
+            other:
+              type: array
+              description: Other top-level keys that change (options, jsonld, composableBy...)
+              items:
+                type: string
+        usedBy:
+          type: array
+          description: APIs of this server that use it, directly or through others
+          items:
+            type: string
+        warnings:
+          type: array
+          items:
+            type: string

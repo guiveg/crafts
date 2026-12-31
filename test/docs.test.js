@@ -16,6 +16,8 @@
 //   Virtuoso de las guías); sin oxigraph instalado, la página se salta. En esas páginas las listas de las respuestas
 //   se comparan sin orden: los valores de una etiqueta SPARQL no lo tienen (los nodos en blanco cambian en cada carga).
 //   En las demás, "get <ruta> unordered" las compara también sin orden (las filas de un container no lo tienen)
+// dic-26 (guía de validación): "validate <apiId>": el bloque JSON siguiente es una configuración que se valida
+//   (POST /apis/<apiId>/validate) y el de después, la respuesta esperada, que se compara entera
 // dic-26 (guía de REST): "response <URL>": el bloque JSON siguiente es la respuesta de un servicio REST a un GET de esa
 //   URL, que da un servidor simulado de la página; las configuraciones que se publican usan el servidor simulado en
 //   lugar del origen de esas URLs (https://en.wikipedia.org pasa a ser <simulado>/en.wikipedia.org). Las demás
@@ -174,6 +176,12 @@ for (const [ folder, name ] of [ ...pages(TUTORIALS), ...pages(GUIDES) ]) {
 				}
 				else if (kind === 'triples')
 					oxi.load(step.next[0].text, rest[0]);
+				else if (kind === 'validate') {
+					const [ body, expected ] = step.next.filter(b => b.lang === 'json');
+					const r = await request(server, 'POST', `/apis/${rest[0]}/validate`, { auth: ROOT, json: JSON.parse(localize(body.text)) });
+					assert.equal(r.status, 200, JSON.stringify(r.data));
+					assert.deepEqual(JSON.parse(JSON.stringify(r.data).replaceAll(server.base, 'http://localhost:8000')), JSON.parse(expected.text));
+				}
 				else if (kind === 'schema')
 					validateConfig(JSON.parse(step.next.find(b => b.lang === 'json').text));
 				else
