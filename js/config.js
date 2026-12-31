@@ -62,6 +62,8 @@ config.duckdbPool = { idleMs: 10 * 60 * 1000, ...(config.duckdbPool ?? {}) };
 // dic-26: métricas de /health guardadas en dataPath/file cada saveMs y al parar, con el histórico por día (UTC) de los
 // últimos historyDays días; con file null, sólo en memoria (se pierden al reiniciar)
 config.metrics = { file: 'metrics.json', saveMs: 5 * 60 * 1000, historyDays: 90, ...(config.metrics ?? {}) };
+// dic-26: versiones de las configuraciones de las APIs que se guardan (apisPath/.versions/<apiId>/); 0, ninguna
+config.apiVersions = { keep: 20, ...(config.apiVersions ?? {}) };
 
 // dic-26 (fase 4): fuentes REST de terceros (endpoints "rest")
 // - userAgent: el de todas las peticiones (Wikimedia y OSM piden que identifique la aplicación y un contacto)

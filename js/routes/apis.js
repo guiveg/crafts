@@ -11,6 +11,7 @@ const composition = require('../composition');
 const dataManager = require('../dataManager');
 const modelValidator = require('../modelValidator');
 const sparqlClient = require('../sparqlClient');
+const apiVersions = require('../apiVersions');
 const lastModified = require('../lastModified');
 const { HttpError, route } = require('../http/errors');
 const { requireReadToken, requireApiAdmin, loadApi } = require('../http/access');
@@ -42,7 +43,8 @@ router.get('/apis/:apiId', requireReadToken, loadApi, route('API error', async (
 
 // COMPROBACIONES DE UNA CONFIGURACIÓN (las mismas para publicarla con PUT y para validarla en seco)
 // dic-26: devuelve la configuración preparada, su dueño y los avisos; lanza un HttpError como el PUT
-async function checkConfig(req, { dryRun = false } = {}) {
+// (body: la configuración, la de la petición si no se da; la vuelta a una versión pasa la guardada)
+async function checkConfig(req, { dryRun = false, body = req.body } = {}) {
 	const apiId = req.params.apiId;
 	// si la API no existe, su dueño será quien la publica
 	const owner = userStore.ownerOf(apiId) ?? req.login;
@@ -50,7 +52,7 @@ async function checkConfig(req, { dryRun = false } = {}) {
 		throw new HttpError(400, 'Invalid API identifier');
 	if (req.login !== 'root' && owner !== req.login)
 		throw new HttpError(403, 'Forbidden');
-	if (req.body.apiId == null || req.body.apiId !== apiId)
+	if (body?.apiId == null || body.apiId !== apiId)
 		throw new HttpError(400, 'Invalid API configuration: the configuration has a wrong apiId');
 
 	// cuota de APIs del usuario (sólo al crear una API nueva)
@@ -63,7 +65,7 @@ async function checkConfig(req, { dryRun = false } = {}) {
 	// dic-26 (fase 2): migración al esquema actual, validación del esquema y secretos
 	let apiconf;
 	try {
-		({ config: apiconf } = await apiRegistry.prepareConfig(req.body, owner, { dryRun }));
+		({ config: apiconf } = await apiRegistry.prepareConfig(body, owner, { dryRun }));
 	} catch (err) {
 		throw new HttpError(400, `Invalid API configuration: ${err.message}`);
 	}
@@ -80,11 +82,12 @@ async function checkConfig(req, { dryRun = false } = {}) {
 }
 
 // CREACIÓN O ACTUALIZACIÓN
-router.put('/apis/:apiId', route('API error', async (req, res) => {
-	const { apiId, owner, apiconf, warnings } = await checkConfig(req);
-
+// dic-26: publicación de una configuración ya comprobada, con su versión (la del PUT o la de una versión anterior)
+async function publish(req, res, { apiId, owner, apiconf, warnings }, extra = {}) {
+	const previous = apiRegistry.get(apiId)?.config ?? null;
 	const api = apiRegistry.create(apiconf, false, owner);
 	await apiRegistry.save(apiconf, owner);
+	const version = await apiVersions.record(apiconf, req.login, previous);
 	lastModified.invalidate(apiId);
 	const nueva = apiRegistry.get(apiId) == null;
 	try {
@@ -98,14 +101,38 @@ router.put('/apis/:apiId', route('API error', async (req, res) => {
 		status: nueva ? 201 : 200,
 		message: nueva ? `API "${apiId}" has been created` : `API "${apiId}" has been updated`,
 		location: apiPath(apiId),
-		url: apiUrl(apiId)
+		url: apiUrl(apiId),
+		...extra
 	};
+	if (version != null)
+		body.version = version;
 	// dic-26: avisos de la publicación (las etiquetas que el JSON-LD de los recursos deja fuera)
 	if (warnings.length > 0)
 		body.warnings = warnings;
 	res.location(body.location);
 	res.loc = body.location;
 	res.status(body.status).json(body);
+}
+router.put('/apis/:apiId', route('API error', async (req, res) => {
+	await publish(req, res, await checkConfig(req));
+}));
+
+// VERSIONES (dic-26): las configuraciones publicadas de una API, para volver a una anterior (su dueño y root)
+router.get('/apis/:apiId/versions', requireApiAdmin, loadApi, route('API versions error', async (req, res) => {
+	res.json(await apiVersions.list(req.params.apiId, res.locals.api.config));
+}));
+router.get('/apis/:apiId/versions/:version', requireApiAdmin, loadApi, route('API version error', async (req, res) => {
+	const entry = await apiVersions.get(req.params.apiId, req.params.version);
+	if (entry == null)
+		throw new HttpError(404, `Version "${req.params.version}" of API "${req.params.apiId}" not found`);
+	res.json(entry);
+}));
+// vuelve a publicar una versión: las mismas comprobaciones que un PUT (y una versión nueva, la última)
+router.post('/apis/:apiId/versions/:version/restore', requireApiAdmin, loadApi, route('API restore error', async (req, res) => {
+	const entry = await apiVersions.get(req.params.apiId, req.params.version);
+	if (entry == null)
+		throw new HttpError(404, `Version "${req.params.version}" of API "${req.params.apiId}" not found`);
+	await publish(req, res, await checkConfig(req, { body: entry.config }), { restoredFrom: entry.version });
 }));
 
 // VALIDACIÓN EN SECO
@@ -242,6 +269,7 @@ router.delete('/apis/:apiId', requireApiAdmin, loadApi, route('API deletion erro
 	if (users.length > 0)
 		logger.warn(`API "${apiId}" deleted while other users' APIs use it: ${users.join(', ')}`, { event: 'api', apiId });
 	await apiRegistry.remove(res.locals.api, owner);
+	await apiVersions.removeAll(apiId);
 	lastModified.invalidate(apiId);
 	res.json({ status: 200, message: `API "${apiId}" has been deleted` });
 }));

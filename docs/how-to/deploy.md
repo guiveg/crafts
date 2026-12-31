@@ -99,7 +99,7 @@ Everything CRAFTS keeps is in its working folder:
 | `data/secrets.json` | Credentials of the endpoints | Not in git; keep it private |
 | `data/pseudonym.key` | Key of the pseudonyms of app users | Created on first use; without it, stored pseudonyms match no one |
 | `data/metrics.json` | Figures of `/health/details` and their history by day | Saved every 5 minutes and on shutdown; losing it only loses the history |
-| `apis/` | Published API configurations | |
+| `apis/` | Published API configurations, and in `apis/.versions/` their previous versions | |
 | `duckdb/` | Files of files endpoints, written rows, and `.snapshots/` of replaced writable files | Copy it with the service stopped, or download each file (`GET …/files/{alias}?format=parquet`) |
 | `logs/` | Logs, rotated daily | |
 

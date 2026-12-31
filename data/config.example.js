@@ -68,6 +68,9 @@ const config = {
 	// figures of /health/details, kept in dataPath/file (saved every saveMs and on shutdown) so that they survive a
 	// restart, with the history by day (UTC) of the last historyDays days; file: null keeps them only in memory
 	metrics: { file: "metrics.json", saveMs: 5 * 60 * 1000, historyDays: 90 },
+	// published configurations of each API kept in apisPath/.versions/<apiId>/ to go back to one of them
+	// (GET /apis/{apiId}/versions); keep: 0 keeps none
+	apiVersions: { keep: 20 },
 	// validation of responses against the OpenAPI specification; by default only outside production
 	// validateResponses: true,
 	

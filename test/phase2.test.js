@@ -245,7 +245,9 @@ describe('OpenAPI por API', () => {
 		assert.equal(query.summary, 'Números mayores que un mínimo');
 		assert.deepEqual(query.parameters.map(p => [p.name, p.required, p.schema]), [
 			['min', false, { type: 'integer', minimum: 0, default: 0 }],
-			['tope', false, { type: 'integer', maximum: 100 }]]);
+			['tope', false, { type: 'integer', maximum: 100 }],
+			// dic-26: el formato de los resultados (parquet, porque la plantilla es sobre ficheros)
+			['format', undefined, { type: 'string', enum: ['json', 'csv', 'ndjson', 'parquet'] }]]);
 		assert.deepEqual(spec.paths['/resources/Thing'].get.parameters[0].schema.maxItems, 50);
 		assert.deepEqual(Object.keys(spec.paths['/resource/Thing']), ['get', 'put', 'patch', 'delete']);
 		assert.deepEqual(Object.keys(spec.paths['/resource/Fixed']), ['get']);

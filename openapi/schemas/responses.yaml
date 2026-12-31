@@ -22,6 +22,12 @@ components:
           type: integer
         deleted:
           type: integer
+        version:
+          type: integer
+          description: Number of the version of the configuration that was published (GET /apis/{apiId}/versions)
+        restoredFrom:
+          type: integer
+          description: Version that was published again (POST /apis/{apiId}/versions/{version}/restore)
         warnings:
           description: Warnings of the publication of an API, e.g. the labels that the JSON-LD of its resources leaves out
           type: array

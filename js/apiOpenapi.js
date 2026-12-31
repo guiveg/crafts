@@ -152,14 +152,25 @@ function buildSpec(api) {
 
 	// plantillas de consulta
 	for (const qtemp of conf.queryTemplates ?? []) {
+		// dic-26: format=csv, ndjson y parquet (éste, sólo sobre ficheros); si la plantilla tiene un parámetro
+		// "format", es suyo y el formato se pide con Accept
+		const files = qtemp.calls == null && conf.endpoints.find(ep => ep.id === qtemp.endpoint)?.type === 'files';
+		const formats = ['json', 'csv', 'ndjson', ...(files ? ['parquet'] : [])];
+		const ownFormat = (qtemp.parameters ?? []).some(par => par.label === 'format');
+		const formatParam = { name: 'format', in: 'query', schema: { type: 'string', enum: formats },
+			description: `Format of the results (json by default, or with Accept)${files ? '; csv, ndjson and parquet are sent as a stream, with the columns of the query' : ''}` };
+		const content = { 'application/json': { schema: queryResponseSchema(qtemp) }, 'application/sparql-results+json': { schema: queryResponseSchema(qtemp) },
+			'text/csv': { schema: { type: 'string' } }, 'application/x-ndjson': { schema: { type: 'string' } } };
+		if (files)
+			content['application/vnd.apache.parquet'] = { schema: { type: 'string', format: 'binary' } };
 		paths[`/query/${qtemp.id}`] = { get: {
 			operationId: `query_${qtemp.id}`,
 			tags: ['queries'],
 			summary: qtemp.description ?? `Query ${qtemp.id}`,
 			security,
-			parameters: (qtemp.parameters ?? []).map(parameterOf),
-			responses: { 200: { description: 'Query results (SPARQL 1.1 JSON results format; application/sparql-results+json if the request asks for it)',
-				content: { 'application/json': { schema: queryResponseSchema(qtemp) }, 'application/sparql-results+json': { schema: queryResponseSchema(qtemp) } } }, ...errors([400, 401, 403, 404, 502]) }
+			parameters: [...(qtemp.parameters ?? []).map(parameterOf), ...(ownFormat ? [] : [formatParam])],
+			responses: { 200: { description: 'Query results (SPARQL 1.1 JSON results format; application/sparql-results+json if the request asks for it; CSV, NDJSON or Parquet with format)',
+				content }, ...errors([400, 401, 403, 404, 502]) }
 		} };
 	}
 

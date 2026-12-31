@@ -22,5 +22,6 @@ Serve and run:
 - [Serve resources as JSON-LD, Turtle or N-Triples](jsonld.md)
 - [Show where the data of a resource comes from](provenance.md)
 - [Check a configuration before publishing it](validate.md)
+- [Go back to a previous version of an API](versions.md)
 - [Deploy CRAFTS](deploy.md)
 - [Migrate configurations from version 2](migrate-v2.md)
